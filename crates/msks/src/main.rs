@@ -234,6 +234,10 @@ enum Cmd {
     },
     /// Disk usage and pressure report.
     Storage,
+    /// Show a workspace's public ssh key line (the one planted at create).
+    Key {
+        workspace: String,
+    },
     /// The image catalog.
     Image {
         #[command(subcommand)]
@@ -249,6 +253,10 @@ enum Cmd {
 #[derive(Subcommand)]
 enum ImageCmd {
     Ls,
+    /// One image's full record: ref, origin, hash, kernel, cmdline, default.
+    Info {
+        reference: String,
+    },
     /// Import an archive readable by the daemon.
     Import {
         source: String,
@@ -416,6 +424,51 @@ fn mounts_line(row: &Value) -> String {
         line.push_str(" (next start)");
     }
     line
+}
+
+/// `msks image info`: pick the row for a reference (`name:version`, a bare
+/// name for its newest version, or a hash / hash prefix) and format it.
+fn image_info(rows: &[Value], reference: &str) -> Result<String> {
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    let refname = |r: &Value| format!("{}:{}", s(r, "name"), s(r, "version"));
+    let hit = rows
+        .iter()
+        .find(|r| refname(r) == reference)
+        .or_else(|| rows.iter().find(|r| s(r, "hash") == reference))
+        .or_else(|| {
+            let m: Vec<_> = rows
+                .iter()
+                .filter(|r| reference.len() >= 6 && s(r, "hash").starts_with(reference))
+                .collect();
+            (m.len() == 1).then(|| m[0])
+        })
+        .or_else(|| {
+            // A bare name: the newest registered version (rows come newest-first).
+            rows.iter().find(|r| s(r, "name") == reference)
+        });
+    let Some(r) = hit else {
+        bail!("no image matches '{reference}'");
+    };
+    let dash = |v: String, none: &str| if v.is_empty() { none.to_string() } else { v };
+    let origin = if s(r, "origin_name").is_empty() {
+        refname(r)
+    } else {
+        format!("{}:{}", s(r, "origin_name"), s(r, "origin_version"))
+    };
+    let kernel = format!("{} ({})", s(r, "kernel_version"), s(r, "kernel_format"));
+    Ok(format!(
+        "ref          {}\norigin       {}\nhash         {}\nkernel       {}\narch         {}\n\
+         description  {}\ncmdline      {}\nseed         provisioner {}\ndefault      {}\n",
+        refname(r),
+        origin,
+        s(r, "hash"),
+        kernel,
+        dash(s(r, "arch"), "- (none declared)"),
+        dash(s(r, "description"), "- (none baked)"),
+        s(r, "cmdline"),
+        dash(s(r, "provisioner"), "- (none declared)"),
+        if r["default"] == true { "yes" } else { "no" },
+    ))
 }
 
 fn opt(m: &mut serde_json::Map<String, Value>, k: &str, v: Option<impl Into<Value>>) {
@@ -619,6 +672,11 @@ async fn run(cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Key { workspace } => {
+            let v = call(&c, Method::GET, &ws(&workspace, "/ssh-key"), None).await?;
+            println!("{}", v["public_key"].as_str().unwrap_or_default());
+            return Ok(());
+        }
         Cmd::Info { workspace } => call(&c, Method::GET, &ws(&workspace, ""), None).await?,
         Cmd::Start { workspace } => call(&c, Method::POST, &ws(&workspace, "/start"), None).await?,
         Cmd::Stop { workspace } => call(&c, Method::POST, &ws(&workspace, "/stop"), None).await?,
@@ -672,6 +730,12 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Storage => call(&c, Method::GET, "/api/v1/storage", None).await?,
         Cmd::Image { cmd } => match cmd {
             ImageCmd::Ls => call(&c, Method::GET, "/api/v1/images", None).await?,
+            ImageCmd::Info { reference } => {
+                let v = call(&c, Method::GET, "/api/v1/images", None).await?;
+                let rows = v.as_array().cloned().unwrap_or_default();
+                print!("{}", image_info(&rows, &reference)?);
+                return Ok(());
+            }
             ImageCmd::Import {
                 source,
                 name,
@@ -792,5 +856,32 @@ fn main() {
     if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("msks: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod image_info_tests {
+    use super::*;
+
+    #[test]
+    fn info_picks_by_ref_name_and_hash_prefix() {
+        let rows = vec![
+            json!({"name":"alpine","version":"3.22","hash":"aabbccddeeff","origin_name":"","origin_version":"",
+                   "kernel_version":"6.12","kernel_format":"bzImage","cmdline":"c","default":true,
+                   "provisioner":"script","description":"d","arch":"x86_64"}),
+            json!({"name":"alpine","version":"3.21","hash":"112233445566","default":false}),
+        ];
+        let t = image_info(&rows, "alpine:3.21").unwrap();
+        assert!(t.starts_with("ref          alpine:3.21\n"), "{t}");
+        assert!(image_info(&rows, "alpine").unwrap().contains("alpine:3.22"));
+        assert!(
+            image_info(&rows, "aabbcc")
+                .unwrap()
+                .contains("default      yes")
+        );
+        assert!(image_info(&rows, "nope").is_err());
+        let t = image_info(&rows, "alpine:3.22").unwrap();
+        assert!(t.contains("seed         provisioner script"));
+        assert!(t.contains("kernel       6.12 (bzImage)"));
     }
 }
