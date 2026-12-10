@@ -116,6 +116,18 @@ fn load_ca(dir: &Path) -> anyhow::Result<Ca> {
 }
 
 pub(crate) fn client_config(extra: &[CertificateDer<'static>]) -> Arc<rustls::ClientConfig> {
+    client_config_alpn(extra, &[b"http/1.1"])
+}
+
+/// Upstream config of the MITM: offers h2 and falls back to HTTP/1.1.
+fn mitm_client_config(extra: &[CertificateDer<'static>]) -> Arc<rustls::ClientConfig> {
+    client_config_alpn(extra, &[b"h2", b"http/1.1"])
+}
+
+fn client_config_alpn(
+    extra: &[CertificateDer<'static>],
+    alpn: &[&[u8]],
+) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     let bundle = std::env::var("SSL_CERT_FILE")
         .unwrap_or_else(|_| "/etc/ssl/certs/ca-certificates.crt".into());
@@ -133,7 +145,7 @@ pub(crate) fn client_config(extra: &[CertificateDer<'static>]) -> Arc<rustls::Cl
         .expect("protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
-    c.alpn_protocols = vec![b"http/1.1".to_vec()];
+    c.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     Arc::new(c)
 }
 
@@ -143,14 +155,22 @@ fn pem_chain(pem: &str) -> Vec<CertificateDer<'static>> {
         .collect()
 }
 
-fn server_config(cert_pem: &str, key_pem: &str) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+fn server_config(
+    cert_pem: &str,
+    key_pem: &str,
+    h2: bool,
+) -> anyhow::Result<Arc<rustls::ServerConfig>> {
     let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_pem.as_bytes())?
         .ok_or_else(|| anyhow::anyhow!("no private key"))?;
     let mut c = rustls::ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(pem_chain(cert_pem), key)?;
-    c.alpn_protocols = vec![b"http/1.1".to_vec()];
+    c.alpn_protocols = if h2 {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    } else {
+        vec![b"http/1.1".to_vec()]
+    };
     Ok(Arc::new(c))
 }
 
@@ -402,7 +422,37 @@ struct Ctx {
 #[derive(Default)]
 struct Conn {
     verdicts: Mutex<HashMap<(String, u16), bool>>,
-    up: tokio::sync::Mutex<Option<(String, hyper::client::conn::http1::SendRequest<Incoming>)>>,
+    up: tokio::sync::Mutex<Option<(String, Up)>>,
+}
+
+/// The upstream connection: HTTP/1.1 (one request at a time) or HTTP/2.
+enum Up {
+    H1(hyper::client::conn::http1::SendRequest<Incoming>),
+    H2(hyper::client::conn::http2::SendRequest<Incoming>),
+}
+
+impl Up {
+    fn is_closed(&self) -> bool {
+        match self {
+            Up::H1(s) => s.is_closed(),
+            Up::H2(s) => s.is_closed(),
+        }
+    }
+}
+
+/// Headers that belong to one HTTP/1.1 hop; HTTP/2 forbids them.
+const HOP: [&str; 5] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "transfer-encoding",
+    "upgrade",
+];
+
+fn strip_hop(h: &mut hyper::HeaderMap) {
+    for n in HOP {
+        h.remove(n);
+    }
 }
 
 impl Interceptor {
@@ -426,7 +476,7 @@ impl Interceptor {
             entries: Default::default(),
             armed: Default::default(),
             kick: Default::default(),
-            upstream: RwLock::new(client_config(&[])),
+            upstream: RwLock::new(mitm_client_config(&[])),
             http_deny: settings
                 .http_deny
                 .iter()
@@ -470,7 +520,7 @@ impl Interceptor {
             return Ok(c.clone());
         }
         let (c, k) = tls::generate_leaf(&self.ca.cert, &self.ca.key, host)?;
-        let cfg = server_config(&c, &k)?;
+        let cfg = server_config(&c, &k, true)?;
         let mut g = self.leaves.lock().unwrap();
         if g.len() > 512 {
             g.clear();
@@ -636,10 +686,10 @@ impl Interceptor {
         let Ok((c, k)) = tls::generate_leaf(&ca, &key, PROBE_HOST) else {
             return;
         };
-        let Ok(cfg) = server_config(&c, &k) else {
+        let Ok(cfg) = server_config(&c, &k, false) else {
             return;
         };
-        *self.upstream.write().unwrap() = client_config(&pem_chain(&ca_pem));
+        *self.upstream.write().unwrap() = mitm_client_config(&pem_chain(&ca_pem));
         let l = match TcpListener::bind((Ipv4Addr::LOCALHOST, self.settings.probe_port)).await {
             Ok(l) => l,
             Err(e) => {
@@ -783,16 +833,17 @@ impl Interceptor {
             .leaf_config(&host)
             .map_err(|e| io::Error::other(e.to_string()))?;
         let tls = TlsAcceptor::from(cfg).accept(tcp).await?;
+        let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
         let ctx = Ctx {
             ws,
             sni,
             dst,
             denied: !allowed,
         };
-        self.serve_http(tls, ctx, true).await
+        self.serve_http(tls, ctx, h2).await
     }
 
-    async fn serve_http<S>(self: Arc<Self>, io: S, ctx: Ctx, _tls: bool) -> io::Result<()>
+    async fn serve_http<S>(self: Arc<Self>, io: S, ctx: Ctx, h2: bool) -> io::Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -803,13 +854,24 @@ impl Interceptor {
             let (me, ctx, conn) = (me.clone(), ctx.clone(), conn.clone());
             async move { Ok::<_, Infallible>(me.request(&ctx, &conn, req).await) }
         });
+        if h2 {
+            return hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                .serve_connection(TokioIo::new(io), svc)
+                .await
+                .map_err(io::Error::other);
+        }
         hyper::server::conn::http1::Builder::new()
             .serve_connection(TokioIo::new(io), svc)
+            .with_upgrades()
             .await
             .map_err(io::Error::other)
     }
 
-    async fn request(&self, ctx: &Ctx, conn: &Conn, req: Request<Incoming>) -> Response<Body> {
+    async fn request(&self, ctx: &Ctx, conn: &Conn, mut req: Request<Incoming>) -> Response<Body> {
+        let down_h2 = req.version() == hyper::Version::HTTP_2;
+        let wants_upgrade = req.headers().contains_key(hyper::header::UPGRADE)
+            && req.version() == hyper::Version::HTTP_11;
+        let client_up = wants_upgrade.then(|| hyper::upgrade::on(&mut req));
         let (mut parts, body) = req.into_parts();
         let host = ctx.sni.clone().unwrap_or_else(|| {
             parts
@@ -884,7 +946,26 @@ impl Interceptor {
         }
         let req = Request::from_parts(parts, body);
         match self.forward(ctx, conn, &host, req).await {
-            Ok(r) => r.map(|b| b.boxed()),
+            Ok(mut r) => {
+                if r.status() == StatusCode::SWITCHING_PROTOCOLS {
+                    // A WebSocket (or other) upgrade: splice both sides,
+                    // and never reuse this upstream connection.
+                    *conn.up.lock().await = None;
+                    if let Some(c) = client_up {
+                        let s = hyper::upgrade::on(&mut r);
+                        tokio::spawn(async move {
+                            if let (Ok(a), Ok(b)) = (c.await, s.await) {
+                                let (mut a, mut b) = (TokioIo::new(a), TokioIo::new(b));
+                                let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+                            }
+                        });
+                    }
+                }
+                if down_h2 {
+                    strip_hop(r.headers_mut());
+                }
+                r.map(|b| b.boxed())
+            }
             Err(e) => {
                 tracing::debug!("interceptor upstream {host}: {e}");
                 text(502, MSG_UPSTREAM)
@@ -980,9 +1061,10 @@ impl Interceptor {
         ctx: &Ctx,
         conn: &Conn,
         host: &str,
-        req: Request<Incoming>,
+        mut req: Request<Incoming>,
     ) -> io::Result<Response<Incoming>> {
-        let key = format!("{host}:{}", ctx.dst.port());
+        let port = ctx.dst.port();
+        let key = format!("{host}:{port}");
         let mut slot = conn.up.lock().await;
         let reuse = matches!(&*slot, Some((k, s)) if *k == key && !s.is_closed());
         if !reuse {
@@ -994,14 +1076,56 @@ impl Interceptor {
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
                 let cfg = self.upstream.read().unwrap().clone();
                 let t = TlsConnector::from(cfg).connect(name, tcp).await?;
-                handshake(t).await?
+                if t.get_ref().1.alpn_protocol() == Some(b"h2".as_slice()) {
+                    handshake_h2(t).await?
+                } else {
+                    Up::H1(handshake(t).await?)
+                }
             } else {
-                handshake(tcp).await?
+                Up::H1(handshake(tcp).await?)
             };
             *slot = Some((key, sender));
         }
-        let (_, sender) = slot.as_mut().expect("sender");
-        sender.send_request(req).await.map_err(io::Error::other)
+        let (_, up) = slot.as_mut().expect("sender");
+        let auth = if port == 443 || ctx.sni.is_none() && port == 80 {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        };
+        match up {
+            Up::H1(sender) => {
+                // An h2 guest request carries no Host and an absolute URI.
+                if !req.headers().contains_key(hyper::header::HOST)
+                    && let Ok(v) = HeaderValue::from_str(&auth)
+                {
+                    req.headers_mut().insert(hyper::header::HOST, v);
+                }
+                if let Some(pq) = req.uri().path_and_query().cloned() {
+                    *req.uri_mut() = hyper::Uri::from(pq);
+                }
+                *req.version_mut() = hyper::Version::HTTP_11;
+                sender.send_request(req).await.map_err(io::Error::other)
+            }
+            Up::H2(sender) => {
+                let mut sender = sender.clone();
+                drop(slot);
+                let (mut parts, body) = req.into_parts();
+                strip_hop(&mut parts.headers);
+                parts.headers.remove(hyper::header::HOST);
+                let pq = parts
+                    .uri
+                    .path_and_query()
+                    .map_or("/".to_string(), |p| p.to_string());
+                parts.uri = format!("https://{auth}{pq}")
+                    .parse()
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                parts.version = hyper::Version::HTTP_2;
+                sender
+                    .send_request(Request::from_parts(parts, body))
+                    .await
+                    .map_err(io::Error::other)
+            }
+        }
     }
 }
 
@@ -1017,9 +1141,25 @@ where
         .await
         .map_err(io::Error::other)?;
     tokio::spawn(async move {
-        let _ = conn.await;
+        let _ = conn.with_upgrades().await;
     });
     Ok(sender)
+}
+
+async fn handshake_h2<S>(io: S) -> io::Result<Up>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (sender, conn) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        TokioIo::new(io),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Ok(Up::H2(sender))
 }
 
 #[cfg(test)]
@@ -1226,6 +1366,62 @@ mod tests {
 
     #[tokio::test]
     async fn https_probe_end_to_end() {
+        probe_case(false).await;
+    }
+
+    #[tokio::test]
+    async fn https_probe_over_h2() {
+        probe_case(true).await;
+    }
+
+    #[tokio::test]
+    async fn websocket_upgrade_is_spliced() {
+        let (ic, _d) = setup("allow", true);
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(dst) = l.local_addr().unwrap() else {
+            unreachable!()
+        };
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = vec![0u8; 4096];
+            let n = s.read(&mut b).await.unwrap();
+            let seen = String::from_utf8_lossy(&b[..n]).to_lowercase();
+            assert!(seen.contains("upgrade: websocket"), "{seen}");
+            assert!(seen.contains("authorization: bearer s3cret"), "{seen}");
+            s.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let n = s.read(&mut b).await.unwrap();
+            s.write_all(&b[..n]).await.unwrap();
+        });
+        let m = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = m.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = m.accept().await.unwrap();
+            ic.serve_conn("w".into(), s, dst).await;
+        });
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: up.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nAuthorization: Bearer {SENT}\r\n\r\n"
+        );
+        c.write_all(req.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let mut b = [0u8; 512];
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = c.read(&mut b).await.unwrap();
+            assert!(n > 0, "closed: {}", String::from_utf8_lossy(&got));
+            got.extend_from_slice(&b[..n]);
+        }
+        assert!(String::from_utf8_lossy(&got).starts_with("HTTP/1.1 101"));
+        c.write_all(b"frame-bytes").await.unwrap();
+        let mut echo = [0u8; 11];
+        c.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"frame-bytes");
+    }
+
+    async fn probe_case(h2: bool) {
         let d = tempfile::tempdir().unwrap();
         let store = Store::open(&d.path().join("db")).unwrap();
         let secrets = Arc::new(SecretState::new(3600));
@@ -1292,12 +1488,36 @@ mod tests {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        cc.alpn_protocols = vec![b"http/1.1".to_vec()];
+        cc.alpn_protocols = vec![if h2 {
+            b"h2".to_vec()
+        } else {
+            b"http/1.1".to_vec()
+        }];
         let tcp = TcpStream::connect(addr).await.unwrap();
         let mut t = TlsConnector::from(Arc::new(cc))
             .connect(ServerName::try_from(PROBE_HOST).unwrap(), tcp)
             .await
             .unwrap();
+        if h2 {
+            assert_eq!(t.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+            let (mut sender, conn) = hyper::client::conn::http2::handshake(
+                hyper_util::rt::TokioExecutor::new(),
+                TokioIo::new(t),
+            )
+            .await
+            .unwrap();
+            tokio::spawn(conn);
+            let req = Request::builder()
+                .uri(format!("https://{PROBE_HOST}/"))
+                .header("authorization", format!("Basic {SENT}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let resp = sender.send_request(req).await.unwrap();
+            assert_eq!(resp.status(), 200);
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(&body[..], b"ok");
+            return;
+        }
         let req = format!(
             "GET / HTTP/1.1\r\nHost: {PROBE_HOST}\r\nAuthorization: Basic {SENT}\r\nConnection: close\r\n\r\n"
         );
