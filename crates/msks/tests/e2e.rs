@@ -491,8 +491,8 @@ fn images_rename_and_errors() {
     assert!(dir.join("vms").join(id).join("root.qcow2").exists());
     let (ok, _, err) = run(&["clone", "renamed", "cl1"]);
     assert!(!ok && err.contains("409"), "{err}");
-    let (_, out, _) = run(&["start", "cl1"]);
-    assert!(out.contains("running"), "{out}");
+    let (ok, out, err) = run(&["start", "cl1"]);
+    assert!(out.contains("running"), "{ok} {out} {err}");
     let (ok, _, err) = run(&["clone", "cl1", "cl2"]);
     assert!(!ok && err.contains("stop it before cloning"), "{err}");
 
@@ -1015,4 +1015,69 @@ fn secrets_unlock_after_window() {
     );
     let (_, out, _) = run(&["secret", "ls"]);
     assert!(out.contains("open"), "{out}");
+}
+
+#[test]
+fn image_import_by_url() {
+    use std::io::{Read, Write};
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let img = make_image(dir, "web", "2.0");
+    let body = std::fs::read(&img).unwrap();
+    let sum =
+        String::from_utf8(Command::new("sha256sum").arg(&img).output().unwrap().stdout).unwrap();
+    let sum = sum.split_whitespace().next().unwrap().to_string();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(&body);
+        }
+    });
+    let src = format!("http://127.0.0.1:{port}/web.tar");
+    // Wrong hash: refused, nothing imported.
+    let (ok, _, err) = run(&["image", "import", &src, "--sha256", &"0".repeat(64)]);
+    assert!(!ok, "{err}");
+    let (_, out, _) = run(&["image", "ls"]);
+    assert!(!out.contains("web"), "{out}");
+    // Right hash: imported.
+    let (ok, out, err) = run(&["image", "import", &src, "--sha256", &sum]);
+    assert!(ok, "{err}");
+    assert!(out.contains("web"), "{out}");
+    let (_, out, _) = run(&["image", "ls"]);
+    assert!(out.contains("web"), "{out}");
+    // No leftovers in the incoming directory.
+    let left: Vec<_> = walk(dir)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("incoming"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn walk(p: &Path) -> Vec<PathBuf> {
+    let mut v = vec![];
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let q = e.path();
+            if q.is_dir() {
+                if q.ends_with("incoming") {
+                    for f in std::fs::read_dir(&q).into_iter().flatten().flatten() {
+                        v.push(f.path());
+                    }
+                }
+                v.extend(walk(&q));
+            }
+        }
+    }
+    v
 }
