@@ -1,0 +1,31 @@
+#!/bin/sh
+# Boot as fast as the contract allows: mounts, modules, DHCP in the background,
+# the seed, then init starts acpid and sshd.
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /dev/shm /run
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -o remount,rw / 2>/dev/null
+ip link set lo up
+
+grep -v '^#' /etc/msks/modules | while read -r m; do
+  [ -n "$m" ] && modprobe -q "$m" 2>/dev/null
+done
+
+# /home by label (the daemon formats the volume `msks-home`); nofail semantics.
+h=$(findfs LABEL=msks-home 2>/dev/null) && mount -o noatime "$h" /home 2>/dev/null
+
+for i in /sys/class/net/*; do
+  n=${i##*/}
+  case $n in lo) continue ;; esac
+  udhcpc -i "$n" -b -q -s /usr/share/udhcpc/msks.script >/dev/null 2>&1 &
+done
+
+# One ed25519 host key, made on the workspace's own overlay at first boot
+# (never baked into the shared image).
+[ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+
+/etc/msks/seed.sh

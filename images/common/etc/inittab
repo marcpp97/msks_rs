@@ -1,0 +1,7 @@
+# busybox init: no service manager, nothing waits on anything it does not need.
+::sysinit:/etc/msks/rc.sysinit
+ttyS0::respawn:-/bin/sh
+::respawn:/sbin/acpid -f
+::respawn:/usr/sbin/sshd -D -e
+::ctrlaltdel:/sbin/poweroff
+::shutdown:/etc/msks/rc.shutdown

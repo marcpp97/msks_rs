@@ -1,0 +1,127 @@
+#!/bin/bash
+# Boot an image built by scripts/build-image.sh and measure it. Needs KVM.
+#
+#   scripts/build-image.sh base
+#   scripts/real-image-test.sh base          # or: dev
+#
+# Imports .cache/images/workspace-<name>-<version>.tar[.zst] into a throwaway
+# msksd, creates a workspace from it, waits for `msks ssh`, then reports:
+#   PERF image-ssh-ready-s, rss, guest memory (free), tools present, stop time.
+# Env: MSKSD_BALLOON (default true), IMAGE_TOOLS ("cmd cmd ..." to check in the guest).
+set -euo pipefail
+
+CH_VERSION=v54.0
+CH_URL=https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$CH_VERSION/cloud-hypervisor-static
+CH_SHA256=4f4f98a3d661a40f3e5272627cc895a1b2e525f2f6bedf5f895f9cd21ba5c65b
+RUST_IMAGE=${RUST_IMAGE:-rust:1-bookworm}
+
+if [ "${1:-}" != "--inner" ]; then
+  recipe=${1:?usage: scripts/real-image-test.sh <recipe: base|dev>}
+  repo=$(cd "$(dirname "$0")/.." && pwd)
+  cache=${REAL_VM_CACHE:-$repo/.cache/real-vm}
+  imgs=${IMAGE_OUT:-$repo/.cache/images}
+  [ -c /dev/kvm ] || { echo "FAIL: /dev/kvm not found on this host" >&2; exit 2; }
+  [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
+  command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
+  ls "$imgs"/workspace-*.tar* >/dev/null 2>&1 || { echo "FAIL: no image in $imgs; run scripts/build-image.sh $recipe first" >&2; exit 2; }
+  mkdir -p "$cache"
+  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 \
+    -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e IMAGE_TOOLS="${IMAGE_TOOLS:-}" \
+    --device /dev/kvm --device /dev/net/tun \
+    --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
+    -v "$repo":/src:ro -v "$cache":/cache -v "$imgs":/images:ro \
+    -e RUSTUP_TOOLCHAIN=stable \
+    "$RUST_IMAGE" bash /src/scripts/real-image-test.sh --inner "$recipe"
+fi
+
+recipe=$2
+. "/src/images/$recipe/meta"
+export DEBIAN_FRONTEND=noninteractive
+export CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/cache/target
+step() { printf '\n== %s\n' "$*"; }
+WORK=$(mktemp -d); STATE=$WORK/state; SOCK=$WORK/msksd.sock; DAEMON_PID=
+dump() {
+  echo "---- msksd log" >&2; tail -n 40 "$WORK/msksd.log" >&2 || true
+  echo "---- guest console" >&2; tail -n 80 "$WORK/console.log" >&2 || true
+  for f in "$STATE"/vms/*/vmm.log; do [ -f "$f" ] && { echo "---- $f" >&2; tail -n 30 "$f" >&2; }; done
+}
+fail() { echo "FAIL: $*" >&2; dump; exit 1; }
+cleanup() { [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null || true; pkill -f cloud-hypervisor 2>/dev/null || true; pkill -f 'tail -f .*/console-in' 2>/dev/null || true; }
+trap cleanup EXIT
+now() { date +%s.%N; }
+elapsed() { echo "$1 $2" | awk '{printf "%.2f", $1-$2}'; }
+rss_mib() { echo $(( $(awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null || echo 0) / 1024 )); }
+
+step "tools and downloads"
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync procps >/dev/null
+mkdir -p /cache/dl
+if ! { [ -f /cache/dl/cloud-hypervisor ] && echo "$CH_SHA256  /cache/dl/cloud-hypervisor" | sha256sum -c --status; }; then
+  curl -fsSL --retry 3 -o /cache/dl/cloud-hypervisor "$CH_URL"
+  echo "$CH_SHA256  /cache/dl/cloud-hypervisor" | sha256sum -c --status || { echo "FAIL: checksum" >&2; exit 1; }
+fi
+install -m 0755 /cache/dl/cloud-hypervisor /usr/local/bin/cloud-hypervisor
+
+step "build msksd and msks"
+cp -r /src/Cargo.toml /src/Cargo.lock /src/crates /src/rust-toolchain.toml "$WORK"/ 2>/dev/null
+( cd "$WORK" && cargo build -q -p msksd -p msks )
+BIN=$CARGO_TARGET_DIR/debug
+
+step "start msksd and import the image"
+MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
+MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
+MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 \
+MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
+  "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
+DAEMON_PID=$!
+for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
+[ -S "$SOCK" ] || fail "msksd did not open its socket"
+export MSKSC_URL=unix://$SOCK
+msks() { "$BIN/msks" "$@"; }
+ARCHIVE=$(ls /images/workspace-"$NAME"-"$VERSION".tar* | head -n1)
+TI=$(now); msks image import "$ARCHIVE" >"$WORK/import.json" || fail "image import"
+echo "PERF image-import-s=$(elapsed "$(now)" "$TI") archive-MiB=$(( $(stat -c %s "$ARCHIVE") / 1048576 ))"
+
+step "create and boot from the image"
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/id"
+export MSKSC_IDENTITY_FILE=$WORK/id HOME=$WORK/home; mkdir -p "$HOME"
+out=$(msks create imgtest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib 256)
+VMID=$(echo "$out" | grep -o '"id": "[0-9a-f]*"' | head -n1 | grep -o '[0-9a-f]\{10\}')
+[ -n "$VMID" ] || fail "create gave no id: $out"
+: >"$WORK/console-in"
+( for _ in $(seq 1 300); do s="$STATE/vms/$VMID/console.sock"; [ -S "$s" ] && break; sleep 0.1; done
+  tail -f "$WORK/console-in" | exec socat - "UNIX-CONNECT:$s" ) >"$WORK/console.log" 2>&1 &
+T0=$(now)
+msks start imgtest | grep -q running || fail "start"
+T1=$(now)
+OK=0
+for _ in $(seq 1 600); do
+  if timeout 5 "$BIN/msks" ssh imgtest -o BatchMode=yes -o ConnectTimeout=2 true >/dev/null 2>&1; then OK=1; break; fi
+  sleep 0.2
+done
+T2=$(now)
+[ "$OK" = 1 ] || fail "msks ssh never worked within 120 s"
+echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-ssh-ready-s=$(elapsed "$T2" "$T0") (256 MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
+sh_() { timeout 30 "$BIN/msks" ssh imgtest -o BatchMode=yes "$@"; }
+echo "guest: $(sh_ 'uname -r; hostname')"
+echo "PERF guest-free-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" free=\" \$4 \" available=\" \$7}'")"
+echo "PERF guest-rootfs: $(sh_ "df -m / | awk 'NR==2 {print \"size=\" \$2 \"MiB used=\" \$3 \"MiB\"}'")"
+CH=$(pgrep -f "cloud-hypervisor.*$VMID" | head -n1 || true)
+echo "PERF image-rss-cloud-hypervisor-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?) rss-msksd-MiB=$(rss_mib "$DAEMON_PID")"
+echo "balloon in guest: $(sh_ 'grep -x 0x0005 /sys/bus/virtio/devices/*/device >/dev/null 2>&1 && echo present || echo absent')"
+echo "home mounted: $(sh_ 'mount | grep -c " /home " || true')"
+echo "sudo without password: $(sh_ 'sudo -n true && echo yes || echo no')"
+tools=${IMAGE_TOOLS:-}
+[ -n "$tools" ] || { [ "$recipe" = dev ] && tools="git grep rg curl jq node npm docker claude gcc make python3 bash"; }
+[ -n "$tools" ] || tools="sh grep sed awk ssh rsync"
+for t in $tools; do
+  if sh_ "command -v $t" >/dev/null 2>&1; then echo "tool ok: $t"; else echo "tool MISSING: $t"; fi
+done
+
+step "graceful stop"
+TS=$(now)
+msks stop imgtest | grep -q stopped || fail "stop"
+echo "PERF image-graceful-stop-s=$(elapsed "$(now)" "$TS")"
+msks rm imgtest | grep -q deleted || fail "rm"
+echo
+echo "PASS: image $NAME:$VERSION booted, took ssh, stopped on the power button."

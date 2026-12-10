@@ -1,0 +1,4 @@
+#!/bin/sh
+# Flush before the kernel powers off: the root is a copy-on-write overlay.
+sync
+umount -a -r 2>/dev/null

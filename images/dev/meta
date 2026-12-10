@@ -1,0 +1,3 @@
+NAME=alpine-dev
+VERSION=3.22
+DESCRIPTION="alpine-base plus git, GNU grep, ripgrep, curl, jq, bash, Node, build tools, Docker and Claude Code"

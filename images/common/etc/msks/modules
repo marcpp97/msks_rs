@@ -1,0 +1,5 @@
+# Loaded at boot (no udev): one module per line. Missing ones are skipped.
+virtio_net
+virtio_balloon
+virtiofs
+isofs

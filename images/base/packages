@@ -1,0 +1,13 @@
+alpine-baselayout
+busybox
+musl
+openssh-server
+openssh-sftp-server
+rsync
+shadow
+sudo
+acpid
+e2fsprogs
+ca-certificates
+linux-virt
+mkinitfs

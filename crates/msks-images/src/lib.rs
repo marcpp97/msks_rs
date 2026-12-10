@@ -26,7 +26,8 @@ pub const NO_SUCH_IMAGE: &str = "no such image:";
 const IMPORTED_STAMP: &str = "imported";
 const OVERRIDE_FILE: &str = "override.json";
 const KEYS: [&str; 2] = ["name", "version"];
-const PROVISIONERS: [&str; 1] = ["cloud-init"];
+/// `script` is a msks-rs extension: a guest that runs `#!` user-data (and MIME parts of that type) itself, without cloud-init.
+const PROVISIONERS: [&str; 2] = ["cloud-init", "script"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {

@@ -1,0 +1,3 @@
+NAME=alpine-base
+VERSION=3.22
+DESCRIPTION="Alpine, busybox init, sshd and rsync; the smallest image that meets the guest contract"
