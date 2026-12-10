@@ -86,15 +86,47 @@ fn known_hosts(id: &Identity) -> Result<PathBuf> {
     Ok(f)
 }
 
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+fn safe(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_/.:=@%+,-".contains(c))
+}
+
+/// Shell word with double quotes only (no `'`), so it can sit inside the
+/// single-quoted option that rsync's `-e` parser (quotes, no escapes) sees.
+fn shell_word(s: &str) -> String {
+    if safe(s) {
+        return s.to_string();
+    }
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        if "\\\"$`".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o.push('"');
+    o
+}
+
+/// One word for rsync's `-e`: it groups on `'` or `"` and has no escapes.
+fn rsync_word(s: &str) -> Result<String> {
+    if safe(s) {
+        Ok(s.to_string())
+    } else if !s.contains('\'') {
+        Ok(format!("'{s}'"))
+    } else if !s.contains('"') {
+        Ok(format!("\"{s}\""))
+    } else {
+        bail!("msks rsync: cannot pass {s:?} through rsync -e (mixed quotes)")
+    }
 }
 
 /// Options common to ssh and rsync's `-e`: transport, host-key pinning, key.
 pub fn base_options(id: &Identity, exe: &str, owner: Option<&str>) -> Result<Vec<String>> {
-    let mut proxy = quote(exe);
+    let mut proxy = shell_word(exe);
     if let Some(o) = owner {
-        proxy.push_str(&format!(" --owner {}", quote(o)));
+        proxy.push_str(&format!(" --owner {}", shell_word(o)));
     }
     proxy.push_str(&format!(" forward {} 22", id.id));
     let mut o = vec![
@@ -184,9 +216,9 @@ pub fn rsync_argv(
     args: &[String],
 ) -> Result<Vec<String>> {
     let opts = base_options(id, exe, owner)?;
-    let e = std::iter::once("ssh".to_string())
-        .chain(opts.iter().map(|o| quote(o)))
-        .collect::<Vec<_>>()
+    let e = std::iter::once(Ok("ssh".to_string()))
+        .chain(opts.iter().map(|o| rsync_word(o)))
+        .collect::<Result<Vec<_>>>()?
         .join(" ");
     let mut argv = vec!["rsync".to_string(), "-e".into(), e];
     argv.extend(rewrite_rsync(id, args));
@@ -278,10 +310,72 @@ mod tests {
         assert_eq!(a[0], "ssh");
         assert!(
             a.iter()
-                .any(|x| x.contains("ProxyCommand='/bin/msks' --owner 'bob' forward abc 22"))
+                .any(|x| x.contains("ProxyCommand=/bin/msks --owner bob forward abc 22"))
         );
         let n = a.len();
         assert_eq!(&a[n - 3..], ["-A", "msks-abc", "ls"]);
         assert!(a.windows(2).any(|w| w == ["-l", "msks"]));
+    }
+
+    /// rsync's `-e` splitter: spaces split, quotes group, no escapes.
+    fn rsync_split(e: &str) -> Vec<String> {
+        let (mut out, mut cur, mut q, mut any) = (vec![], String::new(), None, false);
+        for c in e.chars() {
+            match (q, c) {
+                (Some(x), c) if c == x => q = None,
+                (Some(_), c) => cur.push(c),
+                (None, '\'' | '"') => {
+                    q = Some(c);
+                    any = true;
+                }
+                (None, ' ') => {
+                    if any || !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                        any = false;
+                    }
+                }
+                (None, c) => cur.push(c),
+            }
+        }
+        if any || !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    #[test]
+    fn rsync_e_survives_rsync_and_shell_splitting() {
+        let id = Identity {
+            id: "abc".into(),
+            user: "msks".into(),
+            seed_epoch: 0,
+        };
+        let d = std::env::temp_dir().join(format!("msks-rsync-test-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        for exe in ["/bin/msks", "/tmp/a b/msks"] {
+            let a = rsync_argv(&id, exe, Some("bob"), &v(&["-a", "x", "w:/d"])).unwrap();
+            let words = rsync_split(&a[2]);
+            assert_eq!(words[0], "ssh");
+            let proxy = words
+                .iter()
+                .find_map(|w| w.strip_prefix("ProxyCommand="))
+                .expect("ProxyCommand");
+            // ssh hands the value to a shell: the exe must be one word.
+            let out = std::process::Command::new("sh")
+                .args(["-c", &format!("printf '%s\\n' {proxy}")])
+                .output()
+                .unwrap();
+            let got: Vec<_> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect();
+            assert_eq!(
+                got,
+                [exe, "--owner", "bob", "forward", "abc", "22"],
+                "{exe}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
