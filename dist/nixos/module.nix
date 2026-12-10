@@ -22,6 +22,16 @@ in
       default = { };
       description = "Contents of /etc/msks/msksd.yaml (MSKSD_* keys, lower case, no prefix).";
     };
+    virtiofsdAs = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = ''
+        The owner-exec helper (see ./virtiofsd-as.nix, built against
+        pkgs.virtiofsd). When set it is installed as the setuid wrapper
+        msks-virtiofsd-as (root:msksd 4750) so shares of workspaces owned by
+        another user can run; msksd.yaml points at it and at the same virtiofsd.
+      '';
+    };
     users = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -45,7 +55,19 @@ in
       "net.ipv4.ip_forward" = 1;
       "net.ipv4.conf.all.route_localnet" = 1;
     };
-    environment.etc."msks/msksd.yaml".source = yaml.generate "msksd.yaml" cfg.settings;
+    security.wrappers.msks-virtiofsd-as = lib.mkIf (cfg.virtiofsdAs != null) {
+      source = "${cfg.virtiofsdAs}/bin/virtiofsd-as";
+      owner = "root";
+      group = "msksd";
+      setuid = true;
+      permissions = "u+rx,g+x";
+    };
+    environment.etc."msks/msksd.yaml".source = yaml.generate "msksd.yaml" (
+      lib.optionalAttrs (cfg.virtiofsdAs != null) {
+        virtiofsd = cfg.virtiofsdAs.passthru.virtiofsdBin;
+        virtiofsd_as = "${config.security.wrapperDir}/msks-virtiofsd-as";
+      } // cfg.settings
+    );
     environment.systemPackages = [ pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs pkgs.cdrkit ];
 
     systemd.services.msksd = {

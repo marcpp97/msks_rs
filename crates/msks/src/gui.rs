@@ -204,9 +204,15 @@ fn workspace_rows(v: &Value) -> Vec<Vec<String>> {
         .flatten()
         .map(|w| {
             let s = |k: &str| w[k].as_str().unwrap_or("").to_string();
+            // `»N`: shells open from this host (the record files of `msks ssh`).
+            let open = crate::sshsessions::count(&crate::sshsessions::state_dir(), &s("id"));
+            let status = match open {
+                0 => s("status"),
+                n => format!("{} »{n}", s("status")),
+            };
             vec![
                 s("name"),
-                s("status"),
+                status,
                 format!(
                     "secrets: {}",
                     w["secret_coverage"].as_str().unwrap_or("all")
@@ -1695,6 +1701,17 @@ mod tests {
         let rows = workspace_rows(&v);
         assert_eq!(rows[0], ["a", "running", "secrets: scoped", "w1"]);
         assert_eq!(rows[1][2], "secrets: all");
+        // An open `msks ssh` session on a workspace shows as `»N` on its status.
+        let dir = std::env::temp_dir().join(format!("msks-gui-sess-{}", std::process::id()));
+        // SAFETY: tests of this binary run single-threaded (--test-threads=1).
+        unsafe { std::env::set_var("MSKSC_STATE_DIR", &dir) };
+        let _held = crate::sshsessions::Session::open(&dir, "w2", crate::sshsessions::HEARTBEAT);
+        let marked = workspace_rows(&v);
+        assert_eq!(marked[1][1], "stopped »1");
+        assert_eq!(marked[0][1], rows[0][1]);
+        drop(_held);
+        unsafe { std::env::remove_var("MSKSC_STATE_DIR") };
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(rows[2][2], "secrets: all", "the daemon's default");
         assert_eq!(other_coverage(&rows[0][2]), "all");
         assert_eq!(other_coverage(&rows[1][2]), "scoped");
