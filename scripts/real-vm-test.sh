@@ -48,7 +48,7 @@ if [ "${1:-}" != "--inner" ]; then
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
   mkdir -p "$cache"
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
-  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 --device /dev/kvm --device /dev/net/tun \
+  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-false}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \
@@ -154,6 +154,10 @@ EOF
 chmod 755 "$ROOT/usr/share/udhcpc/msks.script"
 cat > "$ROOT/selftest.sh" <<EOF
 #!/bin/sh
+# virtio device id 5 = balloon; the driver dir shows it is bound.
+if grep -qx 0x0005 /sys/bus/virtio/devices/*/device 2>/dev/null; then
+  if [ -d /sys/bus/virtio/drivers/virtio_balloon ]; then echo "BALLOON-DEVICE bound"; else echo "BALLOON-DEVICE unbound"; fi
+else echo "BALLOON-NONE"; fi
 for d in /dev/vd?; do
   # The test kernel has no iso9660: read the seed disk raw (ISO9660 keeps file
   # contents unencoded, so strings finds the volume label and the script).
@@ -281,6 +285,13 @@ grep -q 'SEED-FILE user-data' "$WORK/console.log" || fail "seed has no user-data
 grep -q '^SEED-USER-DATA | #!/bin/sh' "$WORK/console.log" || fail "seed user-data is not the msks seed script"
 grep -q 'SEED-USER-DATA | key=.ssh-ed25519 .*msks-client:real1' "$WORK/console.log" || fail "the ssh key is not in the seed"
 grep -q '^SEED-CA [1-9]' "$WORK/console.log" || fail "the interceptor CA is not in the seed"
+BALLOON_GUEST=$(grep -o '^BALLOON-[A-Z]*\( [a-z]*\)\?' "$WORK/console.log" | head -n1 | tr -d '\r')
+echo "PERF balloon requested=${MSKSD_BALLOON:-false} guest-sees: ${BALLOON_GUEST:-no report}"
+case "${MSKSD_BALLOON:-false}:${BALLOON_GUEST:-}" in
+  true:BALLOON-DEVICE\ bound) echo "ok: balloon active (device present and driver bound in the guest)";;
+  true:*) echo "WARN: balloon requested but the guest does not have it bound; this run does not measure it";;
+  *) echo "balloon off for this run";;
+esac
 echo "ok: guest mounted the cidata disk and printed its user-data (interceptor CA included)"
 grep -q '^NET-LEASE ' "$WORK/console.log" || fail "no DHCP lease"
 grep -q '^NET-HOSTMSKS-OK' "$WORK/console.log" || fail "host.msks did not resolve to the gateway"
