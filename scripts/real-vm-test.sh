@@ -407,6 +407,21 @@ echo "$OUT" | grep -q hostport || fail "-R proxy: the guest did not reach the da
 echo "ok: -R proxy bridged a guest connection to the daemon-side target"
 msks proxy ls real5 | grep -q 7001 || fail "proxy ls"
 
+# -- memory under load: touch 128 MiB in the guest, free it, watch the host RSS
+CH5=$(pgrep -f "cloud-hypervisor.*$ID5" | head -n1 || true)
+if [ -n "$CH5" ]; then
+  R0=$(( $(rss_kb "$CH5") / 1024 ))
+  gexec memtouch "mkdir -p /mnt/m && mount -t tmpfs -o size=160m tmpfs /mnt/m && dd if=/dev/zero of=/mnt/m/f bs=1M count=128 2>/dev/null; echo rc=\$?"
+  R1=$(( $(rss_kb "$CH5") / 1024 ))
+  gexec memfree "rm -f /mnt/m/f; umount /mnt/m; sync; echo 3 > /proc/sys/vm/drop_caches; echo rc=\$?"
+  R2=$(( $(rss_kb "$CH5") / 1024 ))
+  for _ in $(seq 1 20); do sleep 1; done
+  R3=$(( $(rss_kb "$CH5") / 1024 ))
+  echo "PERF mem-churn balloon=${MSKSD_BALLOON:-false} rss-MiB idle=$R0 touched-128MiB=$R1 just-freed=$R2 20s-after-free=$R3"
+else
+  echo "WARN: no cloud-hypervisor pid for real5; memory churn not measured"
+fi
+
 # -- ssh and rsync over the daemon's forward
 if [ "$SSH_GUEST" = 1 ]; then
   export MSKSC_IDENTITY_FILE=$WORK/id_test HOME=$WORK/home; mkdir -p "$HOME"
