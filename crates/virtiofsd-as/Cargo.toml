@@ -1,0 +1,13 @@
+[package]
+name = "virtiofsd-as"
+description = "Owner-exec helper behind msks host shares (setuid-root privilege boundary)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
+
+[dependencies]
+libc.workspace = true
