@@ -193,11 +193,86 @@ async fn register_decider(
     for pending in st.consent.snapshot(&w.id) {
         let _ = socket.send(send("egress.request", pending)).await;
     }
+    replay_secret_audit(st, socket, &w.id).await;
+}
+
+/// The newest rows the audit table contributes to a decider's screen at connect.
+const SECRET_REPLAY_LIMIT: i64 = 100;
+
+/// One audit row as a `secret.*` frame's data (original `audit_frame`).
+fn audit_frame(row: &Value) -> Value {
+    let ws = row["workspaces"].clone();
+    let first = ws
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .unwrap_or(json!("*"));
+    let ts = row["created_at"]
+        .as_str()
+        .and_then(|t| {
+            // Stored as naive UTC (the sqlite round-trip); an offset converts.
+            chrono::DateTime::parse_from_rfc3339(t)
+                .map(|d| d.timestamp_millis())
+                .ok()
+                .or_else(|| {
+                    chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S%.f")
+                        .ok()
+                        .map(|n| n.and_utc().timestamp_millis())
+                })
+        })
+        .map(|ms| ms as f64 / 1000.0)
+        .unwrap_or(0.0);
+    let mut data = json!({
+        "audit_id": row["id"], "workspace_id": first, "workspaces": ws,
+        "name": row["name"], "ts": ts,
+    });
+    if row["kind"] == "mint" {
+        data["dests"] = row["dests"].clone();
+    }
+    data
+}
+
+/// The recorded placeholder lifecycle for the workspace, oldest first, as
+/// `secret.*` frames: the decider opens on mints, revokes, expiries and
+/// unlocks instead of an empty tail. Best effort: a read failure is logged.
+async fn replay_secret_audit(st: &Arc<AppState>, socket: &mut WebSocket, ws: &str) {
+    let (store, id) = (st.store.clone(), ws.to_string());
+    let rows =
+        tokio::task::spawn_blocking(move || store.list_workspace_audit(&id, SECRET_REPLAY_LIMIT))
+            .await;
+    let rows = match rows {
+        Ok(Ok(r)) => r,
+        other => {
+            tracing::warn!("secret-audit replay for {ws} failed: {other:?}");
+            return;
+        }
+    };
+    for row in &rows {
+        let ev = format!("secret.{}", row["kind"].as_str().unwrap_or(""));
+        let m = json!({"event": ev, "data": audit_frame(row)}).to_string();
+        let _ = socket.send(Message::Text(m.into())).await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_frame_shapes() {
+        let mint = json!({"id": 7, "kind": "mint", "workspaces": ["w1"], "name": "K",
+            "dests": ["a.com"], "created_at": "2026-01-01T00:00:10+00:00"});
+        let f = audit_frame(&mint);
+        assert_eq!(f["workspace_id"], "w1");
+        assert_eq!(f["dests"][0], "a.com");
+        assert_eq!(f["ts"], 1767225610.0);
+        let rev = json!({"id": 8, "kind": "revoke", "workspaces": [], "name": "K",
+            "dests": [], "created_at": "2026-01-01T00:00:10"});
+        let f = audit_frame(&rev);
+        assert_eq!(f["ts"], 1767225610.0);
+        assert_eq!(f["workspace_id"], "*");
+        assert!(f.get("dests").is_none());
+    }
 
     #[tokio::test]
     async fn owner_scoping_and_drop_oldest() {
