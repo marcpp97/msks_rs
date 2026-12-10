@@ -427,6 +427,11 @@ pub struct NetSettings {
     /// has any allow rule, only requests matching one go through. Either
     /// list takes `<workspace id>@<rule>` to scope a rule to one workspace.
     pub http_allow: Vec<String>,
+    /// Per-service header injection (`MSKSD_HTTP_HEADERS`, `;`-separated),
+    /// an sbx-style extension: `[<workspace id>@]<host glob> <Name>: <value>`
+    /// sets that request header on the way out, so a credential lives in the
+    /// daemon's config and never in the guest.
+    pub http_headers: Vec<String>,
     /// The LLM proxy's per-tap port (`MSKSD_LLM_PORT`) and whether any model
     /// is configured (no models: no surface, nothing binds, nothing admitted).
     pub llm_port: u16,
@@ -462,6 +467,7 @@ impl Default for NetSettings {
             secret_unlock_timeout_s: 86400,
             http_deny: Vec::new(),
             http_allow: Vec::new(),
+            http_headers: Vec::new(),
             llm_port: 8770,
             llm_enabled: false,
         }
@@ -560,6 +566,12 @@ impl NetSettings {
                 .map(String::from)
                 .collect(),
             http_allow: get(env, "MSKSD_HTTP_ALLOW", "")
+                .split(';')
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(String::from)
+                .collect(),
+            http_headers: get(env, "MSKSD_HTTP_HEADERS", "")
                 .split(';')
                 .map(str::trim)
                 .filter(|r| !r.is_empty())

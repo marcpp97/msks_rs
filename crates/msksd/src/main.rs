@@ -315,13 +315,17 @@ fn spawn_reload(llm: Arc<llm::Llm>, ic: Arc<interceptor::Interceptor>, cfg: Opti
                         .map(String::from)
                         .collect()
                 };
-                let (deny, allow) = (rules("MSKSD_HTTP_DENY"), rules("MSKSD_HTTP_ALLOW"));
+                let (deny, allow, headers) = (
+                    rules("MSKSD_HTTP_DENY"),
+                    rules("MSKSD_HTTP_ALLOW"),
+                    rules("MSKSD_HTTP_HEADERS"),
+                );
                 tracing::info!(
                     "SIGHUP: {} deny and {} allow HTTP rules",
                     deny.len(),
                     allow.len()
                 );
-                ic.set_http_rules(&deny, &allow);
+                ic.set_http_rules(&deny, &allow, &headers);
             }
             let models = env.map_err(|e| e.to_string()).and_then(|env| {
                 llm::parse_models(env.get("MSKSD_LLM_MODELS").map_or("", |s| s.as_str()))

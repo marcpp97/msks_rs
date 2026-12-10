@@ -94,6 +94,7 @@ pub struct Interceptor {
     upstream: RwLock<Arc<rustls::ClientConfig>>,
     http_deny: RwLock<Vec<(Option<String>, HttpRule)>>,
     http_allow: RwLock<Vec<(Option<String>, HttpRule)>>,
+    http_headers: RwLock<Vec<HeaderInject>>,
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -276,6 +277,37 @@ fn glob(pat: &str, text: &str, sep: char) -> bool {
 
 /// `<workspace id>@<rule>` scopes a rule to one workspace; a bare rule is
 /// global. (`@` never appears in a host, so the split is unambiguous.)
+/// One header the daemon sets on matching requests (`MSKSD_HTTP_HEADERS`).
+#[derive(Clone, Debug)]
+pub struct HeaderInject {
+    ws: Option<String>,
+    host: String,
+    name: hyper::header::HeaderName,
+    value: HeaderValue,
+}
+
+/// `[<ws>@]<host glob> <Name>: <value>`.
+fn parse_inject(raw: &str) -> Option<HeaderInject> {
+    let raw = raw.trim();
+    // A leading `ws@` has no space or colon before the `@`.
+    let (ws, rest) = match raw.split_once('@') {
+        Some((w, r)) if !w.is_empty() && !w.contains([' ', ':']) => (Some(w.to_string()), r),
+        _ => (None, raw),
+    };
+    let (host, header) = rest.trim().split_once(' ')?;
+    let (name, value) = header.split_once(':')?;
+    Some(HeaderInject {
+        ws,
+        host: host.to_ascii_lowercase(),
+        name: hyper::header::HeaderName::from_bytes(name.trim().as_bytes()).ok()?,
+        value: HeaderValue::from_str(value.trim()).ok()?,
+    })
+}
+
+fn parse_injects(raw: &[String]) -> Vec<HeaderInject> {
+    raw.iter().filter_map(|r| parse_inject(r)).collect()
+}
+
 fn parse_rules(raw: &[String]) -> Vec<(Option<String>, HttpRule)> {
     raw.iter().filter_map(|r| scoped_rule(r)).collect()
 }
@@ -502,13 +534,15 @@ impl Interceptor {
             upstream: RwLock::new(mitm_client_config(&[])),
             http_deny: RwLock::new(parse_rules(&settings.http_deny)),
             http_allow: RwLock::new(parse_rules(&settings.http_allow)),
+            http_headers: RwLock::new(parse_injects(&settings.http_headers)),
             settings,
         }))
     }
 
     /// Replace the HTTP deny/allow rules (SIGHUP reload); in-flight requests
     /// finish under the rules they started with.
-    pub fn set_http_rules(&self, deny: &[String], allow: &[String]) {
+    pub fn set_http_rules(&self, deny: &[String], allow: &[String], headers: &[String]) {
+        *self.http_headers.write().unwrap() = parse_injects(headers);
         *self.http_deny.write().unwrap() = parse_rules(deny);
         *self.http_allow.write().unwrap() = parse_rules(allow);
     }
@@ -993,6 +1027,15 @@ impl Interceptor {
         if let Some(r) = blocked {
             return r;
         }
+        // Daemon-side credentials: set after the policy verdict, so a denied
+        // request never carries them.
+        for inj in self.http_headers.read().unwrap().iter() {
+            if inj.ws.as_deref().is_none_or(|w| w == ctx.ws)
+                && glob(&inj.host, &host.to_ascii_lowercase(), '.')
+            {
+                parts.headers.insert(inj.name.clone(), inj.value.clone());
+            }
+        }
         let entries = self.entries_of(&ctx.ws);
         match self.swap(ctx, &host, &entries, &mut parts).await {
             Ok(true) if ctx.sni.is_some() => {
@@ -1434,15 +1477,46 @@ mod tests {
         through(ic, dst).await
     }
 
+    #[test]
+    fn inject_rules_parse() {
+        let i = parse_inject("api.test X-Key: abc@def").unwrap();
+        assert!(i.ws.is_none() && i.host == "api.test" && i.value == "abc@def");
+        let i = parse_inject("w1@*.test Authorization: Bearer t").unwrap();
+        assert_eq!(i.ws.as_deref(), Some("w1"));
+        assert_eq!(i.value, "Bearer t");
+        assert!(parse_inject("nohostonly").is_none());
+    }
+
+    #[tokio::test]
+    async fn injected_header_reaches_upstream_and_only_for_its_scope() {
+        let (ic, _d) = setup_with(
+            "allow",
+            true,
+            NetSettings {
+                http_headers: vec![
+                    "up.test X-Svc: s3cr3t".into(),
+                    "other@up.test X-Other: no".into(),
+                ],
+                ..Default::default()
+            },
+        );
+        let (dst, rx) = upstream().await;
+        let out = through(ic, dst).await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        let seen = rx.await.unwrap().to_lowercase();
+        assert!(seen.contains("x-svc: s3cr3t"), "{seen}");
+        assert!(!seen.contains("x-other"), "{seen}");
+    }
+
     #[tokio::test]
     async fn http_rules_reload_without_a_restart() {
         let (ic, _d) = setup_with("allow", true, NetSettings::default());
         let (dst, _rx) = upstream().await;
         assert!(through(ic.clone(), dst).await.starts_with("HTTP/1.1 200"));
-        ic.set_http_rules(&["up.test/p".to_string()], &[]);
+        ic.set_http_rules(&["up.test/p".to_string()], &[], &[]);
         let (dst2, _rx2) = upstream().await;
         assert!(through(ic.clone(), dst2).await.starts_with("HTTP/1.1 403"));
-        ic.set_http_rules(&[], &[]);
+        ic.set_http_rules(&[], &[], &[]);
         let (dst3, _rx3) = upstream().await;
         assert!(through(ic, dst3).await.starts_with("HTTP/1.1 200"));
     }
