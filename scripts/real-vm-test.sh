@@ -15,7 +15,12 @@
 # Checks: boot, power-button stop, restart/reset/delete, the cidata seed disk
 # mounted and printed by the guest, and guest networking (DHCP lease, DNS,
 # egress, host.msks, host port blocked, outside DNS blocked).
-# Shares and later phases are not exercised yet (not implemented).
+# Second guest (real5, sshd + rsync from Alpine's package repository): the
+# interceptor's CA reaching the guest and a sentinel swapped on the way to the
+# built-in HTTPS probe, the LLM proxy against a fake upstream (the guest never
+# sees the key), `msks ssh`, `msks rsync`, a -R proxy, and a virtiofs share
+# when a usable virtiofsd (>= 1.13) is installed. Parts that cannot run here
+# are reported as SKIP in the final line, never silently passed.
 #
 # Original msks (https://github.com/mcdonc/msks, MIT, Chris McDonough) is the
 # behavioural reference; nothing here is copied from it.
@@ -76,7 +81,11 @@ fetch() { # url sha256 dest
 
 step "tools"
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates >/dev/null
+apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync python3 >/dev/null
+# virtiofsd for the share check: optional (Debian 12 ships an old one).
+apt-get install -y -qq --no-install-recommends virtiofsd >/dev/null 2>&1 || true
+SKIPS=""
+skip() { SKIPS="$SKIPS $1"; echo "SKIP: $2"; }
 
 step "downloads (pinned, sha256-verified)"
 mkdir -p /cache/dl
@@ -94,6 +103,18 @@ BIN=/cache/target/debug
 step "guest image (Alpine minirootfs + busybox acpid, ext4)"
 ROOT=$WORK/rootfs
 mkdir -p "$ROOT" && tar -xzf /cache/dl/alpine-minirootfs.tar.gz -C "$ROOT"
+# sshd + rsync from Alpine's repository (apk checks its package signatures).
+SSH_GUEST=1
+cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
+if chroot "$ROOT" /sbin/apk add --no-cache openssh-server rsync >"$WORK/apk.log" 2>&1 \
+   && chroot "$ROOT" /usr/bin/ssh-keygen -A >>"$WORK/apk.log" 2>&1; then
+  ssh-keygen -q -t ed25519 -N '' -f "$WORK/id_test"
+  install -d -m 0700 "$ROOT/root/.ssh"
+  install -m 0600 "$WORK/id_test.pub" "$ROOT/root/.ssh/authorized_keys"
+else
+  SSH_GUEST=0; cat "$WORK/apk.log"; skip ssh "could not install sshd/rsync into the guest image (apk)"
+fi
+rm -f "$ROOT/etc/resolv.conf"
 cat > "$ROOT/etc/inittab" <<'EOF'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sys /sys
@@ -101,6 +122,7 @@ cat > "$ROOT/etc/inittab" <<'EOF'
 ::sysinit:/bin/echo MSKS-GUEST-UP
 ::once:/bin/sh /selftest.sh
 ::respawn:/sbin/acpid -f
+::respawn:/usr/sbin/sshd -D -e
 ::ctrlaltdel:/sbin/poweroff
 EOF
 mkdir -p "$ROOT/etc/acpi"
@@ -130,6 +152,10 @@ for d in /dev/vd?; do
     echo "SEED-MOUNT \$d"
     grep -qi 'user-data' /tmp/seed.txt && echo "SEED-FILE user-data"
     grep -E '^#!/bin/sh|^key=' /tmp/seed.txt | sed 's/^/SEED-USER-DATA | /'
+    # The interceptor CA rides in user-data: trust it for https (ssl_client reads this bundle).
+    dd if=\$d bs=64k count=16 2>/dev/null | tr '\0' '\n' | sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' > /tmp/ca.pem
+    echo "SEED-CA \$(grep -c . /tmp/ca.pem)"
+    mkdir -p /etc/ssl/certs; cat /tmp/ca.pem >> /etc/ssl/certs/ca-certificates.crt
     break
   fi
 done
@@ -150,6 +176,18 @@ PEER=\${L#PEER=}
 echo "PEER-ADDR \$PEER"
 ping -c 2 -W 3 \$PEER >/dev/null 2>&1 && echo PEER-REACHABLE || echo PEER-BLOCKED
 echo PEER-DONE
+# Remote exec for the host: "X <tag> <base64 script>"; prints X-<tag>| lines and X-<tag>-RC=<rc>.
+while read -t 900 -r L </dev/console; do
+  case "\$L" in
+    "X "*)
+      set -- \$L
+      echo "\$3" | base64 -d > /tmp/x.sh
+      sh /tmp/x.sh > /tmp/x.out 2>&1
+      RC=\$?
+      sed "s/^/X-\$2| /" /tmp/x.out
+      echo "X-\$2-RC=\$RC" ;;
+  esac
+done
 EOF
 chmod 755 "$ROOT/selftest.sh"
 # A listener on the container's own address: the guest must not reach it.
@@ -157,10 +195,30 @@ socat TCP-LISTEN:8099,fork,reuseaddr SYSTEM:'echo HTTP/1.0 200 OK; echo; echo ho
 truncate -s 256M "$WORK/rootfs.img"
 mkfs.ext4 -q -F -d "$ROOT" "$WORK/rootfs.img"
 
+# Fake LLM upstream: says whether the daemon sent the real key, never echoes it.
+cat > "$WORK/fake_llm.py" <<'PY'
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        self._send({"upstream_auth_ok": self.headers.get("Authorization") == "Bearer sk-realkey-123",
+                    "model": body.get("model"), "path": self.path})
+    def do_GET(self): self._send({"object": "list", "data": []})
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", 9777), H).serve_forever()
+PY
+python3 "$WORK/fake_llm.py" >/dev/null 2>&1 &
+
 step "start msksd (unix socket only)"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
 MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
 MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
+MSKSD_LLM_MODELS='openai/fakegpt:http://127.0.0.1:9777/v1:sk-realkey-123' \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
@@ -172,7 +230,8 @@ msks health | grep -q '"status": "ok"' || fail "health"
 step "create and start a real VM"
 SSHKEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsksRealVmTestKeyNotARealKey0000000000 msks-test'
 create_vm() {  # name -> sets VMID
-  out=$(msks create "$1" --ssh-key "$SSHKEY" --kernel /cache/dl/vmlinux --rootfs "$WORK/rootfs.img" --cpus 1 --mem-mib 256)
+  # shellcheck disable=SC2086
+  out=$(msks create "$1" --ssh-key "${VMKEY:-$SSHKEY}" $VMEXTRA --kernel /cache/dl/vmlinux --rootfs "$WORK/rootfs.img" --cpus 1 --mem-mib 256)
   echo "$out" | grep -q '"status": "created"' || fail "create $1"
   VMID=$(echo "$out" | grep -o '"id": "[0-9a-f]*"' | head -n1 | grep -o '[0-9a-f]\{10\}')
   [ -n "$VMID" ] || fail "no id in create output"
@@ -201,7 +260,8 @@ grep -q '^SEED-MOUNT' "$WORK/console.log" || fail "guest could not mount the cid
 grep -q 'SEED-FILE user-data' "$WORK/console.log" || fail "seed has no user-data"
 grep -q '^SEED-USER-DATA | #!/bin/sh' "$WORK/console.log" || fail "seed user-data is not the msks seed script"
 grep -q 'SEED-USER-DATA | key=.ssh-ed25519 .*msks-client:real1' "$WORK/console.log" || fail "the ssh key is not in the seed"
-echo "ok: guest mounted the cidata disk and printed its user-data"
+grep -q '^SEED-CA [1-9]' "$WORK/console.log" || fail "the interceptor CA is not in the seed"
+echo "ok: guest mounted the cidata disk and printed its user-data (interceptor CA included)"
 grep -q '^NET-LEASE ' "$WORK/console.log" || fail "no DHCP lease"
 grep -q '^NET-HOSTMSKS-OK' "$WORK/console.log" || fail "host.msks did not resolve to the gateway"
 grep -q '^NET-DNS-OK' "$WORK/console.log" || fail "DNS through the tap resolver failed"
@@ -264,6 +324,80 @@ echo "ok: interactive mode held the connection for the decider and refused the u
 msks stop real4 | grep -q stopped || fail "stop real4"
 msks rm real4 | grep -q deleted || fail "rm real4"
 
+step "real5: interceptor swap, LLM proxy, ssh, rsync, -R proxy, virtiofs share"
+# Guest exec over the serial console: gexec <tag> <script> -> OUT (guest output), RC.
+gexec() {
+  echo "X $1 $(printf '%s' "$2" | base64 -w0)" >>"$WORK/console-in-real5"
+  for _ in $(seq 1 120); do grep -q "^X-$1-RC=" "$WORK/console5.log" && break; sleep 1; done
+  grep -q "^X-$1-RC=" "$WORK/console5.log" || fail "guest exec '$1' timed out"
+  OUT=$(grep "^X-$1| " "$WORK/console5.log" | sed "s/^X-$1| //" | tr -d '\r')
+  RC=$(grep -m1 "^X-$1-RC=" "$WORK/console5.log" | sed 's/.*RC=\([0-9]*\).*/\1/')
+}
+SHARE_OK=0
+if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
+  mkdir -p "$WORK/share"; echo shared-from-host >"$WORK/share/hello"; chmod -R a+rX "$WORK/share"
+  SHARE_OK=1
+else
+  skip virtiofs "no virtiofsd >= 1.13 in this container ($(virtiofsd --version 2>&1 | head -n1))"
+fi
+if [ "$SSH_GUEST" = 1 ]; then VMKEY=$(cat "$WORK/id_test.pub"); else VMKEY=$SSHKEY; fi
+VMEXTRA=""; [ "$SHARE_OK" = 1 ] && VMEXTRA="--share $WORK/share:/mnt/share:rw"
+create_vm real5; ID5=$VMID; VMKEY=""; VMEXTRA=""
+attach_console real5 "$ID5" "$WORK/console5.log"
+msks start real5 | grep -q running || fail "start real5"
+for _ in $(seq 1 120); do grep -q '^PEER-DONE' "$WORK/console5.log" && break; echo "PEER=127.0.0.1" >>"$WORK/console-in-real5"; sleep 3; done
+grep -q '^NET-LEASE ' "$WORK/console5.log" || fail "real5 got no lease"
+grep -q '^SEED-CA [1-9]' "$WORK/console5.log" || fail "real5: no interceptor CA in the seed"
+sleep 8   # the interceptor/LLM listeners follow the tap on a 5 s reconcile
+
+# -- interceptor: sentinel -> real credential at the built-in HTTPS probe
+SENT=$(msks secret probe | sed -n 's/.*"sentinel": "\([^"]*\)".*/\1/p')
+[ -n "$SENT" ] || fail "no probe sentinel (is the probe placeholder seeded?)"
+gexec swap "wget -q -O - --header 'Authorization: Basic $SENT' https://secretprobe.msks/; echo rc=\$?"
+echo "swap: $OUT"
+echo "$OUT" | grep -q '^ok' && echo "$OUT" | grep -q 'rc=0' || fail "interceptor: the sentinel was not swapped for the probe credential"
+gexec noswap "wget -q -O - --header 'Authorization: Basic bm90LXRoZS1zZWNyZXQ=' https://secretprobe.msks/; echo rc=\$?"
+echo "$OUT" | grep -q 'rc=0' && fail "interceptor: a wrong credential was accepted by the probe"
+echo "ok: the guest trusts the interceptor CA; the sentinel became the real credential, a wrong one was refused"
+msks secret audit | grep -q . || fail "secret audit is empty"
+
+# -- LLM proxy: the guest calls with a dummy key and never learns the real one
+gexec llm "GW=\$(ip route | awk '/default/ {print \$3}'); wget -q -O - --header 'Authorization: Bearer dummy' --header 'Content-Type: application/json' --post-data '{\"model\":\"fakegpt\",\"messages\":[]}' http://\$GW:8770/v1/chat/completions; echo rc=\$?"
+echo "llm: $OUT"
+echo "$OUT" | grep -q '"upstream_auth_ok": *true' || fail "LLM proxy: the upstream did not receive the real key"
+echo "$OUT" | grep -q 'sk-realkey' && fail "LLM proxy: the real key reached the guest"
+echo "ok: LLM proxy answered from the fake upstream with the real key, which the guest never saw"
+
+# -- -R proxy: gateway port in the guest -> daemon-side target
+msks proxy add real5 -R 7001:127.0.0.1:8099 | grep -q . || fail "proxy add -R"
+sleep 2
+gexec rproxy "GW=\$(ip route | awk '/default/ {print \$3}'); wget -T 5 -q -O - http://\$GW:7001/; echo rc=\$?"
+echo "$OUT" | grep -q hostport || fail "-R proxy: the guest did not reach the daemon-side target"
+echo "ok: -R proxy bridged a guest connection to the daemon-side target"
+msks proxy ls real5 | grep -q 7001 || fail "proxy ls"
+
+# -- ssh and rsync over the daemon's forward
+if [ "$SSH_GUEST" = 1 ]; then
+  export MSKSC_IDENTITY_FILE=$WORK/id_test HOME=$WORK/home; mkdir -p "$HOME"
+  for _ in $(seq 1 20); do
+    SSHOUT=$(timeout 30 "$BIN/msks" ssh real5 -o BatchMode=yes -o ConnectTimeout=10 echo SSH-OK 2>"$WORK/ssh.err") && break; sleep 2; done
+  echo "$SSHOUT" | grep -q SSH-OK || { cat "$WORK/ssh.err"; fail "msks ssh did not run a command in the guest"; }
+  mkdir -p "$WORK/rs-src"; echo rsync-payload >"$WORK/rs-src/f"
+  timeout 60 "$BIN/msks" rsync -a "$WORK/rs-src/" real5:/tmp/rs-dst/ || fail "msks rsync failed"
+  timeout 30 "$BIN/msks" ssh real5 -o BatchMode=yes cat /tmp/rs-dst/f | grep -q rsync-payload || fail "rsync: the file did not arrive"
+  unset MSKSC_IDENTITY_FILE
+  echo "ok: msks ssh ran a command and msks rsync copied a file into the guest"
+fi
+
+# -- virtiofs share
+if [ "$SHARE_OK" = 1 ]; then
+  gexec share "mkdir -p /mnt/share; t=\$(cat /sys/fs/virtiofs/*/tag 2>/dev/null | head -n1); echo tag=\$t; mount -t virtiofs \"\$t\" /mnt/share && cat /mnt/share/hello"
+  echo "$OUT" | grep -q shared-from-host || fail "virtiofs: the share did not mount or read (kernel without virtiofs?): $OUT"
+  echo "ok: virtiofs share mounted in the guest and read the host file"
+fi
+msks stop real5 | grep -q stopped || fail "stop real5"
+msks rm real5 | grep -q deleted || fail "rm real5"
+
 step "graceful stop (ACPI power button -> guest acpid -> poweroff)"
 msks stop real1 | grep -q stopped || fail "stop did not report stopped"
 msks ls | grep -q stopped || fail "ls does not show stopped"
@@ -276,4 +410,5 @@ msks reset real1 | grep -q created || fail "reset"
 msks rm real1 | grep -q deleted || fail "rm"
 pgrep -f cloud-hypervisor >/dev/null && fail "a cloud-hypervisor process is still running"
 
+[ -n "$SKIPS" ] && echo "SKIPPED (not exercised):$SKIPS"
 printf '\nPASS: real microVM booted, answered on the console, stopped on the power button,\nrestarted, was reset and deleted through msksd (cloud-hypervisor %s, kernel %s).\n' "$CH_VERSION" "$KERNEL_TAG"
