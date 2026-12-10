@@ -10,6 +10,8 @@ mod gui;
 mod guiterm;
 mod secret;
 mod ssh;
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod term;
 mod tui;
 
 use anyhow::{Result, bail};

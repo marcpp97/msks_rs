@@ -15,10 +15,15 @@
 //! The window also unlocks by itself at start, like the Python GUI: quiet
 //! when nothing is locked or no key is set, the passphrase asked at most
 //! once per session, and one re-run when the daemon comes back.
+//! The Console tab attaches to the selected workspace's serial console in
+//! the window (`crate::term` turns the bytes into text lines; a line box and
+//! a Ctrl-C button send input). It is not a full terminal: no cursor
+//! addressing, so full-screen programs do not render; use `msks ssh` for those.
 
 use crate::client::Client;
 use crate::guiterm::{self, TermEv};
 use crate::secret::{Opened, open_pending, unlock_body};
+use crate::term::Screen;
 use crate::tui::{TABS, rows_from_json};
 use futures_util::StreamExt;
 use hyper::Method;
@@ -126,7 +131,19 @@ pub enum Msg {
     TermPasted(Option<String>),
     /// An unlock ended; `true` when it was the automatic one.
     Unlocked(bool, UnlockEnd),
+    /// Console tab: a connection for this workspace is up (the sender feeds
+    /// its input); bytes arrived; it ended; the line box changed / was sent;
+    /// the Ctrl-C button.
+    ConsoleReady(String, tokio::sync::mpsc::Sender<Vec<u8>>),
+    ConsoleData(Vec<u8>),
+    ConsoleClosed(String),
+    ConsoleEdit(String),
+    ConsoleSend,
+    ConsoleCtrlC,
 }
+
+/// The Console tab's index (after the TUI's tabs).
+const CONSOLE_TAB: usize = TERM_TAB + 1;
 
 /// How an unlock ask ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -440,6 +457,76 @@ pub struct Gui {
     importing: bool,
     /// The terminal and the workspace its shell is on.
     term: Option<(String, guiterm::Session)>,
+    /// Console tab state.
+    screen: Screen,
+    console_ws: Option<String>,
+    console_tx: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+    console_line: String,
+}
+
+/// Keep a console connection to `ws` for as long as the subscription lives,
+/// reconnecting every 3 s (a stopped workspace refuses it).
+fn console_stream(c: Arc<Client>, ws: String) -> impl iced::futures::Stream<Item = Msg> {
+    iced::stream::channel(64, move |mut out| async move {
+        loop {
+            match c
+                .websocket(&format!("/api/v1/workspaces/{ws}/console"))
+                .await
+            {
+                Ok(sock) => {
+                    let (mut tx, mut rx) = sock.split();
+                    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
+                    if out
+                        .send(Msg::ConsoleReady(ws.clone(), in_tx))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let why = loop {
+                        tokio::select! {
+                            m = rx.next() => match m {
+                                Some(Ok(Message::Binary(b))) => {
+                                    if out.send(Msg::ConsoleData(b.to_vec())).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                Some(Ok(Message::Text(t))) => {
+                                    if out.send(Msg::ConsoleData(t.as_bytes().to_vec())).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                Some(Ok(Message::Close(f))) => {
+                                    break f.map_or("closed".to_string(), |f| {
+                                        format!("closed ({}): {}", u16::from(f.code), f.reason)
+                                    });
+                                }
+                                Some(Ok(_)) => {}
+                                Some(Err(e)) => break e.to_string(),
+                                None => break "closed".to_string(),
+                            },
+                            Some(bytes) = in_rx.recv() => {
+                                if futures_util::SinkExt::send(
+                                    &mut tx,
+                                    Message::Binary(bytes.into()),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    break "send failed".to_string();
+                                }
+                            }
+                        }
+                    };
+                    let _ = out.send(Msg::ConsoleClosed(why)).await;
+                }
+                Err(e) => {
+                    let _ = out.send(Msg::ConsoleClosed(e.to_string())).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    })
 }
 
 /// An `/events` frame as a decider message, if it is one.
@@ -506,6 +593,7 @@ fn path_for(tab: usize, ws_id: Option<&str>) -> Option<String> {
         1 => "/api/v1/secrets".into(),
         2 => "/api/v1/images".into(),
         TERM_TAB => return None,
+        CONSOLE_TAB => return None,
         _ => format!("/api/v1/workspaces/{}/egress", ws_id?),
     })
 }
@@ -560,6 +648,10 @@ impl Gui {
             import_path: String::new(),
             importing: false,
             term: None,
+            screen: Screen::new(2000),
+            console_ws: None,
+            console_tx: None,
+            console_line: String::new(),
         };
         let t = Task::batch([g.refresh(), g.start_unlock(true, None)]);
         (g, t)
@@ -599,7 +691,7 @@ impl Gui {
                 self.tab = t;
                 self.rows.clear();
                 self.sel = None;
-                self.status = if t == 3 && self.ws.is_none() {
+                self.status = if (t == 3 || t == CONSOLE_TAB) && self.ws.is_none() {
                     "select a workspace first".into()
                 } else {
                     String::new()
@@ -613,6 +705,44 @@ impl Gui {
                 self.refresh()
             }
             Msg::Tick => self.refresh(),
+            Msg::ConsoleReady(ws, tx) => {
+                if self.console_ws.as_deref() != Some(&ws) {
+                    self.screen.clear();
+                    self.console_ws = Some(ws);
+                } else {
+                    self.screen.feed(b"\n[reconnected]\n");
+                }
+                self.console_tx = Some(tx);
+                Task::none()
+            }
+            Msg::ConsoleData(b) => {
+                self.screen.feed(&b);
+                Task::none()
+            }
+            Msg::ConsoleClosed(why) => {
+                self.console_tx = None;
+                self.status = format!("console: {why}");
+                self.status_err = true;
+                Task::none()
+            }
+            Msg::ConsoleEdit(v) => {
+                self.console_line = v;
+                Task::none()
+            }
+            Msg::ConsoleSend => {
+                let mut line = std::mem::take(&mut self.console_line).into_bytes();
+                line.push(b'\r');
+                if let Some(tx) = &self.console_tx {
+                    let _ = tx.try_send(line);
+                }
+                Task::none()
+            }
+            Msg::ConsoleCtrlC => {
+                if let Some(tx) = &self.console_tx {
+                    let _ = tx.try_send(vec![3]);
+                }
+                Task::none()
+            }
             Msg::Loaded(t, r) if t == self.tab => {
                 match r {
                     Ok(rows) => {
@@ -1030,18 +1160,18 @@ impl Gui {
     }
 
     pub fn view(&self) -> Element<'_, Msg> {
-        let tabs =
-            TABS.iter()
-                .chain(&["Terminal"])
-                .enumerate()
-                .fold(row![].spacing(6), |r, (i, n)| {
-                    let label = if i == self.tab {
-                        format!("[{n}]")
-                    } else {
-                        n.to_string()
-                    };
-                    r.push(button(text(label)).on_press(Msg::Tab(i)))
-                });
+        let tabs = TABS
+            .iter()
+            .chain(&["Terminal", "Console"])
+            .enumerate()
+            .fold(row![].spacing(6), |r, (i, n)| {
+                let label = if i == self.tab {
+                    format!("[{n}]")
+                } else {
+                    n.to_string()
+                };
+                r.push(button(text(label)).on_press(Msg::Tab(i)))
+            });
         let mut held = Column::new().spacing(4);
         for h in &self.held {
             let r = VERDICTS.iter().fold(
@@ -1190,15 +1320,46 @@ impl Gui {
                 );
             }
         }
+        let console = (self.tab == CONSOLE_TAB).then(|| {
+            Column::new()
+                .push(
+                    scrollable(text(self.screen.text()).font(iced::Font::MONOSPACE))
+                        .anchor_bottom()
+                        .width(iced::Length::Fill)
+                        .height(iced::Length::Fill),
+                )
+                .push(
+                    row![
+                        text_input(
+                            if self.console_tx.is_some() {
+                                "type a line, Enter sends"
+                            } else {
+                                "not connected"
+                            },
+                            &self.console_line
+                        )
+                        .on_input(Msg::ConsoleEdit)
+                        .on_submit(Msg::ConsoleSend),
+                        button("Send")
+                            .on_press_maybe(self.console_tx.is_some().then_some(Msg::ConsoleSend)),
+                        button("Ctrl-C")
+                            .on_press_maybe(self.console_tx.is_some().then_some(Msg::ConsoleCtrlC)),
+                    ]
+                    .spacing(6),
+                )
+                .spacing(6)
+                .height(iced::Length::Fill)
+        });
         Column::new()
             .push_maybe(prompt)
             .push_maybe((!self.held.is_empty()).then_some(held))
             .push(tabs)
-            .push(if self.tab == TERM_TAB {
-                self.terminal()
-            } else {
-                scrollable(list).height(iced::Length::Fill).into()
-            })
+            .push_maybe(console)
+            .push_maybe((self.tab == TERM_TAB).then(|| self.terminal()))
+            .push_maybe(
+                (self.tab != TERM_TAB && self.tab != CONSOLE_TAB)
+                    .then(|| scrollable(list).height(iced::Length::Fill)),
+            )
             .push(actions)
             .push_maybe((self.tab == 1).then_some(secrets))
             .push(text(&self.status))
@@ -1253,6 +1414,12 @@ impl Gui {
                 ws.clone(),
                 decider(self.c.clone(), ws.clone()),
             ));
+            if self.tab == CONSOLE_TAB {
+                subs.push(Subscription::run_with_id(
+                    format!("console:{ws}"),
+                    console_stream(self.c.clone(), ws.clone()),
+                ));
+            }
         }
         // Keys go to the shell while its tab is open.
         if self.tab == TERM_TAB && self.term.is_some() {
@@ -1290,6 +1457,32 @@ mod tests {
             Some("/api/v1/workspaces/ab/egress")
         );
         assert_eq!(path_for(1, None).as_deref(), Some("/api/v1/secrets"));
+    }
+
+    #[test]
+    fn console_tab_shows_output_and_sends_lines() {
+        let (mut g, _) = Gui::boot(Client::from_env().unwrap());
+        assert_eq!(path_for(CONSOLE_TAB, Some("w")), None);
+        let _ = g.update(Msg::Tab(CONSOLE_TAB));
+        assert_eq!(g.status, "select a workspace first");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let _ = g.update(Msg::ConsoleReady("w1".into(), tx));
+        let _ = g.update(Msg::ConsoleData(b"login: \r\n".to_vec()));
+        assert!(g.screen.text().starts_with("login: "));
+        let _ = g.update(Msg::ConsoleEdit("root".into()));
+        let _ = g.update(Msg::ConsoleSend);
+        assert_eq!(rx.try_recv().unwrap(), b"root\r");
+        assert!(g.console_line.is_empty());
+        let _ = g.update(Msg::ConsoleCtrlC);
+        assert_eq!(rx.try_recv().unwrap(), vec![3]);
+        // A reconnect to the same workspace keeps the scrollback; another one clears it.
+        let (tx2, _rx2) = tokio::sync::mpsc::channel(4);
+        let _ = g.update(Msg::ConsoleReady("w1".into(), tx2.clone()));
+        assert!(g.screen.text().contains("login: ") && g.screen.text().contains("[reconnected]"));
+        let _ = g.update(Msg::ConsoleReady("w2".into(), tx2));
+        assert!(!g.screen.text().contains("login"));
+        let _ = g.update(Msg::ConsoleClosed("closed".into()));
+        assert!(g.console_tx.is_none() && g.status_err);
     }
 
     #[test]
