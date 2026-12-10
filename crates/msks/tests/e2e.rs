@@ -1127,3 +1127,71 @@ fn root_import_rebases_a_foreign_overlay() {
         "{backing}"
     );
 }
+
+// Heavy: the home floor is 2 GiB, so the bundle is 2 GiB. Run by hand.
+#[test]
+#[ignore]
+fn workspace_bundle_and_client_config() {
+    let d = start();
+    let dir = d.dir.path();
+    let base = dir.join("base.img");
+    assert!(
+        Command::new("qemu-img")
+            .args(["create", "-f", "qcow2"])
+            .arg(&base)
+            .arg("64M")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    std::fs::write(dir.join("vmlinux"), b"k").unwrap();
+    // No MSKSC_URL: the url comes from a config alias.
+    let cfg = dir.join("msks.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "daemons:\n  local:\n    socket: {}\n",
+            dir.join("s.sock").display()
+        ),
+    )
+    .unwrap();
+    let run = |a: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(["--config", cfg.to_str().unwrap(), "--daemon", "local"])
+            .args(a)
+            .env_remove("MSKSC_URL")
+            .env_remove("MSKSC_TOKEN")
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (ok, _, err) = run(&[
+        "create",
+        "w1",
+        "--kernel",
+        dir.join("vmlinux").to_str().unwrap(),
+        "--rootfs",
+        base.to_str().unwrap(),
+        "--home-mib",
+        "2048",
+    ]);
+    assert!(ok, "{err}");
+    let bundle = dir.join("w1.tar");
+    let (ok, out, err) = run(&["workspace", "export", "w1", "-o", bundle.to_str().unwrap()]);
+    assert!(ok, "{out} {err}");
+    let (ok, out, err) = run(&[
+        "workspace",
+        "import",
+        bundle.to_str().unwrap(),
+        "--name",
+        "fork",
+    ]);
+    assert!(ok, "{out} {err}");
+    let (_, out, _) = run(&["ls"]);
+    assert!(out.contains("fork") && out.contains("w1"), "{out}");
+}
