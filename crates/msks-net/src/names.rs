@@ -23,6 +23,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Names {
     inner: Mutex<Inner>,
+    /// Ports pinned per address in `allows_port`, so a retract can drop them.
+    pub pinned: Mutex<std::collections::HashMap<String, std::collections::HashSet<u16>>>,
 }
 
 impl Names {

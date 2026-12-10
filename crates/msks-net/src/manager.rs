@@ -54,6 +54,8 @@ struct Live {
 struct Pins {
     net: NetSettings,
     ws: String,
+    /// Where `allows_port` pins are remembered (the workspace's names).
+    names: Option<Arc<Names>>,
 }
 
 fn log_err(r: Result<()>) {
@@ -64,6 +66,14 @@ fn log_err(r: Result<()>) {
 
 impl Enforcer for Pins {
     fn allow(&self, ip: &str, port: Option<u16>, ttl: f64) -> Fut<()> {
+        if let (Some(p), Some(n)) = (port, &self.names) {
+            n.pinned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(ip.to_string())
+                .or_default()
+                .insert(p);
+        }
         let (net, args) = (
             self.net.clone(),
             nft::allow_element(&self.ws, ip, port, ttl),
@@ -80,8 +90,28 @@ impl Enforcer for Pins {
     }
     fn retract(&self, ip: &str) -> Fut<()> {
         let args = nft::delete_element(&self.ws, "allows_any", ip);
+        let ports: Vec<u16> = self
+            .names
+            .as_ref()
+            .and_then(|n| {
+                n.pinned
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(ip)
+            })
+            .map(|s| s.into_iter().collect())
+            .unwrap_or_default();
+        let port_args: Vec<Vec<String>> = ports
+            .iter()
+            .map(|p| nft::delete_element(&self.ws, "allows_port", &format!("{ip} . {p}")))
+            .collect();
         let net = self.net.clone();
-        Box::pin(async move { log_err(tools::nft_cmd(&net, &args, "consent retract", true).await) })
+        Box::pin(async move {
+            log_err(tools::nft_cmd(&net, &args, "consent retract", true).await);
+            for a in port_args {
+                log_err(tools::nft_cmd(&net, &a, "consent retract port", true).await);
+            }
+        })
     }
 }
 
@@ -312,6 +342,7 @@ impl NetManager {
         let enforcer: Arc<dyn Enforcer> = Arc::new(Pins {
             net: s.clone(),
             ws: id.to_string(),
+            names: Some(names.clone()),
         });
         let gate = port.as_ref().map(|p| DnsGate {
             ws: id.to_string(),
@@ -520,6 +551,7 @@ impl NetManager {
             let enforcer: Arc<dyn Enforcer> = Arc::new(Pins {
                 net: self.settings.clone(),
                 ws: id.to_string(),
+                names: Some(l.names.clone()),
             });
             let c = FlowConsumer::new(id, p, l.names.clone(), enforcer, true);
             l.flows = Some(tokio::spawn(c.run(q.clone())));
@@ -580,6 +612,7 @@ impl NetManager {
         Pins {
             net: self.settings.clone(),
             ws: id.to_string(),
+            names: self.live.lock().unwrap().get(id).map(|l| l.names.clone()),
         }
     }
 
@@ -665,6 +698,36 @@ mod tests {
         assert_eq!(parse_upstream("9.9.9.9").unwrap().to_string(), "9.9.9.9:53");
         assert_eq!(parse_upstream("9.9.9.9:5353").unwrap().port(), 5353);
         assert!(parse_upstream("nope").is_none());
+    }
+
+    #[tokio::test]
+    async fn retract_drops_port_pins_too() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("log");
+        let s = NetSettings {
+            nft_tool: fake_tool(d.path(), "nft", &log),
+            ..Default::default()
+        };
+        let pins = Pins {
+            net: s,
+            ws: "abc".into(),
+            names: Some(Arc::new(Names::default())),
+        };
+        pins.allow("1.2.3.4", Some(443), 30.0).await;
+        pins.allow("1.2.3.4", Some(8080), 30.0).await;
+        pins.allow("5.6.7.8", Some(443), 30.0).await;
+        pins.retract("1.2.3.4").await;
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.contains("delete element inet msks-e-ba7816bf8f allows_any { 1.2.3.4 }"),
+            "{text}"
+        );
+        assert!(text.contains("allows_port { 1.2.3.4 . 443 }"), "{text}");
+        assert!(text.contains("allows_port { 1.2.3.4 . 8080 }"), "{text}");
+        assert!(
+            !text.contains("delete element inet msks-e-ba7816bf8f allows_port { 5.6.7.8"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

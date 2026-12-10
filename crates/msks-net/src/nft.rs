@@ -179,6 +179,13 @@ pub fn vm_ruleset_with(
         String::new()
     };
     let ipspecs = ip_spec_rules(tap, &policy);
+    // Consent covers TCP flows only: UDP and ICMP out of a gated workspace
+    // die here, whatever a pinned address says (explicit, not by accident).
+    let non_tcp = if policy.gated() {
+        format!("    iifname \"{tap}\" meta l4proto != tcp drop\n")
+    } else {
+        String::new()
+    };
     let allows = allow_matches(tap, &policy);
     let queue = queue_gate(tap, guest_ip, shape.queue);
     let (prerouting, quic_drop, widen) = match shape.intercept {
@@ -206,6 +213,7 @@ pub fn vm_ruleset_with(
          {quic_drop}\
          {established}\
          {ipspecs}\
+         {non_tcp}\
          {allows}\
          {queue}\
          \x20   iifname \"{tap}\" ip saddr {guest_ip} oifname \"{uplink}\" {final_verdict}\n\
@@ -404,6 +412,10 @@ mod tests {
         let est = t.find("ct state established,related accept").unwrap();
         let sets = t.find("@allows_any accept").unwrap();
         assert!(est < sets);
+        // Non-TCP dies before the consent sets can accept it.
+        let nontcp = t.find("meta l4proto != tcp drop").unwrap();
+        assert!(t.find("ip daddr 10.0.0.0/8 accept").unwrap() < nontcp && nontcp < sets);
+        assert!(!shape("allow", &[], None).contains("l4proto"));
     }
 
     #[test]
