@@ -92,8 +92,8 @@ pub struct Interceptor {
     armed: tokio::sync::Mutex<HashMap<String, ArmedListener>>,
     kick: tokio::sync::Notify,
     upstream: RwLock<Arc<rustls::ClientConfig>>,
-    http_deny: Vec<(Option<String>, HttpRule)>,
-    http_allow: Vec<(Option<String>, HttpRule)>,
+    http_deny: RwLock<Vec<(Option<String>, HttpRule)>>,
+    http_allow: RwLock<Vec<(Option<String>, HttpRule)>>,
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -276,6 +276,10 @@ fn glob(pat: &str, text: &str, sep: char) -> bool {
 
 /// `<workspace id>@<rule>` scopes a rule to one workspace; a bare rule is
 /// global. (`@` never appears in a host, so the split is unambiguous.)
+fn parse_rules(raw: &[String]) -> Vec<(Option<String>, HttpRule)> {
+    raw.iter().filter_map(|r| scoped_rule(r)).collect()
+}
+
 fn scoped_rule(raw: &str) -> Option<(Option<String>, HttpRule)> {
     let raw = raw.trim();
     if let Some((ws, rule)) = raw.split_once('@')
@@ -496,18 +500,17 @@ impl Interceptor {
             armed: Default::default(),
             kick: Default::default(),
             upstream: RwLock::new(mitm_client_config(&[])),
-            http_deny: settings
-                .http_deny
-                .iter()
-                .filter_map(|r| scoped_rule(r))
-                .collect(),
-            http_allow: settings
-                .http_allow
-                .iter()
-                .filter_map(|r| scoped_rule(r))
-                .collect(),
+            http_deny: RwLock::new(parse_rules(&settings.http_deny)),
+            http_allow: RwLock::new(parse_rules(&settings.http_allow)),
             settings,
         }))
+    }
+
+    /// Replace the HTTP deny/allow rules (SIGHUP reload); in-flight requests
+    /// finish under the rules they started with.
+    pub fn set_http_rules(&self, deny: &[String], allow: &[String]) {
+        *self.http_deny.write().unwrap() = parse_rules(deny);
+        *self.http_allow.write().unwrap() = parse_rules(allow);
     }
 
     /// The CA certificate the guest must trust (PEM). Tests only: the seed
@@ -949,39 +952,46 @@ impl Interceptor {
             parts.uri.path(),
             parts.uri.query().unwrap_or(""),
         );
-        if let Some((_, r)) = self
-            .http_deny
-            .iter()
-            .find(|(s, r)| in_scope(s) && r.matches(m, &host, pth, q))
-        {
-            decision("deny", &format!("http-deny: {}", r.raw));
-            return text(
-                403,
-                &format!(
-                    "msks: blocked by HTTP rule `{}`; the request was not forwarded.\n",
-                    r.raw
-                ),
-            );
-        }
-        let relevant: Vec<&HttpRule> = self
-            .http_allow
-            .iter()
-            .filter(|(s, r)| in_scope(s) && r.covers_host(&host))
-            .map(|(_, r)| r)
-            .collect();
-        if !relevant.is_empty() {
-            match relevant.iter().find(|r| r.matches(m, &host, pth, q)) {
-                Some(r) => decision("allow", &format!("http-allow: {}", r.raw)),
-                None => {
-                    decision("deny", "http-allow: no rule matches");
-                    return text(
-                        403,
-                        "msks: blocked, no HTTP allow rule matches this request; the request was not forwarded.\n",
-                    );
-                }
+        // The guards drop before any await below.
+        let blocked: Option<Response<Body>> = 'rules: {
+            let deny = self.http_deny.read().unwrap();
+            let allow = self.http_allow.read().unwrap();
+            if let Some((_, r)) = deny
+                .iter()
+                .find(|(s, r)| in_scope(s) && r.matches(m, &host, pth, q))
+            {
+                decision("deny", &format!("http-deny: {}", r.raw));
+                break 'rules Some(text(
+                    403,
+                    &format!(
+                        "msks: blocked by HTTP rule `{}`; the request was not forwarded.\n",
+                        r.raw
+                    ),
+                ));
             }
-        } else {
-            decision("allow", "default");
+            let relevant: Vec<&HttpRule> = allow
+                .iter()
+                .filter(|(s, r)| in_scope(s) && r.covers_host(&host))
+                .map(|(_, r)| r)
+                .collect();
+            if !relevant.is_empty() {
+                match relevant.iter().find(|r| r.matches(m, &host, pth, q)) {
+                    Some(r) => decision("allow", &format!("http-allow: {}", r.raw)),
+                    None => {
+                        decision("deny", "http-allow: no rule matches");
+                        break 'rules Some(text(
+                            403,
+                            "msks: blocked, no HTTP allow rule matches this request; the request was not forwarded.\n",
+                        ));
+                    }
+                }
+            } else {
+                decision("allow", "default");
+            }
+            None
+        };
+        if let Some(r) = blocked {
+            return r;
         }
         let entries = self.entries_of(&ctx.ws);
         match self.swap(ctx, &host, &entries, &mut parts).await {
@@ -1422,6 +1432,19 @@ mod tests {
         );
         let (dst, _rx) = upstream().await;
         through(ic, dst).await
+    }
+
+    #[tokio::test]
+    async fn http_rules_reload_without_a_restart() {
+        let (ic, _d) = setup_with("allow", true, NetSettings::default());
+        let (dst, _rx) = upstream().await;
+        assert!(through(ic.clone(), dst).await.starts_with("HTTP/1.1 200"));
+        ic.set_http_rules(&["up.test/p".to_string()], &[]);
+        let (dst2, _rx2) = upstream().await;
+        assert!(through(ic.clone(), dst2).await.starts_with("HTTP/1.1 403"));
+        ic.set_http_rules(&[], &[]);
+        let (dst3, _rx3) = upstream().await;
+        assert!(through(ic, dst3).await.starts_with("HTTP/1.1 200"));
     }
 
     #[tokio::test]

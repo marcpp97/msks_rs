@@ -276,7 +276,7 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
         .map_err(anyhow::Error::msg)?;
     let llm = llm::Llm::new(models, net_settings.llm_port, state.driver.net().cloned());
     llm.spawn();
-    spawn_reload(llm.clone(), cli_config.clone());
+    spawn_reload(llm.clone(), interceptor.clone(), cli_config.clone());
     let mut tasks = tokio::task::JoinSet::new();
     if let Some(path) = state.server.socket.clone() {
         let st = state.clone();
@@ -297,7 +297,7 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
 }
 
 /// SIGHUP re-reads the config and swaps the LLM model list.
-fn spawn_reload(llm: Arc<llm::Llm>, cfg: Option<String>) {
+fn spawn_reload(llm: Arc<llm::Llm>, ic: Arc<interceptor::Interceptor>, cfg: Option<String>) {
     use tokio::signal::unix::{SignalKind, signal};
     let Ok(mut hup) = signal(SignalKind::hangup()) else {
         return;
@@ -305,6 +305,24 @@ fn spawn_reload(llm: Arc<llm::Llm>, cfg: Option<String>) {
     tokio::spawn(async move {
         while hup.recv().await.is_some() {
             let env = layered_env(&ConfigSource::from_arg(cfg.as_deref()), &live_env());
+            if let Ok(env) = &env {
+                let rules = |k: &str| -> Vec<String> {
+                    env.get(k)
+                        .map_or("", |s| s.as_str())
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                        .map(String::from)
+                        .collect()
+                };
+                let (deny, allow) = (rules("MSKSD_HTTP_DENY"), rules("MSKSD_HTTP_ALLOW"));
+                tracing::info!(
+                    "SIGHUP: {} deny and {} allow HTTP rules",
+                    deny.len(),
+                    allow.len()
+                );
+                ic.set_http_rules(&deny, &allow);
+            }
             let models = env.map_err(|e| e.to_string()).and_then(|env| {
                 llm::parse_models(env.get("MSKSD_LLM_MODELS").map_or("", |s| s.as_str()))
             });
