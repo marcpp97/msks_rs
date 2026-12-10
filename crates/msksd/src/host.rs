@@ -438,6 +438,12 @@ pub struct SetupOpts {
     pub install_dir: String,
 }
 
+/// Fedora's login-shell PATH addition (original: `FEDORA_PROFILE_PATH_BLOCK`).
+const FEDORA_PATH_FILE: &str = "/etc/profile.d/msks-sbin.sh";
+const FEDORA_PATH_BLOCK: &str = "# msks: Fedora keeps conntrack in /usr/sbin\n\
+case \":$PATH:\" in\n  *\":/usr/sbin:\"*) ;;\n  *) PATH=\"$PATH:/usr/sbin\" ;;\nesac\n\
+case \":$PATH:\" in\n  *\":/sbin:\"*) ;;\n  *) PATH=\"$PATH:/sbin\" ;;\nesac\nexport PATH\n";
+
 /// Where the setuid owner-exec helper lands.
 pub const HELPER_PATH: &str = "/usr/local/libexec/msks/virtiofsd-as";
 
@@ -457,6 +463,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(Step::Remove(SYSCTL_FILE.into()));
         v.push(Step::Remove(MODULES_FILE.into()));
         v.push(Step::Remove(HELPER_PATH.into()));
+        v.push(Step::Remove(FEDORA_PATH_FILE.into()));
         v.push(argv(&["systemctl", "daemon-reload"]));
         v.push(Step::Note(
             format!("kept: {DAEMON_HOME} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the binaries"),
@@ -546,6 +553,16 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             &helper.display().to_string(),
             HELPER_PATH,
         ]));
+    }
+    if pkg == Pkg::Dnf {
+        // Fedora keeps conntrack and friends in /usr/sbin, which a normal
+        // user's PATH may lack: `msksd doctor` would report them missing.
+        v.push(Step::Write {
+            path: FEDORA_PATH_FILE.into(),
+            content: FEDORA_PATH_BLOCK.into(),
+            mode: 0o644,
+            keep_existing: false,
+        });
     }
     v.push(Step::Write {
         path: SYSCTL_FILE.into(),
@@ -773,6 +790,23 @@ mod tests {
             rows.iter().find(|r| r.name == "ip_forward").unwrap().level,
             Level::Err
         );
+    }
+
+    #[test]
+    fn fedora_setup_adds_the_sbin_path_block_and_debian_does_not() {
+        let o = SetupOpts {
+            install_dir: "/usr/local/bin".into(),
+            ..Default::default()
+        };
+        let mut h = Fake::default();
+        h.tools.insert("dnf".into(), ("/usr/bin/dnf".into(), true));
+        let wrote = |steps: &[Step]| {
+            steps
+                .iter()
+                .any(|s| matches!(s, Step::Write { path, .. } if path == FEDORA_PATH_FILE))
+        };
+        assert!(wrote(&plan(&h, &o, "x", true)));
+        assert!(!wrote(&plan(&Fake::default(), &o, "x", true)));
     }
 
     #[test]
