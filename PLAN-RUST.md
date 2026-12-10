@@ -372,10 +372,10 @@ Objetivo: VMs con poco consumo de base y arranque lo más rápido posible; despu
 Lista, en orden (marcar al cerrar cada punto):
 1. [x] Medir línea base (arranque, RSS, parada) y balloon con carga. Hecho en 1d14391/4ba204b.
 2. [x] Balloon por defecto.
-3. [ ] Guest mínimo: init sin esperas (la parada tarda ≈2,1 s por el init de busybox), imagen `base` mínima (Alpine) que cumple el contrato del original. Medir con `PERF`.
+3. [~] Guest mínimo (init busybox propio y `images/base` escritos; falta medir): init sin esperas (la parada tarda ≈2,1 s por el init de busybox), imagen `base` mínima (Alpine) que cumple el contrato del original. Medir con `PERF`.
 4. [ ] Kernel: línea de comandos de arranque más corta (sin consola gráfica, `quiet`, `8250.nr_uarts`, etc.) y medir.
-5. [ ] Constructor de imágenes (`scripts/build-image.sh` + recetas `images/<nombre>/`): rootfs desde Alpine → ext4 (`mke2fs -d`) → archivo con `image.json`; importable con `msks image import`.
-6. [ ] Imagen `dev`: git, grep, curl, Node, Docker, Claude Code. Pruebas: tamaño, arranque, RSS.
+5. [x] (escrito, sin ejecutar: falta correrlo con Docker) Constructor de imágenes (`scripts/build-image.sh` + recetas `images/<nombre>/`): rootfs desde Alpine → ext4 (`mke2fs -d`) → archivo con `image.json`; importable con `msks image import`.
+6. [x] (escrito, sin ejecutar) Imagen `dev`: git, grep, curl, Node, Docker, Claude Code. Pruebas: tamaño, arranque, RSS.
 7. [ ] Medición con carga real (compilación) con balloon.
 8. [ ] Paridad con los tests del original: recorrer `test_*.py` y marcar cubierto/diferente/falta.
 Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación con el hash que indique la mesa.
