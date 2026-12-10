@@ -1081,3 +1081,49 @@ fn walk(p: &Path) -> Vec<PathBuf> {
     }
     v
 }
+
+#[test]
+fn root_import_rebases_a_foreign_overlay() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let img = make_image(dir, "rb", "1.0");
+    let (ok, _, err) = run(&["image", "import", img.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = run(&["create", "rbw", "--image", "rb"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id = v["id"].as_str().unwrap().to_string();
+    let exp = dir.join("root-export.qcow2");
+    let (ok, _, err) = run(&["root", "export", "rbw", "-o", exp.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    // Make it look like it came from a host with the base elsewhere.
+    let st = Command::new("qemu-img")
+        .args([
+            "rebase",
+            "-u",
+            "-b",
+            "/nonexistent/old-base.raw",
+            "-F",
+            "raw",
+        ])
+        .arg(&exp)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let (ok, _, err) = run(&["root", "import", "rbw", exp.to_str().unwrap()]);
+    assert!(ok, "a foreign overlay is rebased: {err}");
+    let live = dir.join("vms").join(&id).join("root.qcow2");
+    let info = Command::new("qemu-img")
+        .args(["info", "--output=json"])
+        .arg(&live)
+        .output()
+        .unwrap();
+    let j: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    let backing = j["full-backing-filename"].as_str().unwrap();
+    assert!(
+        !backing.contains("nonexistent") && backing.ends_with("rootfs.ext4"),
+        "{backing}"
+    );
+}

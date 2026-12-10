@@ -3,10 +3,9 @@
 //! ext4 home volume verbatim, `GET`/`PUT .../root` the qcow2 overlay.
 //! An import streams to a scratch file, is checked, and lands with one
 //! atomic rename, so a refused or failed upload leaves the old disk alone.
-//! (The original rebases an imported overlay onto the workspace's current
-//! base image; that step is not implemented: an overlay is accepted only if
-//! `qemu-img info` reports a qcow2 whose backing file is the workspace's
-//! rootfs.)
+//! An imported overlay whose backing file is not the workspace's rootfs is
+//! rebased onto it with `qemu-img rebase` (safe when the old base is still on
+//! disk, `-u` otherwise).
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -198,11 +197,35 @@ async fn import(
                     .as_str()
                     .or(v["backing-filename"].as_str());
                 if backing != Some(w.rootfs.as_str()) {
-                    return Err(bad(format!(
-                        "the overlay's backing file ({}) is not this workspace's rootfs ({})",
-                        backing.unwrap_or("none"),
-                        w.rootfs
-                    )));
+                    // Rebase onto this workspace's base. If the old backing
+                    // file is still here, merge the difference (safe rebase);
+                    // otherwise relabel (unsafe), which is right when the
+                    // base has the same content under another path.
+                    let (_, fmt) = msks_vmm::artifacts::base_info(
+                        std::path::Path::new(&w.rootfs),
+                        &st.vmm.qemu_img,
+                    )
+                    .await
+                    .map_err(|e| bad(format!("the workspace's base image: {e}")))?;
+                    let old_here = backing.is_some_and(|b| std::path::Path::new(b).is_file());
+                    let mut cmd = tokio::process::Command::new(&st.vmm.qemu_img);
+                    cmd.arg("rebase");
+                    if !old_here {
+                        cmd.arg("-u");
+                    }
+                    let r = cmd
+                        .args(["-b", &w.rootfs, "-F", &fmt])
+                        .arg(&scratch)
+                        .output()
+                        .await
+                        .map_err(ApiError::internal)?;
+                    if !r.status.success() {
+                        return Err(bad(format!(
+                            "could not rebase the overlay onto {}: {}",
+                            w.rootfs,
+                            String::from_utf8_lossy(&r.stderr).trim()
+                        )));
+                    }
                 }
             }
         }
