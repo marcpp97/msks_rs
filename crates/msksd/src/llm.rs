@@ -7,8 +7,9 @@
 //! made by the daemon, so it is independent of the workspace's egress
 //! consent. Served: `GET /v1/models`, `POST /v1/chat/completions`,
 //! `POST /v1/embeddings` (OpenAI-shaped entries) and `POST /v1/messages`
-//! (Anthropic-shaped entries); `/v1` is optional. Deferred: translating
-//! between the two shapes (LiteLLM did it), per-entry `rpm`.
+//! (Anthropic-shaped entries); `/v1` is optional. A request in the other
+//! shape than the entry is translated (`llm_xlate`, streaming included);
+//! an entry may carry `rpm` (requests per minute, 429 beyond it).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -29,6 +30,8 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
+
+use crate::llm_xlate as xl;
 
 type Body = BoxBody<Bytes, hyper::Error>;
 
@@ -54,6 +57,8 @@ pub struct Model {
     pub model: String,
     pub base: String,
     pub key: String,
+    /// Requests per minute allowed for this entry.
+    pub rpm: Option<u32>,
 }
 
 impl Model {
@@ -118,6 +123,7 @@ fn build(
     litellm_model: &str,
     base: &str,
     key: &str,
+    rpm: Option<u32>,
     what: &str,
 ) -> Result<Model, String> {
     let (provider, model) = match litellm_model.split_once('/') {
@@ -151,6 +157,7 @@ fn build(
         model,
         base: base.trim_end_matches('/').to_string(),
         key,
+        rpm,
     })
 }
 
@@ -176,7 +183,7 @@ pub fn parse_models(spec: &str) -> Result<Vec<Model>, String> {
         match it {
             Value::String(s) => {
                 let (m, b, k) = split_entry(s);
-                out.push(build(None, &m, &b, &k, &what)?);
+                out.push(build(None, &m, &b, &k, None, &what)?);
             }
             Value::Object(o) => {
                 let norm = |m: &serde_json::Map<String, Value>, k: &str| -> Option<String> {
@@ -192,11 +199,18 @@ pub fn parse_models(spec: &str) -> Result<Vec<Model>, String> {
                     .and_then(|(_, v)| v.as_object().cloned())
                     .unwrap_or_default();
                 let get = |k: &str| norm(&params, k).unwrap_or_default();
+                let num = |m: &serde_json::Map<String, Value>| {
+                    m.iter()
+                        .find(|(n, _)| n.as_str() == "rpm")
+                        .and_then(|(_, v)| v.as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                };
                 out.push(build(
                     norm(o, "model_name"),
                     &get("model"),
                     &get("api_base"),
                     &get("api_key"),
+                    num(&params).or_else(|| num(o)),
                     &what,
                 )?);
             }
@@ -226,6 +240,7 @@ pub struct Llm {
     net: Option<Arc<NetManager>>,
     tls: Arc<rustls::ClientConfig>,
     listeners: Mutex<HashMap<String, Listener>>,
+    hits: Mutex<HashMap<String, std::collections::VecDeque<std::time::Instant>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -258,6 +273,7 @@ impl Llm {
             net,
             tls: crate::interceptor::client_config(&[]),
             listeners: Default::default(),
+            hits: Default::default(),
         })
     }
 
@@ -422,31 +438,76 @@ impl Llm {
         }
         let m = self.pick(&asked);
         let m = &m;
-        if !self.passthrough() {
-            if m.anthropic() != (shape == Shape::Anthropic) {
-                let msg = if m.anthropic() {
-                    format!("model `{}` is an Anthropic entry: use /v1/messages", m.name)
-                } else {
-                    format!(
-                        "model `{}` is OpenAI-shaped: use /v1/chat/completions",
-                        m.name
-                    )
-                };
-                return json_error(shape, 400, "invalid_request_error", &msg);
+        if let Some(limit) = m.rpm {
+            let now = std::time::Instant::now();
+            let mut h = self.hits.lock().unwrap();
+            let q = h.entry(m.name.clone()).or_default();
+            while q
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
+            {
+                q.pop_front();
             }
+            if q.len() >= limit as usize {
+                return json_error(
+                    shape,
+                    429,
+                    "rate_limit_error",
+                    &format!(
+                        "rate limit of {limit} requests per minute reached for `{}`",
+                        m.name
+                    ),
+                );
+            }
+            q.push_back(now);
+        }
+        let ushape = if m.anthropic() {
+            Shape::Anthropic
+        } else {
+            Shape::OpenAi
+        };
+        let translate = !self.passthrough() && ushape != shape;
+        if translate && path == "/embeddings" {
+            return json_error(
+                shape,
+                400,
+                "invalid_request_error",
+                &format!("model `{}` is an Anthropic entry: no embeddings", m.name),
+            );
+        }
+        let (upath, out) = if self.passthrough() {
+            (path.to_string(), bytes)
+        } else if translate {
+            let b = if ushape == Shape::Anthropic {
+                xl::openai_to_anthropic_req(&body_json, &m.model)
+            } else {
+                xl::anthropic_to_openai_req(&body_json, &m.model)
+            };
+            let up = if ushape == Shape::Anthropic {
+                "/messages"
+            } else {
+                "/chat/completions"
+            };
+            (up.to_string(), Bytes::from(b.to_string()))
+        } else {
             if let Some(o) = body_json.as_object_mut() {
                 o.insert("model".into(), Value::String(m.model.clone()));
             }
-        }
-        let out = if self.passthrough() {
-            bytes
-        } else {
-            Bytes::from(body_json.to_string())
+            (path.to_string(), Bytes::from(body_json.to_string()))
         };
         match self
-            .send(m, Method::POST, path, out, &parts.headers, shape)
+            .send(m, Method::POST, &upath, out, &parts.headers, ushape)
             .await
         {
+            Ok(r) if translate => {
+                translate_response(
+                    r,
+                    shape,
+                    &asked_name(&asked, m),
+                    body_json["stream"] == true,
+                )
+                .await
+            }
             Ok(r) => r.map(|b| b.boxed()),
             Err(e) => {
                 tracing::warn!("llm upstream {}: {e}", m.name);
@@ -516,6 +577,98 @@ impl Llm {
             roundtrip(tcp, req).await
         }
     }
+}
+
+/// The name the guest asked for (or the entry's logical name).
+fn asked_name(asked: &str, m: &Model) -> String {
+    if asked.is_empty() {
+        m.name.clone()
+    } else {
+        asked.to_string()
+    }
+}
+
+/// A body fed by a channel (the translated SSE stream).
+struct ChanBody(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl hyper::body::Body for ChanBody {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Infallible>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|o| o.map(|b| Ok(hyper::body::Frame::data(b))))
+    }
+}
+
+/// Turn an upstream answer in the other shape into the one the guest speaks.
+/// `shape` is the guest's.
+async fn translate_response(
+    r: Response<Incoming>,
+    shape: Shape,
+    asked: &str,
+    stream: bool,
+) -> Response<Body> {
+    let status = r.status();
+    let (_, mut body) = r.into_parts();
+    if status.is_success() && stream {
+        let dir = if shape == Shape::OpenAi {
+            xl::Dir::AnthropicToOpenAi
+        } else {
+            xl::Dir::OpenAiToAnthropic
+        };
+        let mut conv = xl::Sse::new(dir, asked);
+        let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(16);
+        tokio::spawn(async move {
+            while let Some(Ok(f)) = body.frame().await {
+                if let Some(d) = f.data_ref() {
+                    let out = conv.feed(d);
+                    if !out.is_empty() && tx.send(Bytes::from(out)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            let out = conv.finish();
+            if !out.is_empty() {
+                let _ = tx.send(Bytes::from(out)).await;
+            }
+        });
+        let mut resp = Response::new(ChanBody(rx).map_err(|n| match n {}).boxed());
+        resp.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        resp.headers_mut().insert(
+            hyper::header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
+        return resp;
+    }
+    let Ok(all) = Limited::new(body, MAX_BODY).collect().await else {
+        return json_error(shape, 502, "api_error", "the upstream answer was cut");
+    };
+    let bytes = all.to_bytes();
+    if !status.is_success() {
+        let (kind, msg) = xl::error_of(&bytes);
+        return json_error(shape, status.as_u16(), &kind, &msg);
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return json_error(shape, 502, "api_error", "the upstream answer is not JSON");
+    };
+    let out = if shape == Shape::OpenAi {
+        xl::anthropic_resp_to_openai(&v, asked)
+    } else {
+        xl::openai_resp_to_anthropic(&v, asked)
+    };
+    let mut resp = Response::new(
+        Full::new(Bytes::from(out.to_string()))
+            .map_err(|n| match n {})
+            .boxed(),
+    );
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    resp
 }
 
 async fn roundtrip<S>(io: S, req: Request<Full<Bytes>>) -> io::Result<Response<Incoming>>
@@ -592,6 +745,13 @@ mod tests {
 
     /// An upstream that records the request head+body and answers `{"ok":1}`.
     async fn upstream() -> (u16, tokio::sync::oneshot::Receiver<String>) {
+        upstream_reply("{\"ok\":1}\n", "application/json").await
+    }
+
+    async fn upstream_reply(
+        reply: &'static str,
+        ctype: &'static str,
+    ) -> (u16, tokio::sync::oneshot::Receiver<String>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -618,9 +778,11 @@ mod tests {
                     }
                 }
             }
-            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{\"ok\":1}\n")
-                .await
-                .unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            s.write_all(head.as_bytes()).await.unwrap();
         });
         (port, rx)
     }
@@ -673,17 +835,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn messages_use_x_api_key_and_wrong_shape_is_refused() {
+    async fn messages_use_x_api_key() {
         let (port, rx) = upstream().await;
         let models =
             parse_models(&format!("anthropic/claude-x:http://127.0.0.1:{port}/v1:k9")).unwrap();
         let llm = Llm::new(models, 0, None);
-        let bad = call(
-            llm.clone(),
-            post("/chat/completions", r#"{"model":"claude-x"}"#),
-        )
-        .await;
-        assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
         let ok = call(
             llm,
             post("/v1/messages", r#"{"model":"claude-x","max_tokens":1}"#),
@@ -692,6 +848,82 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
         let seen = rx.await.unwrap().to_lowercase();
         assert!(seen.contains("x-api-key: k9") && seen.contains("anthropic-version: 2023-06-01"));
+    }
+
+    #[tokio::test]
+    async fn openai_request_to_an_anthropic_entry_is_translated() {
+        let (port, rx) = upstream_reply(
+            r#"{"id":"m1","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2},"content":[{"type":"text","text":"hola"}]}"#,
+            "application/json",
+        )
+        .await;
+        let models =
+            parse_models(&format!("anthropic/claude-x:http://127.0.0.1:{port}/v1:k9")).unwrap();
+        let llm = Llm::new(models, 0, None);
+        let out = call(
+            llm,
+            post(
+                "/v1/chat/completions",
+                r#"{"model":"claude-x","messages":[{"role":"system","content":"S"},{"role":"user","content":"hi"}]}"#,
+            ),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(
+            out.contains("\"chat.completion\"") && out.contains("\"content\":\"hola\""),
+            "{out}"
+        );
+        assert!(out.contains("\"total_tokens\":3"), "{out}");
+        let seen = rx.await.unwrap().to_lowercase();
+        assert!(seen.starts_with("post /v1/messages "), "{seen}");
+        assert!(seen.contains("x-api-key: k9"), "{seen}");
+        assert!(
+            seen.contains("\"max_tokens\":4096") && seen.contains("\"system\":\"s\""),
+            "{seen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_request_to_an_openai_entry_streams_translated() {
+        let (port, rx) = upstream_reply(
+            "data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: {\"id\":\"c\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            "text/event-stream",
+        )
+        .await;
+        let models = parse_models(&format!("openai/gpt-x:http://127.0.0.1:{port}/v1:k1")).unwrap();
+        let llm = Llm::new(models, 0, None);
+        let out = call(
+            llm,
+            post(
+                "/v1/messages",
+                r#"{"model":"gpt-x","max_tokens":9,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+            ),
+        )
+        .await;
+        assert!(out.contains("event: message_start"), "{out}");
+        assert!(out.contains("\"text\":\"Hi\""), "{out}");
+        assert!(out.contains("event: message_stop"), "{out}");
+        let seen = rx.await.unwrap().to_lowercase();
+        assert!(seen.starts_with("post /v1/chat/completions "), "{seen}");
+        assert!(seen.contains("authorization: bearer k1"), "{seen}");
+        assert!(seen.contains("include_usage"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn rpm_limits_an_entry() {
+        let (port, _rx) = upstream().await;
+        let spec = format!(
+            r#"[{{"model_name":"m","litellm_params":{{"model":"openai/m","api_base":"http://127.0.0.1:{port}/v1","rpm":1}}}}]"#
+        );
+        let llm = Llm::new(parse_models(&spec).unwrap(), 0, None);
+        let one = call(
+            llm.clone(),
+            post("/v1/chat/completions", r#"{"model":"m"}"#),
+        )
+        .await;
+        assert!(one.starts_with("HTTP/1.1 200"), "{one}");
+        let two = call(llm, post("/v1/chat/completions", r#"{"model":"m"}"#)).await;
+        assert!(two.starts_with("HTTP/1.1 429"), "{two}");
     }
 
     #[tokio::test]

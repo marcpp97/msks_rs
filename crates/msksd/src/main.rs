@@ -14,6 +14,7 @@ mod host;
 mod images_api;
 mod interceptor;
 mod llm;
+mod llm_xlate;
 mod proxies;
 mod resize;
 mod secrets;
