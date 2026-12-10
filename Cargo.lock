@@ -2825,6 +2825,7 @@ dependencies = [
  "ratatui",
  "rustls",
  "serde_json",
+ "serde_yaml_ng",
  "tempfile",
  "tokio",
  "tokio-rustls",

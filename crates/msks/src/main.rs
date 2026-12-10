@@ -2,6 +2,7 @@
 //! Original © Chris McDonough, MIT.
 
 mod client;
+mod config;
 mod egress;
 mod forward;
 #[cfg(feature = "gui")]
@@ -27,6 +28,12 @@ struct Cli {
     /// Act on another user's workspaces (operators only).
     #[arg(long, global = true)]
     owner: Option<String>,
+    /// Use this daemon alias from the config file.
+    #[arg(long, global = true)]
+    daemon: Option<String>,
+    /// Client config file (`none` to ignore config files).
+    #[arg(long, global = true)]
+    config: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -839,6 +846,10 @@ async fn events(c: &Client, count: Option<usize>) -> Result<()> {
 
 fn main() {
     let cli = Cli::parse();
+    if let Err(e) = config::apply(cli.daemon.as_deref(), cli.config.as_deref()) {
+        eprintln!("msks: {e:#}");
+        std::process::exit(1);
+    }
     // iced owns the main thread and brings its own tokio runtime, so the
     // GUI runs before (not inside) ours.
     #[cfg(feature = "gui")]

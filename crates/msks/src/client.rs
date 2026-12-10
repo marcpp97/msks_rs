@@ -55,7 +55,13 @@ fn parse_url(url: &str) -> Result<Target> {
 fn default_socket() -> PathBuf {
     let base = std::env::var("XDG_RUNTIME_DIR")
         .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc_uid() }));
-    PathBuf::from(base).join("msks/msksd.sock")
+    let user = PathBuf::from(base).join("msks/msksd.sock");
+    let system = PathBuf::from("/run/msks/msksd.sock");
+    if !user.exists() && system.exists() {
+        system
+    } else {
+        user
+    }
 }
 
 unsafe fn libc_uid() -> u32 {

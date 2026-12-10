@@ -163,9 +163,38 @@ pub fn ssh_argv(
         argv.extend(["-l".into(), id.user.clone()]);
     }
     argv.extend(pass[..split].iter().cloned());
+    argv.extend(remembered_options(
+        &pass[..split],
+        crate::config::ssh_options(),
+    ));
     argv.push(id.alias());
     argv.extend(pass[split..].iter().cloned());
     Ok(argv)
+}
+
+/// Config `ssh_options`, placed after the command line's own (ssh takes the
+/// first value). With `-A`, `-a` or `ForwardAgent` given on the command line,
+/// remembered forwarding options are dropped.
+fn remembered_options(cli: &[String], remembered: Vec<String>) -> Vec<String> {
+    let fwd = |a: &str| {
+        matches!(a, "-A" | "-a")
+            || a.to_ascii_lowercase().starts_with("forwardagent")
+            || a.to_ascii_lowercase().starts_with("-oforwardagent")
+    };
+    let cli_fwd = cli.iter().any(|a| fwd(a));
+    let mut out = Vec::new();
+    let mut it = remembered.into_iter().peekable();
+    while let Some(a) = it.next() {
+        let drop = cli_fwd && (fwd(&a) || (a == "-o" && it.peek().is_some_and(|n| fwd(n))));
+        if drop {
+            if a == "-o" {
+                it.next();
+            }
+            continue;
+        }
+        out.push(a);
+    }
+    out
 }
 
 /// `[user@]host:path` -> (user, host, path); None for local paths and options.
