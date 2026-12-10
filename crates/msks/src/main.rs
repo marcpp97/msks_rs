@@ -1,6 +1,7 @@
 //! `msks` — client for the msksd API (Rust rewrite of the original `msks` CLI).
 //! Original © Chris McDonough, MIT.
 
+mod bundle;
 mod client;
 mod config;
 mod egress;
@@ -16,7 +17,7 @@ mod sshsessions;
 mod term;
 mod tui;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use client::Client;
 use hyper::Method;
@@ -48,6 +49,24 @@ enum VolCmd {
     },
     /// Replace the volume with FILE (the workspace must be stopped).
     Import { workspace: String, file: String },
+}
+
+#[derive(Subcommand)]
+enum WsCmd {
+    /// Write the stopped workspace as a bundle tar.
+    Export {
+        workspace: String,
+        #[arg(short, long)]
+        output: String,
+    },
+    /// Create a workspace from a bundle (its image must be in the catalog).
+    Import {
+        bundle: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        copy_allowlist: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -127,6 +146,9 @@ enum Cmd {
     /// Export or import the persistent root overlay (a qcow2 image).
     #[command(subcommand)]
     Root(VolCmd),
+    /// Move a whole workspace between installs (both disks and config in one tar).
+    #[command(subcommand)]
+    Workspace(WsCmd),
     /// Terminal UI: workspaces, secrets, images, egress.
     Tui,
     /// Desktop window: workspaces, secrets, images, egress.
@@ -325,6 +347,111 @@ async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<
         bail!("{status}: {}", d.trim_matches('"'));
     }
     Ok(v)
+}
+
+async fn disk_to_file(c: &Client, path: &str, dest: &std::path::Path) -> Result<()> {
+    let mut out = tokio::fs::File::create(dest).await?;
+    c.download(path, &mut out).await?;
+    Ok(())
+}
+
+async fn workspace_bundle(c: &Client, cmd: &WsCmd) -> Result<()> {
+    let q = |p: String| match OWNER.get() {
+        Some(o) => format!("{p}?owner={o}"),
+        None => p,
+    };
+    match cmd {
+        WsCmd::Export { workspace, output } => {
+            let row = call(
+                c,
+                Method::GET,
+                &format!("/api/v1/workspaces/{workspace}"),
+                None,
+            )
+            .await?;
+            let id = row["id"]
+                .as_str()
+                .context("no id in the workspace row")?
+                .to_string();
+            let out = std::path::PathBuf::from(output);
+            let dir = out
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            let (r, h) = (
+                dir.join(format!(".msks-export-{}-root", std::process::id())),
+                dir.join(format!(".msks-export-{}-home", std::process::id())),
+            );
+            let res = async {
+                disk_to_file(c, &q(format!("/api/v1/workspaces/{id}/root")), &r).await?;
+                disk_to_file(c, &q(format!("/api/v1/workspaces/{id}/home")), &h).await?;
+                let ((rs, rn), (hs, hn)) = (bundle::sha256_file(&r)?, bundle::sha256_file(&h)?);
+                let m = bundle::manifest_from_row(&row, &rs, &hs);
+                bundle::write_bundle(&out, &m, &r, &h)?;
+                println!("exported {id} to {output} (root {rn} bytes, home {hn} bytes)");
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            let _ = std::fs::remove_file(&r);
+            let _ = std::fs::remove_file(&h);
+            if res.is_err() {
+                let _ = std::fs::remove_file(&out);
+            }
+            res
+        }
+        WsCmd::Import {
+            bundle: file,
+            name,
+            copy_allowlist,
+        } => {
+            let file = std::path::Path::new(file);
+            let dir = file
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            let (doc, r, h) = bundle::read_bundle(file, dir)?;
+            let res = async {
+                bundle::checked_manifest(&doc)?;
+                for (p, k) in [(&r, "root_sha256"), (&h, "home_sha256")] {
+                    if bundle::sha256_file(p)?.0 != doc[k].as_str().unwrap_or_default() {
+                        bail!("the bundle's {k} does not match its member");
+                    }
+                }
+                let body = bundle::create_body(&doc, name.as_deref(), *copy_allowlist)?;
+                let row = match call(c, Method::POST, "/api/v1/workspaces", Some(body)).await {
+                    Ok(r) => r,
+                    Err(e) if e.to_string().contains("no such image") => {
+                        bail!("{e}\nimport the image first (msks image import), then run the workspace import again")
+                    }
+                    Err(e) => return Err(e),
+                };
+                let id = row["id"].as_str().context("no id in the created row")?.to_string();
+                for (kind, p) in [("root", &r), ("home", &h)] {
+                    let f = tokio::fs::File::open(p).await?;
+                    let len = f.metadata().await?.len();
+                    let up = c.upload(&q(format!("/api/v1/workspaces/{id}/{kind}")), f, len).await;
+                    let bad = match up {
+                        Ok((st, _)) if st < 400 => None,
+                        Ok((st, v)) => Some(format!("{st}: {}", v["detail"].as_str().unwrap_or("no detail"))),
+                        Err(e) => Some(e.to_string()),
+                    };
+                    if let Some(msg) = bad {
+                        let del = call(c, Method::DELETE, &format!("/api/v1/workspaces/{id}"), None).await;
+                        if del.is_err() {
+                            eprintln!("msks: could not remove the half-imported workspace {id}; run: msks rm {id}");
+                        }
+                        bail!("uploading {kind}: {msg}");
+                    }
+                }
+                println!("imported {id}");
+                Ok(())
+            }
+            .await;
+            let _ = std::fs::remove_file(&r);
+            let _ = std::fs::remove_file(&h);
+            res
+        }
+    }
 }
 
 async fn volume(c: &Client, kind: &str, vc: &VolCmd) -> Result<()> {
@@ -531,6 +658,9 @@ async fn run(cli: Cli) -> Result<()> {
     if let Cmd::Events { count } = cli.cmd {
         return events(&c, count).await;
     }
+    if let Cmd::Workspace(wc) = &cli.cmd {
+        return workspace_bundle(&c, wc).await;
+    }
     if let Cmd::Home(vc) | Cmd::Root(vc) = &cli.cmd {
         let kind = if matches!(cli.cmd, Cmd::Home(_)) {
             "home"
@@ -585,6 +715,7 @@ async fn run(cli: Cli) -> Result<()> {
         | Cmd::Ssh { .. }
         | Cmd::Home(_)
         | Cmd::Root(_)
+        | Cmd::Workspace(_)
         | Cmd::Rsync { .. }
         | Cmd::Tui
         | Cmd::Console { .. } => {

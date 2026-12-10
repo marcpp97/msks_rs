@@ -17,13 +17,12 @@ so the bridge is not needed.
 ## Client (CLI)
 
 Done: workspace lifecycle, `ssh`, `rsync`, proxies, secrets, images
-(`ls`, `import`, `info`), `key`, TUI, GUI (feature `gui`), client config file
+(`ls`, `import`, `info`), `key`, `workspace export/import` (bundle v1; unit-tested, not yet run against a daemon), TUI, GUI (feature `gui`), client config file
 (`--daemon`, `--config`, `daemons:` aliases, `active_daemon`, `ssh_options`,
 `MSKSC_*`; unknown keys are rejected).
 
 Not done yet:
 
-- `workspace export` / `workspace import`
 - `image check`
 - `doctor`
 - `screenshot`, `gui-shortcut`
