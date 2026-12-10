@@ -539,12 +539,34 @@ impl Interceptor {
         }))
     }
 
+    /// Whether any HTTP rule applies to this workspace and host (an empty
+    /// host asks about the workspace alone): those requests must be opened
+    /// up, since the rules act on decrypted requests.
+    fn rules_cover(&self, ws: &str, host: &str) -> bool {
+        let in_scope = |s: &Option<String>| s.as_deref().is_none_or(|w| w == ws);
+        let host = host.to_ascii_lowercase();
+        let rule_hit = |l: &Vec<(Option<String>, HttpRule)>| {
+            l.iter()
+                .any(|(s, r)| in_scope(s) && (host.is_empty() || r.covers_host(&host)))
+        };
+        rule_hit(&self.http_deny.read().unwrap())
+            || rule_hit(&self.http_allow.read().unwrap())
+            || self
+                .http_headers
+                .read()
+                .unwrap()
+                .iter()
+                .any(|i| in_scope(&i.ws) && (host.is_empty() || glob(&i.host, &host, '.')))
+    }
+
     /// Replace the HTTP deny/allow rules (SIGHUP reload); in-flight requests
     /// finish under the rules they started with.
     pub fn set_http_rules(&self, deny: &[String], allow: &[String], headers: &[String]) {
         *self.http_headers.write().unwrap() = parse_injects(headers);
         *self.http_deny.write().unwrap() = parse_rules(deny);
         *self.http_allow.write().unwrap() = parse_rules(allow);
+        // A workspace may now need (or no longer need) its listener.
+        self.kick();
     }
 
     /// The CA certificate the guest must trust (PEM). Tests only: the seed
@@ -659,7 +681,7 @@ impl Interceptor {
                     covers,
                 });
             }
-            let armed = list.iter().any(|e| e.covers);
+            let armed = list.iter().any(|e| e.covers) || self.rules_cover(&ws, "");
             self.entries
                 .write()
                 .unwrap()
@@ -878,11 +900,14 @@ impl Interceptor {
         if !allowed && sni.is_none() {
             return Ok(());
         }
+        // MITM when a placeholder covers the name or an HTTP rule (deny,
+        // allow, header injection) names it; otherwise splice untouched.
         let covered = allowed
-            && self
+            && (self
                 .entries_of(&ws)
                 .iter()
-                .any(|e| e.covers && dest_covers(&e.dests, &host));
+                .any(|e| e.covers && dest_covers(&e.dests, &host))
+                || self.rules_cover(&ws, &host));
         if allowed && !covered {
             let mut up = self.dial(&host, dst).await?;
             let mut tcp = tcp;
@@ -1475,6 +1500,29 @@ mod tests {
         );
         let (dst, _rx) = upstream().await;
         through(ic, dst).await
+    }
+
+    #[test]
+    fn http_rules_open_up_only_the_hosts_they_name() {
+        let (ic, _d) = setup_with("allow", true, NetSettings::default());
+        assert!(!ic.rules_cover("w", "api.test") && !ic.rules_cover("w", ""));
+        ic.set_http_rules(
+            &["x@a.test/p".into()],
+            &["*.b.test/ok".into()],
+            &["c.test K: v".into()],
+        );
+        assert!(
+            !ic.rules_cover("w", "a.test"),
+            "scoped to another workspace"
+        );
+        assert!(ic.rules_cover("x", "a.test"));
+        assert!(ic.rules_cover("w", "api.b.test"));
+        assert!(ic.rules_cover("w", "c.test"));
+        assert!(!ic.rules_cover("w", "d.test"));
+        assert!(
+            ic.rules_cover("w", ""),
+            "any rule in scope arms the workspace"
+        );
     }
 
     #[test]
