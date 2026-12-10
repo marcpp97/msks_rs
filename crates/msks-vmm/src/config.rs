@@ -52,6 +52,7 @@ pub fn vm_config(
     net: Option<&NetAttachment>,
     fs: &[FsDevice],
     nested: bool,
+    balloon: bool,
 ) -> Value {
     let mut payload = json!({"kernel": spec.kernel, "cmdline": spec.cmdline});
     if let Some(initrd) = &spec.initrd {
@@ -77,6 +78,11 @@ pub fn vm_config(
         "serial": serial,
         "console": {"mode": "Off"},
     });
+    if balloon {
+        // Size 0: the guest keeps all its RAM, but pages it frees are
+        // reported back to the host (lower RSS for an idle guest).
+        vm["balloon"] = json!({"size": 0, "deflate_on_oom": true, "free_page_reporting": true});
+    }
     if let Some(n) = net {
         vm["net"] = json!([{"tap": n.tap, "mac": n.mac}]);
     }
@@ -116,7 +122,11 @@ mod tests {
 
     #[test]
     fn baseline_payload_shape() {
-        let v = vm_config(&spec(), vec![], None, None, &[], false);
+        let v = vm_config(&spec(), vec![], None, None, &[], false, false);
+        assert!(v.get("balloon").is_none());
+        let b = vm_config(&spec(), vec![], None, None, &[], false, true);
+        assert_eq!(b["balloon"]["free_page_reporting"], true);
+        assert_eq!(b["balloon"]["size"], 0);
         assert_eq!(v["cpus"], json!({"boot_vcpus": 2, "max_vcpus": 2}));
         assert_eq!(v["memory"], json!({"size": 512 * 1024 * 1024}));
         assert_eq!(
@@ -146,6 +156,7 @@ mod tests {
             Some(&net),
             &fs,
             true,
+            false,
         );
         assert_eq!(v["payload"]["initramfs"], "/i");
         assert_eq!(v["cpus"]["nested"], true);

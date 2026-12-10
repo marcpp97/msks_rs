@@ -57,6 +57,8 @@ pub const VIRTIOFSD_LOCATIONS: [&str; 2] = ["/usr/libexec/virtiofsd", "/usr/lib/
 pub struct VmmSettings {
     pub cloud_hypervisor: String,
     pub nested: bool,
+    /// Free-page reporting balloon (msks-rs extension, off by default).
+    pub balloon: bool,
     pub virtiofsd: String,
     pub virtiofsd_as: String,
     /// Host trees a workspace may share (`MSKSD_MOUNT_HOST_ROOTS`, a
@@ -94,6 +96,7 @@ impl Default for VmmSettings {
         Self {
             cloud_hypervisor: "cloud-hypervisor".into(),
             nested: false,
+            balloon: false,
             virtiofsd: "virtiofsd".into(),
             virtiofsd_as: "virtiofsd-as".into(),
             mount_host_roots: Vec::new(),
@@ -129,6 +132,7 @@ impl VmmSettings {
         Ok(Self {
             cloud_hypervisor: get(env, "MSKSD_CLOUD_HYPERVISOR", &d.cloud_hypervisor),
             nested: get_bool(env, "MSKSD_NESTED", d.nested)?,
+            balloon: get_bool(env, "MSKSD_BALLOON", d.balloon)?,
             virtiofsd: resolve_virtiofsd(&get(env, "MSKSD_VIRTIOFSD", &d.virtiofsd)),
             virtiofsd_as: get(env, "MSKSD_VIRTIOFSD_AS", &d.virtiofsd_as),
             mount_host_roots: match env.get("MSKSD_MOUNT_HOST_ROOTS") {
