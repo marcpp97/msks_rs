@@ -92,7 +92,8 @@ pub struct Interceptor {
     armed: tokio::sync::Mutex<HashMap<String, ArmedListener>>,
     kick: tokio::sync::Notify,
     upstream: RwLock<Arc<rustls::ClientConfig>>,
-    http_deny: Vec<HttpRule>,
+    http_deny: Vec<(Option<String>, HttpRule)>,
+    http_allow: Vec<(Option<String>, HttpRule)>,
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -273,6 +274,19 @@ fn glob(pat: &str, text: &str, sep: char) -> bool {
     go(pat.as_bytes(), text.as_bytes(), sep as u8)
 }
 
+/// `<workspace id>@<rule>` scopes a rule to one workspace; a bare rule is
+/// global. (`@` never appears in a host, so the split is unambiguous.)
+fn scoped_rule(raw: &str) -> Option<(Option<String>, HttpRule)> {
+    let raw = raw.trim();
+    if let Some((ws, rule)) = raw.split_once('@')
+        && !ws.is_empty()
+        && !ws.contains([' ', '/', '?'])
+    {
+        return Some((Some(ws.to_string()), HttpRule::parse(rule)?));
+    }
+    Some((None, HttpRule::parse(raw)?))
+}
+
 /// One sbx-style HTTP deny rule: `[METHOD ]host[/path][?query]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HttpRule {
@@ -307,6 +321,11 @@ impl HttpRule {
             path,
             query,
         })
+    }
+
+    /// Whether the rule talks about this host at all.
+    pub fn covers_host(&self, host: &str) -> bool {
+        glob(&self.host, &host.to_ascii_lowercase(), '.')
     }
 
     pub fn matches(&self, method: &str, host: &str, path: &str, query: &str) -> bool {
@@ -480,7 +499,12 @@ impl Interceptor {
             http_deny: settings
                 .http_deny
                 .iter()
-                .filter_map(|r| HttpRule::parse(r))
+                .filter_map(|r| scoped_rule(r))
+                .collect(),
+            http_allow: settings
+                .http_allow
+                .iter()
+                .filter_map(|r| scoped_rule(r))
                 .collect(),
             settings,
         }))
@@ -907,18 +931,30 @@ impl Interceptor {
                 }
             }
         };
+        let decision = |verdict: &str, rule: &str| {
+            tracing::info!(
+                target: "msksd::decision",
+                ws = %ctx.ws, host = %host, port, method = %parts.method,
+                path = %parts.uri.path(), verdict, rule,
+                "http decision"
+            );
+        };
         if !allowed {
+            decision("deny", "egress-policy");
             return text(403, MSG_DENIED);
         }
-        if let Some(r) = self.http_deny.iter().find(|r| {
-            r.matches(
-                parts.method.as_str(),
-                &host,
-                parts.uri.path(),
-                parts.uri.query().unwrap_or(""),
-            )
-        }) {
-            tracing::info!("http rule denied {} {host}: {}", parts.method, r.raw);
+        let in_scope = |s: &Option<String>| s.as_deref().is_none_or(|w| w == ctx.ws);
+        let (m, pth, q) = (
+            parts.method.as_str(),
+            parts.uri.path(),
+            parts.uri.query().unwrap_or(""),
+        );
+        if let Some((_, r)) = self
+            .http_deny
+            .iter()
+            .find(|(s, r)| in_scope(s) && r.matches(m, &host, pth, q))
+        {
+            decision("deny", &format!("http-deny: {}", r.raw));
             return text(
                 403,
                 &format!(
@@ -926,6 +962,26 @@ impl Interceptor {
                     r.raw
                 ),
             );
+        }
+        let relevant: Vec<&HttpRule> = self
+            .http_allow
+            .iter()
+            .filter(|(s, r)| in_scope(s) && r.covers_host(&host))
+            .map(|(_, r)| r)
+            .collect();
+        if !relevant.is_empty() {
+            match relevant.iter().find(|r| r.matches(m, &host, pth, q)) {
+                Some(r) => decision("allow", &format!("http-allow: {}", r.raw)),
+                None => {
+                    decision("deny", "http-allow: no rule matches");
+                    return text(
+                        403,
+                        "msks: blocked, no HTTP allow rule matches this request; the request was not forwarded.\n",
+                    );
+                }
+            }
+        } else {
+            decision("allow", "default");
         }
         let entries = self.entries_of(&ctx.ws);
         match self.swap(ctx, &host, &entries, &mut parts).await {
@@ -1253,6 +1309,14 @@ mod tests {
     const SENT: &str = "mskssec1_testsentinel";
 
     fn setup(mode: &str, warm: bool) -> (Arc<Interceptor>, tempfile::TempDir) {
+        setup_with(mode, warm, NetSettings::default())
+    }
+
+    fn setup_with(
+        mode: &str,
+        warm: bool,
+        settings: NetSettings,
+    ) -> (Arc<Interceptor>, tempfile::TempDir) {
         let d = tempfile::tempdir().unwrap();
         let store = Store::open(&d.path().join("db")).unwrap();
         let hub = EventHub::new();
@@ -1263,7 +1327,7 @@ mod tests {
             Arc::new(Port(EgressPolicy::new("w", mode, &[]))),
             None,
             secrets.clone(),
-            NetSettings::default(),
+            settings,
             d.path(),
         )
         .unwrap();
@@ -1344,6 +1408,53 @@ mod tests {
         assert!(seen.contains("GET /p?k=s3cret "), "{seen}");
         assert!(seen.to_lowercase().contains("authorization: bearer s3cret"));
         assert!(!seen.contains(SENT));
+    }
+
+    async fn with_rules(deny: &[&str], allow: &[&str]) -> String {
+        let (ic, _d) = setup_with(
+            "allow",
+            true,
+            NetSettings {
+                http_deny: deny.iter().map(|s| s.to_string()).collect(),
+                http_allow: allow.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+        );
+        let (dst, _rx) = upstream().await;
+        through(ic, dst).await
+    }
+
+    #[tokio::test]
+    async fn http_allow_rules_narrow_a_host_and_scope_to_workspaces() {
+        // An allow rule for the host that does not match the request: denied.
+        let o = with_rules(&[], &["GET up.test/other"]).await;
+        assert!(
+            o.starts_with("HTTP/1.1 403") && o.contains("no HTTP allow rule"),
+            "{o}"
+        );
+        // Matching allow rule: through.
+        let o = with_rules(&[], &["up.test/p"]).await;
+        assert!(o.starts_with("HTTP/1.1 200"), "{o}");
+        // An allow rule for another workspace, or another host, is not relevant.
+        let o = with_rules(&[], &["x@up.test/other", "elsewhere.test/zzz"]).await;
+        assert!(o.starts_with("HTTP/1.1 200"), "{o}");
+        // Deny scoped to this workspace bites; to another one does not.
+        let o = with_rules(&["w@up.test/p"], &[]).await;
+        assert!(
+            o.starts_with("HTTP/1.1 403") && o.contains("HTTP rule"),
+            "{o}"
+        );
+        let o = with_rules(&["x@up.test/p"], &[]).await;
+        assert!(o.starts_with("HTTP/1.1 200"), "{o}");
+    }
+
+    #[test]
+    fn scoped_rules_parse() {
+        let (w, r) = scoped_rule("abc123@POST api.test/x").unwrap();
+        assert_eq!(w.as_deref(), Some("abc123"));
+        assert_eq!(r.method.as_deref(), Some("POST"));
+        let (w, _) = scoped_rule("api.test/x").unwrap();
+        assert!(w.is_none());
     }
 
     #[tokio::test]

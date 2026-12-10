@@ -423,6 +423,10 @@ pub struct NetSettings {
     /// sbx-style HTTP deny rules (`MSKSD_HTTP_DENY`, `;`-separated):
     /// `[METHOD ]host[/path][?query]`, `*` one label/segment, `**` anything.
     pub http_deny: Vec<String>,
+    /// HTTP allow rules (`MSKSD_HTTP_ALLOW`, same grammar): for a host that
+    /// has any allow rule, only requests matching one go through. Either
+    /// list takes `<workspace id>@<rule>` to scope a rule to one workspace.
+    pub http_allow: Vec<String>,
     /// The LLM proxy's per-tap port (`MSKSD_LLM_PORT`) and whether any model
     /// is configured (no models: no surface, nothing binds, nothing admitted).
     pub llm_port: u16,
@@ -457,6 +461,7 @@ impl Default for NetSettings {
             probe_port: 8644,
             secret_unlock_timeout_s: 86400,
             http_deny: Vec::new(),
+            http_allow: Vec::new(),
             llm_port: 8770,
             llm_enabled: false,
         }
@@ -549,6 +554,12 @@ impl NetSettings {
             llm_port: get_port(env, "MSKSD_LLM_PORT", d.llm_port)?,
             llm_enabled: !get(env, "MSKSD_LLM_MODELS", "").trim().is_empty(),
             http_deny: get(env, "MSKSD_HTTP_DENY", "")
+                .split(';')
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(String::from)
+                .collect(),
+            http_allow: get(env, "MSKSD_HTTP_ALLOW", "")
                 .split(';')
                 .map(str::trim)
                 .filter(|r| !r.is_empty())
