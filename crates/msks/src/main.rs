@@ -10,6 +10,7 @@ mod gui;
 mod guiterm;
 mod secret;
 mod ssh;
+mod sshsessions;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 mod term;
 mod tui;
@@ -480,7 +481,13 @@ async fn run(cli: Cli) -> Result<()> {
         let id = ssh::Identity::from_row(&row)?;
         let exe = std::env::current_exe()?.to_string_lossy().into_owned();
         let argv = ssh::ssh_argv(&id, &exe, OWNER.get().map(|s| s.as_str()), args)?;
-        std::process::exit(ssh::exec(&argv)?);
+        // Only a shell is a session; a remote command is a connection.
+        let guard = ssh::command_start(args).is_none().then(|| {
+            sshsessions::Session::open(&sshsessions::state_dir(), &id.id, sshsessions::HEARTBEAT)
+        });
+        let code = ssh::exec(&argv);
+        drop(guard);
+        std::process::exit(code?);
     }
     if let Cmd::Rsync { args } = &cli.cmd {
         let hosts = ssh::remote_hosts(args);

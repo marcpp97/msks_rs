@@ -73,6 +73,13 @@ fn known_hosts(id: &Identity) -> Result<PathBuf> {
     let stamp = dir.join(format!("{}.epoch", id.id));
     let want = id.seed_epoch.to_string();
     if std::fs::read_to_string(&stamp).ok().as_deref() != Some(&want) {
+        // The rotated directory starts empty: say so once (original #697/#803).
+        if id.seed_epoch > 0 && !f.exists() {
+            eprintln!(
+                "msks: {}'s guest was re-provisioned (a renewed seed or recreated disks); pinning fresh host keys",
+                id.id
+            );
+        }
         let _ = std::fs::remove_file(&f);
         std::fs::write(&stamp, &want)?;
     }

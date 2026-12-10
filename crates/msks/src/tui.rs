@@ -50,7 +50,16 @@ pub fn rows_from_json(tab: usize, v: &Value) -> Vec<Vec<String>> {
     items
         .iter()
         .map(|w| match tab {
-            0 => vec![s(w, "name"), s(w, "status"), s(w, "id")],
+            0 => {
+                // `»N` beside the status: shells open from this host (original #858).
+                let n = crate::sshsessions::count(&crate::sshsessions::state_dir(), &s(w, "id"));
+                let status = if n > 0 {
+                    format!("{} »{n}", s(w, "status"))
+                } else {
+                    s(w, "status")
+                };
+                vec![s(w, "name"), status, s(w, "id")]
+            }
             1 => {
                 let ws: Vec<&str> = w["workspaces"]
                     .as_array()
