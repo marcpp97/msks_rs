@@ -48,7 +48,7 @@ if [ "${1:-}" != "--inner" ]; then
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
   mkdir -p "$cache"
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
-  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" --device /dev/kvm --device /dev/net/tun \
+  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \
@@ -136,7 +136,13 @@ cat > "$ROOT/etc/inittab" <<'EOF'
 ::ctrlaltdel:/sbin/poweroff
 EOF
 mkdir -p "$ROOT/etc/acpi"
-printf '#!/bin/sh\n/sbin/poweroff\n' > "$ROOT/etc/acpi/power.sh"; chmod 755 "$ROOT/etc/acpi/power.sh"
+# REAL_VM_FASTOFF=1: sync and halt at once (busybox's plain poweroff waits 1 s
+# between SIGTERM and SIGKILL); the default keeps the clean path for comparison.
+if [ "${REAL_VM_FASTOFF:-0}" = 1 ]; then
+  printf '#!/bin/sh\nsync\nmount -o remount,ro / 2>/dev/null\n/sbin/poweroff -f\n' > "$ROOT/etc/acpi/power.sh"
+else
+  printf '#!/bin/sh\n/sbin/poweroff\n' > "$ROOT/etc/acpi/power.sh"
+fi; chmod 755 "$ROOT/etc/acpi/power.sh"
 echo 'button/power power.sh' > "$ROOT/etc/acpid.conf"
 # Guest self-test: prints marker lines on the serial console.
 HOSTIP=$(hostname -i | awk '{print $1}')
@@ -246,7 +252,7 @@ VMEXTRA=""; VMKEY=""
 SSHKEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsksRealVmTestKeyNotARealKey0000000000 msks-test'
 create_vm() {  # name -> sets VMID
   # shellcheck disable=SC2086
-  out=$(msks create "$1" --ssh-key "${VMKEY:-$SSHKEY}" $VMEXTRA --kernel /cache/dl/vmlinux --rootfs "$WORK/rootfs.img" --cpus 1 --mem-mib 256)
+  out=$(msks create "$1" --ssh-key "${VMKEY:-$SSHKEY}" $VMEXTRA --kernel /cache/dl/vmlinux --rootfs "$WORK/rootfs.img" --cpus 1 --mem-mib 256 ${REAL_VM_CMDLINE:+--cmdline "$REAL_VM_CMDLINE"})
   echo "$out" | grep -q '"status": "created"' || fail "create $1"
   VMID=$(echo "$out" | grep -o '"id": "[0-9a-f]*"' | head -n1 | grep -o '[0-9a-f]\{10\}')
   [ -n "$VMID" ] || fail "no id in create output"
@@ -274,6 +280,7 @@ msks ls | grep -q running || fail "ls does not show running"
 rss_kb() { awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null || echo 0; }
 CHPID=$(pgrep -f "cloud-hypervisor.*$ID1" | head -n1 || true)
 [ -n "$CHPID" ] || CHPID=$(pgrep -x cloud-hypervisor | head -n1 || true)
+echo "PERF config cmdline='${REAL_VM_CMDLINE:-default}' fastoff=${REAL_VM_FASTOFF:-0} balloon=${MSKSD_BALLOON:-true}"
 echo "PERF start-call-s=$(echo "$T1 $T0" | awk '{printf "%.2f", $1-$2}') guest-up-s=$(echo "$T2 $T0" | awk '{printf "%.2f", $1-$2}') (guest memory 256 MiB, 1 vCPU)"
 echo "PERF rss-cloud-hypervisor-MiB=$(( $(rss_kb "${CHPID:-0}") / 1024 )) rss-msksd-MiB=$(( $(rss_kb "$DAEMON_PID") / 1024 )) (idle guest, one VM)"
 

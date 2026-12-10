@@ -153,6 +153,9 @@ enum Cmd {
         kernel: Option<String>,
         #[arg(long)]
         rootfs: Option<String>,
+        /// Explicit kernel command line.
+        #[arg(long)]
+        cmdline: Option<String>,
         #[arg(long)]
         cpus: Option<i64>,
         #[arg(long)]
@@ -537,6 +540,7 @@ async fn run(cli: Cli) -> Result<()> {
             image,
             kernel,
             rootfs,
+            cmdline,
             cpus,
             mem_mib,
             root_mib,
@@ -566,6 +570,7 @@ async fn run(cli: Cli) -> Result<()> {
             opt(&mut m, "image", image);
             opt(&mut m, "kernel", kernel);
             opt(&mut m, "rootfs", rootfs);
+            opt(&mut m, "cmdline", cmdline);
             opt(&mut m, "cpus", cpus);
             opt(&mut m, "mem_mib", mem_mib);
             opt(&mut m, "root_mib", root_mib);
