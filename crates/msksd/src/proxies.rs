@@ -2,9 +2,11 @@
 //! A remote (`-R`) proxy binds the workspace's tap address and bridges each
 //! guest connection to a daemon-side target; its port is admitted on the tap's
 //! ingress chain only while the listener is up. A forward (`-L`) proxy binds on
-//! the daemon host; its connections need the workspace bridge (a client holder
-//! over ssh), which is a later step, so a forward row reports `failed` with that
-//! cause until a bridge serves it.
+//! the daemon host and dials the guest's address on the tap: a target of
+//! `localhost` means the guest itself, so the service must listen on the
+//! guest's network address (the original reached the guest's loopback through
+//! an ssh holder; the daemon has no key for that). Without a running guest
+//! with a NIC the row reports `failed`.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -99,8 +101,9 @@ fn as_i64(v: &Value, k: &str) -> i64 {
 pub async fn start_one(
     st: &Arc<AppState>,
     row: &Value,
-    tap_ip: Option<std::net::Ipv4Addr>,
+    net: Option<(std::net::Ipv4Addr, std::net::Ipv4Addr)>,
 ) -> (String, Option<String>) {
+    let tap_ip = net.map(|n| n.0);
     let id = as_i64(row, "id");
     let ws = row["workspace_id"].as_str().unwrap_or("").to_string();
     let dir = row["direction"].as_str().unwrap_or("").to_string();
@@ -129,12 +132,20 @@ pub async fn start_one(
     } else {
         let host = row["listen_host"].as_str().unwrap_or(DEFAULT_LOOPBACK);
         match TcpListener::bind((host, port)).await {
-            Ok(l) => (
-                "failed".to_string(),
-                Some("no bridge holder serves this workspace".to_string()),
-                Some(l),
-                None,
-            ),
+            Ok(l) => match net {
+                Some((_, guest)) => (
+                    "listening".to_string(),
+                    None,
+                    Some(l),
+                    Some(forward_target(row, guest)),
+                ),
+                None => (
+                    "failed".to_string(),
+                    Some("the workspace has no running network".to_string()),
+                    Some(l),
+                    None,
+                ),
+            },
             Err(e) => (
                 "failed".into(),
                 Some(format!("bind {host}:{port}: {e}")),
@@ -162,6 +173,22 @@ pub async fn start_one(
         tokio::spawn(accept_loop(l, target, cancel));
     }
     (status, reason)
+}
+
+/// The guest endpoint a `-L` listener dials: a loopback target means the
+/// guest's own address.
+fn forward_target(row: &Value, guest: std::net::Ipv4Addr) -> (String, u16) {
+    let host = row["target_host"].as_str().unwrap_or(DEFAULT_LOOPBACK);
+    let port = as_i64(row, "target_port") as u16;
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "");
+    (
+        if loopback {
+            guest.to_string()
+        } else {
+            host.to_string()
+        },
+        port,
+    )
 }
 
 async fn accept_loop(l: TcpListener, target: Option<(String, u16)>, cancel: CancellationToken) {
@@ -196,7 +223,7 @@ pub async fn start_workspace(st: &Arc<AppState>, workspace: &str) {
         .driver
         .net()
         .and_then(|n| n.attachment(workspace))
-        .map(|a| a.tap_ip);
+        .map(|a| (a.tap_ip, a.guest_ip));
     for r in &rows {
         let (status, reason) = start_one(st, r, tap).await;
         publish_transition(st, r, &status, reason.as_deref(), workspace).await;
@@ -411,7 +438,7 @@ async fn bring_up(st: &Arc<AppState>, w: &msks_store::Workspace, row: &Value) ->
         .driver
         .net()
         .and_then(|n| n.attachment(&w.id))
-        .map(|a| a.tap_ip);
+        .map(|a| (a.tap_ip, a.guest_ip));
     let (status, reason) = start_one(st, row, tap).await;
     publish_transition(st, row, &status, reason.as_deref(), &w.id).await;
     if row["direction"] == "remote" && status == "listening" {
@@ -531,4 +558,47 @@ pub async fn delete(
     Ok(Json(
         json!({"id": pid, "workspace_id": w.id, "removed": true}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn forward_targets_the_guest_for_loopback_names() {
+        let g = Ipv4Addr::new(10, 0, 0, 5);
+        let t = |h: Value| forward_target(&json!({"target_host": h, "target_port": 8080}), g);
+        assert_eq!(t(json!("localhost")), ("10.0.0.5".into(), 8080));
+        assert_eq!(t(json!("127.0.0.1")), ("10.0.0.5".into(), 8080));
+        assert_eq!(t(Value::Null), ("10.0.0.5".into(), 8080));
+        assert_eq!(t(json!("db.internal")), ("db.internal".into(), 8080));
+    }
+
+    #[tokio::test]
+    async fn accept_loop_bridges_to_its_target() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ep = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = echo.accept().await.unwrap();
+            let mut b = [0u8; 5];
+            s.read_exact(&mut b).await.unwrap();
+            s.write_all(&b).await.unwrap();
+        });
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lp = l.local_addr().unwrap().port();
+        let cancel = CancellationToken::new();
+        tokio::spawn(accept_loop(
+            l,
+            Some(("127.0.0.1".into(), ep)),
+            cancel.clone(),
+        ));
+        let mut c = TcpStream::connect(("127.0.0.1", lp)).await.unwrap();
+        c.write_all(b"hello").await.unwrap();
+        let mut b = [0u8; 5];
+        c.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"hello");
+        cancel.cancel();
+    }
 }

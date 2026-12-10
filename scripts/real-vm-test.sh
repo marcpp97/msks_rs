@@ -387,6 +387,12 @@ if [ "$SSH_GUEST" = 1 ]; then
   timeout 30 "$BIN/msks" ssh real5 -o BatchMode=yes cat /tmp/rs-dst/f | grep -q rsync-payload || fail "rsync: the file did not arrive"
   unset MSKSC_IDENTITY_FILE
   echo "ok: msks ssh ran a command and msks rsync copied a file into the guest"
+  # -L proxy: daemon-host port -> the guest's sshd (banner proves the bridge)
+  msks proxy add real5 -L 7002:localhost:22 | grep -q . || fail "proxy add -L"
+  sleep 1
+  BANNER=$(exec 3<>/dev/tcp/127.0.0.1/7002 && timeout 5 head -n1 <&3) || true
+  echo "$BANNER" | grep -q '^SSH-' || fail "-L proxy: no sshd banner through the bridge: $BANNER"
+  echo "ok: -L proxy bridged a daemon-host port to the guest's sshd"
 fi
 
 # -- virtiofs share
