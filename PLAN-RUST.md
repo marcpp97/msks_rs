@@ -339,3 +339,6 @@ Orden de trabajo de la fase 7: (1) motor de política común (reglas, comodines,
 8. **BD:** ¿`rusqlite` síncrono (más simple) o `sqlx` asíncrono?
 9. **Nombre y ubicación:** ¿el código Rust va en esta misma carpeta junto al Python original o se mueve el Python a `reference/`?
 10. **Fase 0:** ¿empiezo por el andamiaje y la fase 1 en cuanto apruebes?
+
+## Prueba real (script `scripts/real-vm-test.sh`, sobre 5d1807d, 2026-12)
+PASS completo del usuario en su PC (Fedora, cloud-hypervisor v54.0, kernel ch-release-v6.16.9-20261001). OK en real: arranque, semilla cidata, DHCP/DNS/egress, bloqueo de un puerto del host y del DNS externo, aislamiento entre 2 VMs, modos static e interactive (decider), apagado ACPI, restart/reset/delete. Detalles del log: (1) warning `ca_pem is never used`: solo lo usan los tests; ahora `#[cfg(test)]`. (2) `SEED-USER-DATA` duplicado: no es un fallo; el user-data incrusta el script per-boot (`/var/lib/cloud/scripts/per-boot/40-msks-keys`, `seed.rs`), que lleva su propio `#!/bin/sh` y `key=`.

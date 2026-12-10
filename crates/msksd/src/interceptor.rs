@@ -436,7 +436,9 @@ impl Interceptor {
         }))
     }
 
-    /// The CA certificate the guest must trust (PEM).
+    /// The CA certificate the guest must trust (PEM). Tests only: the seed
+    /// reads the CA from disk.
+    #[cfg(test)]
     pub fn ca_pem(&self) -> String {
         self.ca.cert.pem()
     }
