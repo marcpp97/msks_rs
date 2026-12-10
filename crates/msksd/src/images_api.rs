@@ -102,22 +102,54 @@ struct ImageImport {
     source: String,
     name: Option<String>,
     version: Option<String>,
+    /// With a URL source: the archive's expected sha256 (hex).
+    sha256: Option<String>,
 }
+
+/// Cap for one downloaded archive.
+const MAX_DOWNLOAD: u64 = 64 << 30;
 
 async fn import_image(
     State(st): Shared,
     _c: Caller,
     Json(b): Json<ImageImport>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    if b.source.starts_with("http://") || b.source.starts_with("https://") {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "URL image sources are not implemented yet; pass a path the daemon can read",
-        ));
+    let url = b.source.starts_with("http://") || b.source.starts_with("https://");
+    let mut downloaded: Option<std::path::PathBuf> = None;
+    if url {
+        if let Some(msg) = msks_images::storage::floor_refusal(
+            &st.vmm.state_dir,
+            st.vmm.storage_floor_mib,
+            "downloading an image",
+            0,
+        ) {
+            return Err(ApiError::new(StatusCode::INSUFFICIENT_STORAGE, msg));
+        }
+        let dir = msks_images::images_dir(&st.vmm.state_dir).join("incoming");
+        downloaded = Some(
+            crate::fetch::download(&b.source, &dir, MAX_DOWNLOAD, b.sha256.as_deref())
+                .await
+                .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?,
+        );
     }
+    let path = downloaded
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from(&b.source));
+    let res = import_path(&st, path, b.name, b.version).await;
+    if let Some(p) = downloaded {
+        let _ = std::fs::remove_file(p);
+    }
+    res
+}
+
+async fn import_path(
+    st: &AppState,
+    path: std::path::PathBuf,
+    name: Option<String>,
+    version: Option<String>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let _guard = st.catalog_lock.lock().await;
     let sd = st.vmm.state_dir.clone();
-    let path = std::path::PathBuf::from(&b.source);
     let incoming = std::fs::metadata(&path).map(|m| m.len() * 2).unwrap_or(0);
     if let Some(msg) = msks_images::storage::floor_refusal(
         &sd,
@@ -128,7 +160,7 @@ async fn import_image(
         return Err(ApiError::new(StatusCode::INSUFFICIENT_STORAGE, msg));
     }
     let rec = tokio::task::spawn_blocking(move || {
-        msks_images::import_archive(&path, &sd, b.name.as_deref(), b.version.as_deref())
+        msks_images::import_archive(&path, &sd, name.as_deref(), version.as_deref())
     })
     .await
     .map_err(blocking_err)?

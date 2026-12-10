@@ -250,6 +250,9 @@ enum ImageCmd {
         name: Option<String>,
         #[arg(long)]
         version: Option<String>,
+        /// Expected sha256 of the downloaded file (URL sources).
+        #[arg(long)]
+        sha256: Option<String>,
     },
     /// Set the default image (a ref), or clear it with --clear.
     Default {
@@ -659,9 +662,11 @@ async fn run(cli: Cli) -> Result<()> {
                 source,
                 name,
                 version,
+                sha256,
             } => {
                 let mut m = serde_json::Map::new();
                 m.insert("source".into(), source.into());
+                opt(&mut m, "sha256", sha256);
                 opt(&mut m, "name", name);
                 opt(&mut m, "version", version);
                 call(&c, Method::POST, "/api/v1/images", Some(Value::Object(m))).await?

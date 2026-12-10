@@ -8,6 +8,7 @@ mod clone;
 mod consent;
 mod egress_api;
 mod events;
+mod fetch;
 mod forward;
 mod host;
 mod images_api;
@@ -18,6 +19,7 @@ mod resize;
 mod secrets;
 mod server;
 mod tls;
+mod upstream;
 mod volumes;
 
 use anyhow::{Context, Result};
@@ -256,6 +258,16 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
         host_name: hostname(),
         server,
     });
+    let up = upstream::Upstream::parse(
+        env.get("MSKSD_UPSTREAM_PROXY").map_or("", |s| s.as_str()),
+        env.get("MSKSD_UPSTREAM_NO_PROXY")
+            .map_or("", |s| s.as_str()),
+    )
+    .map_err(anyhow::Error::msg)?;
+    if up.is_set() {
+        tracing::info!("outbound connections go through the upstream proxy");
+    }
+    upstream::install(up);
     secrets::seed_probe(&state).await;
     secrets::spawn_sweep(&state);
     interceptor.spawn();

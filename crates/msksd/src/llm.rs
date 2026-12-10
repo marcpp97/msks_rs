@@ -473,7 +473,7 @@ impl Llm {
         let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
         let tcp = tokio::time::timeout(
             Duration::from_secs(15),
-            TcpStream::connect((host.as_str(), port)),
+            crate::upstream::connect(host.as_str(), port),
         )
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect"))??;

@@ -717,6 +717,20 @@ impl Interceptor {
         }
     }
 
+    /// Open the upstream leg: the original destination address, or the name
+    /// through the upstream proxy when one is installed (the proxy resolves).
+    async fn dial(&self, host: &str, dst: SocketAddrV4) -> io::Result<TcpStream> {
+        if host != PROBE_HOST && crate::upstream::is_set() {
+            let target = if host.is_empty() {
+                dst.ip().to_string()
+            } else {
+                host.to_string()
+            };
+            return crate::upstream::connect(&target, dst.port()).await;
+        }
+        TcpStream::connect(self.upstream_addr(host, dst)).await
+    }
+
     fn upstream_addr(&self, host: &str, dst: SocketAddrV4) -> SocketAddr {
         if host == PROBE_HOST {
             (Ipv4Addr::LOCALHOST, self.settings.probe_port).into()
@@ -759,7 +773,7 @@ impl Interceptor {
                 .iter()
                 .any(|e| e.covers && dest_covers(&e.dests, &host));
         if allowed && !covered {
-            let mut up = TcpStream::connect(self.upstream_addr(&host, dst)).await?;
+            let mut up = self.dial(&host, dst).await?;
             let mut tcp = tcp;
             tokio::io::copy_bidirectional(&mut tcp, &mut up).await?;
             return Ok(());
@@ -972,8 +986,7 @@ impl Interceptor {
         let mut slot = conn.up.lock().await;
         let reuse = matches!(&*slot, Some((k, s)) if *k == key && !s.is_closed());
         if !reuse {
-            let addr = self.upstream_addr(host, ctx.dst);
-            let tcp = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(addr))
+            let tcp = tokio::time::timeout(Duration::from_secs(15), self.dial(host, ctx.dst))
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect"))??;
             let sender = if ctx.sni.is_some() {
