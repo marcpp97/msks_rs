@@ -19,6 +19,7 @@ decisions and what is done.
 - [Architecture](docs/architecture.md): components, crates, differences from the original.
 - [Networking, egress and secrets](docs/networking-and-secrets.md): isolation, egress modes, TLS interceptor, LLM proxy.
 - [Usage](docs/usage.md): install, client commands, configuration, API, development.
+- [Parity](docs/parity.md): what matches the original, what differs, what is missing.
 - [PLAN-RUST.md](PLAN-RUST.md): phases, decisions, and what is verified or deferred.
 
 ## Build and test
