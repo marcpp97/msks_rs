@@ -438,6 +438,9 @@ pub struct SetupOpts {
     pub install_dir: String,
 }
 
+/// Where the setuid owner-exec helper lands.
+pub const HELPER_PATH: &str = "/usr/local/libexec/msks/virtiofsd-as";
+
 fn sh(cmd: &str) -> Step {
     Step::Run(vec!["sh".into(), "-c".into(), cmd.into()])
 }
@@ -453,6 +456,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(Step::Remove(UNIT_PATH.into()));
         v.push(Step::Remove(SYSCTL_FILE.into()));
         v.push(Step::Remove(MODULES_FILE.into()));
+        v.push(Step::Remove(HELPER_PATH.into()));
         v.push(argv(&["systemctl", "daemon-reload"]));
         v.push(Step::Note(
             format!("kept: {DAEMON_HOME} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the binaries"),
@@ -521,6 +525,26 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             "0755",
             &client.display().to_string(),
             &format!("{}/msks", o.install_dir),
+        ]));
+    }
+    // The owner-exec helper for other owners' host shares: setuid root, only
+    // the daemon's group may exec it. Only when built beside this binary.
+    if let Some(helper) = Path::new(current_exe)
+        .parent()
+        .map(|p| p.join("virtiofsd-as"))
+        .filter(|p| p.is_file())
+    {
+        v.push(argv(&[
+            "install",
+            "-D",
+            "-o",
+            "root",
+            "-g",
+            DAEMON_USER,
+            "-m",
+            "4750",
+            &helper.display().to_string(),
+            HELPER_PATH,
         ]));
     }
     v.push(Step::Write {
@@ -749,6 +773,25 @@ mod tests {
             rows.iter().find(|r| r.name == "ip_forward").unwrap().level,
             Level::Err
         );
+    }
+
+    #[test]
+    fn setup_installs_the_helper_setuid_when_built_beside_the_daemon() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("msksd");
+        std::fs::write(&exe, "x").unwrap();
+        let h = Fake::default();
+        let o = SetupOpts {
+            install_dir: "/usr/local/bin".into(),
+            ..Default::default()
+        };
+        let has = |steps: &[Step]| {
+            steps.iter().any(|s| matches!(s, Step::Run(a)
+                if a.iter().any(|x| x == "4750") && a.last().map(String::as_str) == Some(HELPER_PATH)))
+        };
+        assert!(!has(&plan(&h, &o, &exe.to_string_lossy(), true)));
+        std::fs::write(d.path().join("virtiofsd-as"), "x").unwrap();
+        assert!(has(&plan(&h, &o, &exe.to_string_lossy(), true)));
     }
 
     #[test]
