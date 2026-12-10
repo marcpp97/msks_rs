@@ -139,6 +139,8 @@ pub fn mint_token(base: &Path, pin: &str) -> String {
 
 /// Holds one session's record: heartbeated by a thread, removed on drop.
 pub struct Session {
+    /// The join key a window title carries (read by the tests; the GUI will use it).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub token: String,
     path: PathBuf,
     stop: Arc<AtomicBool>,

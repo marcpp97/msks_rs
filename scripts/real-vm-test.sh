@@ -106,6 +106,16 @@ mkdir -p "$ROOT" && tar -xzf /cache/dl/alpine-minirootfs.tar.gz -C "$ROOT"
 # sshd + rsync from Alpine's repository (apk checks its package signatures).
 SSH_GUEST=1
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
+# The chroot needs a few device nodes (apk and ssh-keygen open /dev/null, /dev/urandom).
+mkdir -p "$ROOT/dev"
+while read -r name type major minor; do
+  [ -e "$ROOT/dev/$name" ] || mknod -m 666 "$ROOT/dev/$name" "$type" "$major" "$minor"
+done <<'DEVS'
+null c 1 3
+zero c 1 5
+random c 1 8
+urandom c 1 9
+DEVS
 if chroot "$ROOT" /sbin/apk add --no-cache openssh-server rsync >"$WORK/apk.log" 2>&1 \
    && chroot "$ROOT" /usr/bin/ssh-keygen -A >>"$WORK/apk.log" 2>&1; then
   ssh-keygen -q -t ed25519 -N '' -f "$WORK/id_test"
@@ -114,7 +124,7 @@ if chroot "$ROOT" /sbin/apk add --no-cache openssh-server rsync >"$WORK/apk.log"
 else
   SSH_GUEST=0; cat "$WORK/apk.log"; skip ssh "could not install sshd/rsync into the guest image (apk)"
 fi
-rm -f "$ROOT/etc/resolv.conf"
+rm -f "$ROOT/etc/resolv.conf" "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/random" "$ROOT/dev/urandom"
 cat > "$ROOT/etc/inittab" <<'EOF'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sys /sys
@@ -228,6 +238,7 @@ msks() { "$BIN/msks" "$@"; }
 msks health | grep -q '"status": "ok"' || fail "health"
 
 step "create and start a real VM"
+VMEXTRA=""; VMKEY=""
 SSHKEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsksRealVmTestKeyNotARealKey0000000000 msks-test'
 create_vm() {  # name -> sets VMID
   # shellcheck disable=SC2086
