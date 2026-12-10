@@ -1195,3 +1195,26 @@ fn workspace_bundle_and_client_config() {
     let (_, out, _) = run(&["ls"]);
     assert!(out.contains("fork") && out.contains("w1"), "{out}");
 }
+
+#[test]
+fn image_check_is_offline_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let a = make_image(d.path(), "chk", "1.0");
+    let bin = env!("CARGO_BIN_EXE_msks");
+    let o = Command::new(bin)
+        .args(["image", "check", a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success() && out.contains("layout ok: chk 1.0"),
+        "{out}"
+    );
+    let junk = d.path().join("junk.tar");
+    std::fs::write(&junk, b"nope").unwrap();
+    let o = Command::new(bin)
+        .args(["image", "check", junk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}

@@ -17,16 +17,15 @@ so the bridge is not needed.
 ## Client (CLI)
 
 Done: workspace lifecycle, `ssh`, `rsync`, proxies, secrets, images
-(`ls`, `import`, `info`), `key`, `workspace export/import` (bundle v1; unit-tested, not yet run against a daemon), TUI, GUI (feature `gui`), client config file
+(`ls`, `import`, `info`), `key`, `doctor` (runs `msksd doctor`), `gui-shortcut` (desktop entry and a plain icon), `image check` (archive layout only, see below), `workspace export/import` (bundle v1; run against a local `msksd` with `fake-ch`, ignored test because of the 2 GiB home floor), TUI, GUI (feature `gui`), client config file
 (`--daemon`, `--config`, `daemons:` aliases, `active_daemon`, `ssh_options`,
 `MSKSC_*`; unknown keys are rejected).
 
 Not done yet:
 
-- `image check`
-- `doctor`
-- `screenshot`, `gui-shortcut`
-- `--json` versus human-readable output (output is always JSON)
+- `image check` boot pass (the guest contract needs KVM and the original composes the whole server)
+- `screenshot`
+- Human-readable output: only `ls` is a table (`--json` gives JSON); the other commands print JSON
 - Config keys `expected_image`, `cache_dir`, `pubkey_file` are accepted but unused.
 
 ## Additions (not in the original)

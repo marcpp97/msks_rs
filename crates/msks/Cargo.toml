@@ -9,6 +9,7 @@ description = "msks client (Rust rewrite)"
 [dependencies]
 anyhow.workspace = true
 msks-age.workspace = true
+msks-images.workspace = true
 base64 = "0.22"
 clap.workspace = true
 serde_json.workspace = true

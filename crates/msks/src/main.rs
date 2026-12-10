@@ -35,6 +35,9 @@ struct Cli {
     /// Client config file (`none` to ignore config files).
     #[arg(long, global = true)]
     config: Option<String>,
+    /// Print JSON where a command has a table form (`ls`).
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -149,6 +152,13 @@ enum Cmd {
     /// Move a whole workspace between installs (both disks and config in one tar).
     #[command(subcommand)]
     Workspace(WsCmd),
+    /// Install the desktop entry and icon for the GUI window (Linux).
+    GuiShortcut,
+    /// Check this host for what msksd needs (runs `msksd doctor`).
+    Doctor {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Terminal UI: workspaces, secrets, images, egress.
     Tui,
     /// Desktop window: workspaces, secrets, images, egress.
@@ -282,6 +292,10 @@ enum Cmd {
 #[derive(Subcommand)]
 enum ImageCmd {
     Ls,
+    /// Check an archive's layout offline (the daemon's import checks, no VM boot).
+    Check {
+        archive: String,
+    },
     /// One image's full record: ref, origin, hash, kernel, cmdline, default.
     Info {
         reference: String,
@@ -658,6 +672,60 @@ async fn run(cli: Cli) -> Result<()> {
     if let Cmd::Events { count } = cli.cmd {
         return events(&c, count).await;
     }
+    if let Cmd::Image {
+        cmd: ImageCmd::Check { archive },
+    } = &cli.cmd
+    {
+        let tmp = std::env::temp_dir().join(format!("msks-image-check-{}", std::process::id()));
+        let r = msks_images::import_archive(std::path::Path::new(archive), &tmp, None, None);
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rec = r.map_err(|e| anyhow::anyhow!("{archive}: {e}"))?;
+        println!(
+            "layout ok: {} {} (kernel {} {}), initrd and rootfs present",
+            rec.name, rec.version, rec.kernel_version, rec.kernel_format
+        );
+        eprintln!(
+            "msks: only the archive layout was checked; booting the image (the guest contract) needs KVM and is not done"
+        );
+        return Ok(());
+    }
+    if let Cmd::GuiShortcut = &cli.cmd {
+        let data = match std::env::var("XDG_DATA_HOME") {
+            Ok(d) if !d.is_empty() => std::path::PathBuf::from(d),
+            _ => std::path::PathBuf::from(std::env::var("HOME").context("HOME is not set")?)
+                .join(".local/share"),
+        };
+        let exe = std::env::current_exe()?;
+        let apps = data.join("applications");
+        let icons = data.join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps)?;
+        std::fs::create_dir_all(&icons)?;
+        std::fs::write(
+            icons.join("msks.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#1f2937"/><text x="32" y="43" font-size="30" font-family="monospace" font-weight="bold" text-anchor="middle" fill="#e5e7eb">ms</text></svg>"##,
+        )?;
+        let entry = apps.join("msks.desktop");
+        std::fs::write(
+            &entry,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=msks\nComment=MicroVM workspaces\nExec=\"{}\" gui\nIcon=msks\nTerminal=false\nCategories=Development;\nStartupWMClass=msks\n",
+                exe.display()
+            ),
+        )?;
+        println!("{}", entry.display());
+        return Ok(());
+    }
+    if let Cmd::Doctor { args } = &cli.cmd {
+        let exe = std::env::current_exe()?;
+        let sib = exe.with_file_name("msksd");
+        let prog = if sib.exists() { sib } else { "msksd".into() };
+        let st = std::process::Command::new(&prog)
+            .arg("doctor")
+            .args(args)
+            .status()
+            .with_context(|| format!("cannot run {}", prog.display()))?;
+        std::process::exit(st.code().unwrap_or(1));
+    }
     if let Cmd::Workspace(wc) = &cli.cmd {
         return workspace_bundle(&c, wc).await;
     }
@@ -716,6 +784,8 @@ async fn run(cli: Cli) -> Result<()> {
         | Cmd::Home(_)
         | Cmd::Root(_)
         | Cmd::Workspace(_)
+        | Cmd::Doctor { .. }
+        | Cmd::GuiShortcut
         | Cmd::Rsync { .. }
         | Cmd::Tui
         | Cmd::Console { .. } => {
@@ -804,6 +874,10 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Ls => {
             let v = call(&c, Method::GET, "/api/v1/workspaces", None).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
             for w in v.as_array().into_iter().flatten() {
                 let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
                 println!("{:<24} {:<10} {}", s("name"), s("status"), s("id"));
@@ -867,6 +941,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Storage => call(&c, Method::GET, "/api/v1/storage", None).await?,
         Cmd::Image { cmd } => match cmd {
+            ImageCmd::Check { .. } => unreachable!(),
             ImageCmd::Ls => call(&c, Method::GET, "/api/v1/images", None).await?,
             ImageCmd::Info { reference } => {
                 let v = call(&c, Method::GET, "/api/v1/images", None).await?;
