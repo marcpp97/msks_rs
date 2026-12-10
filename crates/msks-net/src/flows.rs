@@ -18,9 +18,11 @@ pub const VERDICT_CACHE_MAX: usize = 4096;
 
 type FlowKey = (u16, Ipv4Addr, u16);
 
-/// `(source port, destination, destination port)` of a TCP/IPv4 packet.
+/// `(source port, destination, destination port)` of an IPv4 packet; TCP and
+/// UDP carry real ports, any other protocol (ICMP…) reports port 0, as the
+/// original does.
 pub fn parse_flow(p: &[u8]) -> Option<FlowKey> {
-    if p.len() < 20 || p[0] >> 4 != 4 || p[9] != 6 {
+    if p.len() < 20 || p[0] >> 4 != 4 {
         return None;
     }
     let ihl = ((p[0] & 15) as usize) * 4;
@@ -28,8 +30,14 @@ pub fn parse_flow(p: &[u8]) -> Option<FlowKey> {
         return None;
     }
     let dst = Ipv4Addr::new(p[16], p[17], p[18], p[19]);
-    let sport = u16::from_be_bytes([p[ihl], p[ihl + 1]]);
-    let dport = u16::from_be_bytes([p[ihl + 2], p[ihl + 3]]);
+    let (sport, dport) = if matches!(p[9], 6 | 17) {
+        (
+            u16::from_be_bytes([p[ihl], p[ihl + 1]]),
+            u16::from_be_bytes([p[ihl + 2], p[ihl + 3]]),
+        )
+    } else {
+        (0, 0)
+    };
     Some((sport, dst, dport))
 }
 
@@ -195,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_tcp_and_refuses_the_rest() {
+    fn parses_tcp_udp_and_portless_protocols() {
         let p = syn(40000, [1, 2, 3, 4], 443);
         assert_eq!(
             parse_flow(&p),
@@ -203,7 +211,12 @@ mod tests {
         );
         let mut udp = p.clone();
         udp[9] = 17;
-        assert!(parse_flow(&udp).is_none());
+        assert_eq!(
+            parse_flow(&udp),
+            Some((40000, Ipv4Addr::new(1, 2, 3, 4), 443))
+        );
+        udp[9] = 1;
+        assert_eq!(parse_flow(&udp), Some((0, Ipv4Addr::new(1, 2, 3, 4), 0)));
         assert!(parse_flow(&p[..10]).is_none());
     }
 
