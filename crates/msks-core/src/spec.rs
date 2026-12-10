@@ -67,6 +67,10 @@ pub struct VmSpec {
     /// The row's seed epoch, read before any bump.
     #[serde(default)]
     pub seed_epoch: u64,
+    /// The workspace's owner; shares of another owner than the daemon's go
+    /// through the `virtiofsd-as` helper. `None` = the daemon's own uid.
+    #[serde(default)]
+    pub owner_uid: Option<u32>,
 }
 
 fn d_cpus() -> u32 {
@@ -102,6 +106,7 @@ impl VmSpec {
             timezone: None,
             mounts: Vec::new(),
             seed_epoch: 0,
+            owner_uid: None,
         }
     }
 }

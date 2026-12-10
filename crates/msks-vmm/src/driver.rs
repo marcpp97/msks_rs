@@ -175,9 +175,11 @@ impl LocalCloudHypervisor {
         }
         crate::fsproc::check_version(&self.settings).await?;
         let uid = crate::fsproc::guest_uid(spec.login_user.as_deref());
+        // SAFETY: plain id query; an unset owner is the daemon's own.
+        let owner = spec.owner_uid.unwrap_or_else(|| unsafe { libc::geteuid() });
         let mut devices = vec![];
         for m in &spec.mounts {
-            let sock = crate::fsproc::start_share(&self.settings, dir, m, uid).await?;
+            let sock = crate::fsproc::start_share(&self.settings, dir, m, uid, owner).await?;
             devices.push(FsDevice {
                 tag: msks_core::mounts::mount_tag(m),
                 socket: sock.to_string_lossy().into_owned(),

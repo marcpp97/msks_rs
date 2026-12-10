@@ -544,6 +544,8 @@ pub(crate) fn mount_plan(st: &AppState, w: &Workspace) -> msks_core::mounts::Mou
         &mounts,
         w.owner_uid,
         msks_store::daemon_uid(),
+        w.owner_uid != msks_store::daemon_uid()
+            && msks_vmm::fsproc::resolve_helper(&st.vmm.virtiofsd_as).is_some(),
     )
 }
 
@@ -757,6 +759,7 @@ fn spec_for(st: &AppState, w: &Workspace) -> VmSpec {
     spec.timezone = w.timezone.clone();
     spec.mounts = mount_plan(st, w).attach;
     spec.seed_epoch = w.seed_epoch;
+    spec.owner_uid = Some(w.owner_uid);
     spec
 }
 

@@ -3,8 +3,10 @@
 //! The daemon binds `fs-<tag>.sock` and hands the listening fd to
 //! virtiofsd (`--fd`); cloud-hypervisor connects to the same socket. A
 //! pidfile `fs-<tag>.pid` lets a restarted msksd find and stop them.
-//! Only the daemon-uid lane is built: the setuid `virtiofsd-as` helper
-//! for other owners is deferred.
+//! A workspace owned by the daemon's own uid execs virtiofsd directly; any
+//! other owner goes through the setuid `virtiofsd-as` helper (crate
+//! `virtiofsd-as`), which drops to the owner's uid and execs the one fixed
+//! virtiofsd path.
 
 use msks_core::mounts::{MountSpec, check_host_share, mount_tag};
 use msks_core::settings::VmmSettings;
@@ -108,12 +110,103 @@ pub fn share_args(
     a
 }
 
-/// Start the virtiofsd for one mount; returns the socket path.
+const HELPER_NAMES: [&str; 2] = ["virtiofsd-as", "msks-virtiofsd-as"];
+const HELPER_LOCATION: &str = "/usr/local/libexec/msks/virtiofsd-as";
+
+fn is_executable_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| is_executable_file(p))
+}
+
+/// The owner-exec helper: a name with a slash is used as named; a bare name
+/// takes the first of the PATH names, then the setup tools' install location.
+pub fn resolve_helper(name: &str) -> Option<String> {
+    if name.contains('/') {
+        return Some(name.into());
+    }
+    HELPER_NAMES
+        .iter()
+        .find_map(|n| on_path(n))
+        .or_else(|| {
+            let p = PathBuf::from(HELPER_LOCATION);
+            is_executable_file(&p).then_some(p)
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Whether an account with this uid still exists.
+fn owner_exists(uid: u32) -> bool {
+    // SAFETY: getpwuid only reads the passwd database.
+    !unsafe { libc::getpwuid(uid) }.is_null()
+}
+
+/// The helper to exec through for this owner; `None` is the direct lane.
+/// Refuses by name when the owner is gone, no helper is installed, or the
+/// helper would exec a virtiofsd other than the one the daemon resolved.
+pub fn helper_for(settings: &VmmSettings, owner: u32, daemon: u32) -> Result<Option<String>> {
+    if owner == daemon {
+        return Ok(None);
+    }
+    if !owner_exists(owner) {
+        return Err(MicrovmError::failed(format!(
+            "cannot exec a share for a dead owner: uid {owner} has no account"
+        )));
+    }
+    let Some(helper) = resolve_helper(&settings.virtiofsd_as) else {
+        return Err(MicrovmError::failed(format!(
+            "no owner-exec helper found ({}); shares for another owner need the \
+             setuid virtiofsd-as installed (msksd setup puts it in {HELPER_LOCATION})",
+            settings.virtiofsd_as
+        )));
+    };
+    let target = std::process::Command::new(&helper)
+        .arg("--print-target")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| MicrovmError::failed(format!("{helper} does not answer --print-target")))?;
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    if real(&target) != real(&settings.virtiofsd) {
+        return Err(MicrovmError::failed(format!(
+            "the helper {helper} execs {target} but the daemon resolved {}; \
+             rebuild the helper against that virtiofsd or point MSKSD_VIRTIOFSD at {target}",
+            settings.virtiofsd
+        )));
+    }
+    Ok(Some(helper))
+}
+
+/// `helper <uid> --fd <n> -- <virtiofsd argv…>`: the helper's whole contract.
+pub fn helper_argv(uid: u32, fd: i32, args: Vec<String>) -> Vec<String> {
+    let mut v = vec![
+        uid.to_string(),
+        "--fd".into(),
+        fd.to_string(),
+        "--".into(),
+        "--fd".into(),
+        fd.to_string(),
+    ];
+    v.extend(args);
+    v
+}
+
+/// Start the virtiofsd for one mount; returns the socket path. `owner_uid` is
+/// the workspace's owner: the daemon's own uid execs directly, any other goes
+/// through the helper.
 pub async fn start_share(
     settings: &VmmSettings,
     dir: &Path,
     mount: &MountSpec,
     guest_uid: u32,
+    owner_uid: u32,
 ) -> Result<PathBuf> {
     let real =
         check_host_share(&settings.mount_host_roots, &mount.host).map_err(MicrovmError::failed)?;
@@ -124,18 +217,30 @@ pub async fn start_share(
         .map_err(|e| MicrovmError::failed(format!("cannot bind {}: {e}", sock.display())))?;
     let fd = listener.as_raw_fd();
     // SAFETY: plain id queries.
-    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-    let mut cmd = Command::new(&settings.virtiofsd);
-    cmd.arg("--fd").arg(fd.to_string());
-    cmd.args(share_args(
-        &real,
-        &tag,
-        mount.readonly(),
-        uid,
-        gid,
-        guest_uid,
-        uid == 0,
-    ));
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let helper = match helper_for(settings, owner_uid, euid) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = std::fs::remove_file(&sock);
+            return Err(e);
+        }
+    };
+    // The helper lane runs as the owner (gid = uid, user-private groups).
+    let (uid, gid) = if helper.is_some() {
+        (owner_uid, owner_uid)
+    } else {
+        (euid, egid)
+    };
+    let args = share_args(&real, &tag, mount.readonly(), uid, gid, guest_uid, uid == 0);
+    let mut cmd;
+    if let Some(h) = &helper {
+        cmd = Command::new(h);
+        cmd.args(helper_argv(owner_uid, fd, args));
+    } else {
+        cmd = Command::new(&settings.virtiofsd);
+        cmd.arg("--fd").arg(fd.to_string());
+        cmd.args(args);
+    }
     let log = std::fs::File::create(log_path(dir, &tag))?;
     cmd.stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -252,6 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_starts_with_inherited_fd_and_stops() {
+        let owner = unsafe { libc::geteuid() };
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("root");
@@ -277,7 +383,7 @@ mod tests {
             guest: "/mnt/s".into(),
             mode: "ro".into(),
         };
-        let sock = start_share(&settings, &vm, &m, 1000).await.unwrap();
+        let sock = start_share(&settings, &vm, &m, 1000, owner).await.unwrap();
         assert!(sock.exists());
         let tag = mount_tag(&m);
         let pid: u32 = std::fs::read_to_string(pid_path(&vm, &tag))
@@ -300,11 +406,16 @@ mod tests {
             host: d.path().to_string_lossy().into_owned(),
             ..m.clone()
         };
-        assert!(start_share(&settings, &vm, &bad, 1000).await.is_err());
+        assert!(
+            start_share(&settings, &vm, &bad, 1000, owner)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
     async fn early_exit_is_reported() {
+        let owner = unsafe { libc::geteuid() };
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("root");
@@ -322,9 +433,106 @@ mod tests {
             guest: "/mnt/s".into(),
             mode: "rw".into(),
         };
-        let e = start_share(&settings, d.path(), &m, 1000)
+        let e = start_share(&settings, d.path(), &m, 1000, owner)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("bad flag"), "{e}");
+    }
+
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn helper_argv_is_the_helper_contract() {
+        let v = helper_argv(5000, 7, vec!["--tag".into(), "t".into()]);
+        assert_eq!(v.join(" "), "5000 --fd 7 -- --fd 7 --tag t");
+    }
+
+    #[test]
+    fn helper_resolution_and_coherence() {
+        let d = tempfile::tempdir().unwrap();
+        let vfs = d.path().join("virtiofsd");
+        script(&vfs, "exit 0\n");
+        let helper = d.path().join("virtiofsd-as");
+        script(
+            &helper,
+            &format!(
+                "[ \"$1\" = --print-target ] && echo {} && exit 0\nexit 1\n",
+                vfs.display()
+            ),
+        );
+        let mut s = VmmSettings {
+            virtiofsd: vfs.to_string_lossy().into_owned(),
+            virtiofsd_as: helper.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        // owner == daemon: direct lane, no helper needed.
+        assert_eq!(helper_for(&s, 1000, 1000).unwrap(), None);
+        // uid 0 always has an account.
+        assert_eq!(
+            helper_for(&s, 0, 1000).unwrap().as_deref(),
+            Some(s.virtiofsd_as.as_str())
+        );
+        // A dead owner refuses by name.
+        let e = helper_for(&s, 4_000_000_000, 1000).unwrap_err().to_string();
+        assert!(e.contains("dead owner"), "{e}");
+        // A helper built against another virtiofsd refuses.
+        s.virtiofsd = d.path().join("other").to_string_lossy().into_owned();
+        let e = helper_for(&s, 0, 1000).unwrap_err().to_string();
+        assert!(e.contains("execs") && e.contains("MSKSD_VIRTIOFSD"), "{e}");
+        // A helper that does not answer the probe refuses.
+        script(&helper, "exit 1\n");
+        s.virtiofsd = vfs.to_string_lossy().into_owned();
+        assert!(
+            helper_for(&s, 0, 1000)
+                .unwrap_err()
+                .to_string()
+                .contains("--print-target")
+        );
+    }
+
+    #[tokio::test]
+    async fn helper_lane_execs_through_the_helper() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir_all(root.join("share")).unwrap();
+        let vm = d.path().join("vm");
+        std::fs::create_dir_all(&vm).unwrap();
+        let vfs = d.path().join("virtiofsd");
+        script(&vfs, "exit 0\n");
+        let helper = d.path().join("virtiofsd-as");
+        script(
+            &helper,
+            &format!(
+                "[ \"$1\" = --print-target ] && echo {} && exit 0\n\
+                 echo \"$@\" > \"$0.out\"\nsleep 30\n",
+                vfs.display()
+            ),
+        );
+        let settings = VmmSettings {
+            virtiofsd: vfs.to_string_lossy().into_owned(),
+            virtiofsd_as: helper.to_string_lossy().into_owned(),
+            mount_host_roots: vec![root.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let m = MountSpec {
+            host: root.join("share").to_string_lossy().into_owned(),
+            guest: "/mnt/s".into(),
+            mode: "rw".into(),
+        };
+        start_share(&settings, &vm, &m, 1000, 0).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let out = std::fs::read_to_string(format!("{}.out", helper.display())).unwrap();
+        assert!(out.starts_with("0 --fd "), "{out}");
+        assert!(out.contains(" -- --fd "), "{out}");
+        // The share is squashed onto the owner, not the daemon.
+        assert!(out.contains("squash-guest:0:0:"), "{out}");
+        stop_shares(&vm).await;
     }
 }

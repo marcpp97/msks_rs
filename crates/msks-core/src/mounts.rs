@@ -469,21 +469,23 @@ pub struct MountPlan {
 }
 
 /// Re-run the host gates on every read and start. A workspace owned by
-/// another uid than the daemon's skips every mount: that lane needs the
-/// `virtiofsd-as` helper, which is not built yet.
+/// another uid than the daemon's skips every mount unless the
+/// `virtiofsd-as` helper is installed (`helper`): that lane execs the share's
+/// virtiofsd as the owner.
 pub fn plan_mounts(
     roots: &[String],
     mounts: &[MountSpec],
     owner_uid: u32,
     daemon_uid: u32,
+    helper: bool,
 ) -> MountPlan {
     let mut plan = MountPlan::default();
     for m in mounts {
-        let verdict = if owner_uid != daemon_uid {
+        let verdict = if owner_uid != daemon_uid && !helper {
             Err(format!(
                 "the workspace is owned by uid {owner_uid}, not the daemon's uid \
                  {daemon_uid}; shares for another owner need the virtiofsd-as helper, \
-                 which this daemon does not provide"
+                 which is not installed"
             ))
         } else {
             check_host_share(roots, &m.host).map(|_| ())
@@ -625,14 +627,17 @@ mod tests {
         let roots = vec![dir.to_string_lossy().into_owned()];
         let good = m(dir.join("ok").to_str().unwrap(), "/mnt/ok", "rw");
         let bad = m("/nonexistent-msks-dir", "/mnt/bad", "ro");
-        let plan = plan_mounts(&roots, &[good.clone(), bad.clone()], 1000, 1000);
+        let plan = plan_mounts(&roots, &[good.clone(), bad.clone()], 1000, 1000, false);
         assert_eq!(plan.attach, vec![good.clone()]);
         assert_eq!(plan.issues.len(), 1);
         assert_eq!(plan.issues[0].event(), "mount.skipped");
         assert_eq!(plan.issues[0].row()["guest"], "/mnt/bad");
-        let other = plan_mounts(&roots, &[good], 5000, 1000);
+        let other = plan_mounts(&roots, std::slice::from_ref(&good), 5000, 1000, false);
         assert!(other.attach.is_empty());
         assert!(other.issues[0].detail.contains("virtiofsd-as"));
+        // With the helper installed the other owner's share attaches.
+        let helped = plan_mounts(&roots, std::slice::from_ref(&good), 5000, 1000, true);
+        assert_eq!(helped.attach, vec![good.clone()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
