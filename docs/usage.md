@@ -1,0 +1,90 @@
+# Usage
+
+## Install the daemon
+
+On Debian/Ubuntu (Fedora supported; a NixOS module is in `dist/nixos/`, untested):
+
+```
+cargo build --release -p msksd -p msks
+sudo target/release/msksd setup      # user, group, directories, systemd unit, virtiofsd-as helper
+```
+
+`msksd` needs `cloud-hypervisor`, `qemu-img`, `mkfs.ext4` and a ISO tool
+(`mkisofs`/`genisoimage`) on the host, plus KVM. `virtiofsd >= 1.13` is needed
+only for shared folders. These binaries are not part of this repository.
+
+## Client
+
+The client talks to the unix socket by default (`/run/msks/msksd.sock`). For
+TCP set `MSKSC_URL`, `MSKSC_TOKEN` and optionally `MSKSC_CAFILE`.
+`MSKSC_IDENTITY_FILE` is your SSH/age private key (secrets, ssh).
+
+```
+msks image import <archive>     # or a URL with --sha256
+msks create <name>              # new workspace
+msks start <name>
+msks ls                         # list; also: info, stop, reset, rename, clone, resize, rm
+msks ssh <name>                 # ssh through the daemon (no open port needed)
+msks rsync -a src/ <name>:/dst  # rsync into a workspace
+msks console <name>             # serial console
+msks proxy ...                  # -R / -L port proxies
+msks secret mint|ls|unlock|renew|revoke
+msks egress ...                 # mode, allow list, decider
+msks mount|umount               # share host folders (virtiofs)
+msks tui                        # terminal UI
+msks gui                        # native window (build with --features gui)
+```
+
+Run `msks --help` and `msks <command> --help` for every flag.
+
+## Configuration
+
+Precedence: environment (`MSKSD_*`) > `/etc/msks/msksd.yaml` (or
+`$MSKSD_CONFIG_DIR`) > defaults. A YAML key is the variable name without
+the prefix, in lowercase (`MSKSD_EGRESS_MODE` → `egress_mode`). The full list
+is in `crates/msks-core/src/settings.rs`. Common ones:
+
+| variable | meaning |
+| --- | --- |
+| `MSKSD_STATE_DIR` | state directory (default `/var/lib/msksd`) |
+| `MSKSD_SOCKET`, `MSKSD_HOST`, `MSKSD_PORT` | where the API listens |
+| `MSKSD_BOOTSTRAP_TOKEN` | first TCP bearer token |
+| `MSKSD_TLS_CERT`, `MSKSD_TLS_KEY` | HTTPS for the TCP listener |
+| `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD`, `MSKSD_QEMU_IMG` | tool paths |
+| `MSKSD_ROOT_MIB`, `MSKSD_HOME_MIB` | default disk sizes |
+| `MSKSD_EGRESS_MODE`, `MSKSD_EGRESS_LEASE_S` | egress defaults |
+| `MSKSD_LLM_PORT`, `MSKSD_LLM_MODELS` | LLM proxy |
+| `MSKSD_HTTP_DENY/ALLOW/HEADERS` | interceptor rules |
+| `MSKSD_UPSTREAM_PROXY` | outbound proxy |
+
+## API
+
+Everything the client does is an HTTP call under `/api/v1/` (workspaces,
+images, tokens, secrets, proxies, egress, `/events` WebSocket). Errors are
+`{"detail": ...}`: 503 for VM errors, 422 for validation. The behaviour is
+that of the original; see its [documentation](https://mcdonc.github.io/msks).
+
+## Development
+
+Resource-friendly commands (the test machine is small):
+
+```
+export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0
+cargo build -p msksd -p msks -p msks-testkit
+cargo test -p msks-core -- --test-threads=1     # one crate at a time
+cargo test -p msks --features gui --bins -- --test-threads=1
+```
+
+`cargo test` does not rebuild binaries: build `msksd`, `msks` and
+`msks-testkit` first, or the end-to-end tests fail with 503.
+
+`scripts/real-vm-test.sh` boots a real VM and checks the seed disk, network,
+egress, interceptor, LLM proxy, ssh/rsync and proxies. It needs Docker with KVM.
+
+## What is verified
+
+See [PLAN-RUST.md](../PLAN-RUST.md) for per-phase status, what was tested and
+what was not. In short: unit and end-to-end tests with a fake cloud-hypervisor
+pass, and the real-VM script passes except the virtiofs step (skipped without
+virtiofsd). Not verified: the privileged `virtiofsd-as` path, NixOS, and the
+original's own Python test-suite against this daemon.

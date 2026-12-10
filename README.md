@@ -14,22 +14,18 @@ is not affiliated with the original.
 Status: work in progress. See [PLAN-RUST.md](PLAN-RUST.md) for the phases,
 decisions and what is done.
 
-## Layout
+## Documentation
 
-| crate | purpose |
-| --- | --- |
-| `msks-core` | VM spec, settings, YAML config, errors |
-| `msks-vmm` | cloud-hypervisor driver |
-| `msks-store` | SQLite catalog (tokens, workspaces) |
-| `msks-testkit` | `fake-ch`, a fake cloud-hypervisor, and lifecycle tests |
-| `msksd` | the daemon (API over unix socket and HTTPS) |
-| `msks` | command-line client |
+- [Architecture](docs/architecture.md): components, crates, differences from the original.
+- [Networking, egress and secrets](docs/networking-and-secrets.md): isolation, egress modes, TLS interceptor, LLM proxy.
+- [Usage](docs/usage.md): install, client commands, configuration, API, development.
+- [PLAN-RUST.md](PLAN-RUST.md): phases, decisions, and what is verified or deferred.
 
 ## Build and test
 
 ```
-cargo build --workspace
-cargo test --workspace      # needs qemu-img and mkfs.ext4
+cargo build -p msksd -p msks
+cargo test -p msks-core     # one crate at a time; needs qemu-img and mkfs.ext4
 ```
 
 A real-VM check (KVM required) is in [`scripts/real-vm-test.sh`](scripts/real-vm-test.sh).

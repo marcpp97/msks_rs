@@ -1,0 +1,60 @@
+# Networking, egress and secrets
+
+## What a guest can reach
+
+Each workspace has its own tiny network. A guest cannot see other guests or
+the host, except:
+
+- `host.msks`: the gateway, which serves DHCP, DNS, the LLM proxy and the interceptor.
+- Ports you expose on purpose with `msks proxy` (`-R`: guest → daemon-side
+  target; `-L`: daemon-host port → guest, e.g. its sshd).
+
+nftables drops everything else. DNS to other resolvers (ports 53/853) is blocked.
+
+## Egress modes
+
+Set per workspace (`msks egress ...`, default from `MSKSD_EGRESS_MODE`):
+
+- **allow**: no restriction beyond the isolation above.
+- **static**: only the allow list resolves and connects. Other names get
+  NXDOMAIN, raw IP connections are refused.
+- **interactive**: a new connection is held (NFQUEUE) until a *decider*
+  allows or denies it: once, for 15 minutes, or forever. The GUI and
+  `msks egress` can act as decider. With no decider, requests are denied at once.
+
+## Secrets and the TLS interceptor
+
+You mint a secret (`msks secret mint`) with a name, a list of destination
+hosts and an optional TTL. The guest only ever sees a *sentinel*
+(`mskssec1_...`). When the guest sends an HTTPS request to one of the
+destination hosts, the interceptor replaces the sentinel with the real value
+in the headers. A wrong or unknown sentinel is refused.
+
+- The guest trusts a per-daemon CA, delivered in the cidata disk.
+- The interceptor is armed for a workspace only if at least one placeholder
+  (or HTTP rule) covers it; otherwise traffic is spliced without decrypting.
+- UDP/443 (QUIC) is dropped while armed, so clients fall back to TCP.
+- Secrets are stored encrypted with `age`; after a restart they stay
+  *locked* until you unlock them with your identity file (`msks secret unlock`,
+  or automatically from the GUI).
+
+### HTTP rules (msks-rs extension)
+
+`MSKSD_HTTP_DENY`, `MSKSD_HTTP_ALLOW` and `MSKSD_HTTP_HEADERS` (rules
+separated by `;`, optional prefix `<workspace id>@`). A host with an allow
+rule passes only what matches; deny wins; `HEADERS` injects a header
+(`host Name: value`). `SIGHUP` reloads them. Decisions are logged under the
+`msksd::decision` target.
+
+### Upstream proxy
+
+`MSKSD_UPSTREAM_PROXY` (and `MSKSD_UPSTREAM_NO_PROXY`) route the interceptor's
+outbound connections through another proxy.
+
+## LLM proxy
+
+The guest calls `http://host.msks:8770/v1/...` with any key. The daemon adds
+the real key and forwards to the configured upstream (Anthropic or an
+OpenAI-compatible service). If the request format differs from the
+upstream's, it is translated, including streaming. A per-entry `rpm` limit
+answers `429`. Embeddings on an Anthropic upstream answer `400`.
