@@ -459,7 +459,7 @@ pub fn sweep_crash_leftovers(state_dir: &Path) {
 
 // ---- import -------------------------------------------------------------------
 
-/// Wrap a stream in the decoder its first bytes announce (gz, bz2, xz), or
+/// Wrap a stream in the decoder its first bytes announce (gz, bz2, xz, zstd), or
 /// pass it through as a plain tar.
 fn decoded<'a, R: Read + 'a>(r: R) -> Result<Box<dyn Read + 'a>, ImageError> {
     let mut r = BufReader::with_capacity(1 << 16, r);
@@ -473,9 +473,10 @@ fn decoded<'a, R: Read + 'a>(r: R) -> Result<Box<dyn Read + 'a>, ImageError> {
     {
         Box::new(xz2::bufread::XzDecoder::new_multi_decoder(r))
     } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        return bad(
-            "zstd-compressed archives are not supported yet; decompress with another codec",
-        );
+        Box::new(
+            ruzstd::decoding::StreamingDecoder::new(r)
+                .map_err(|e| ImageError::Invalid(format!("zstd archive: {e}")))?,
+        )
     } else {
         Box::new(r)
     })
@@ -707,6 +708,51 @@ mod tests {
             fs::write(&p, bytes).unwrap();
         }
         p
+    }
+
+    /// Re-encode a plain archive with `codec` (bz2, xz, zst) and return its path.
+    fn recompress(plain: &Path, codec: &str) -> PathBuf {
+        let raw = fs::read(plain).unwrap();
+        let out = plain.with_extension(format!("tar.{codec}"));
+        let bytes = match codec {
+            "bz2" => {
+                let mut e = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+                e.write_all(&raw).unwrap();
+                e.finish().unwrap()
+            }
+            "xz" => {
+                let mut e = xz2::write::XzEncoder::new(Vec::new(), 1);
+                e.write_all(&raw).unwrap();
+                e.finish().unwrap()
+            }
+            _ => ruzstd::encoding::compress_to_vec(
+                &raw[..],
+                ruzstd::encoding::CompressionLevel::Fastest,
+            ),
+        };
+        fs::write(&out, bytes).unwrap();
+        out
+    }
+
+    #[test]
+    fn every_codec_imports() {
+        let d = tempfile::tempdir().unwrap();
+        let plain = make_archive(d.path(), "cx", "1", false, b"rootfs-codec");
+        for (i, codec) in ["bz2", "xz", "zst"].iter().enumerate() {
+            let st = d.path().join(format!("state{i}"));
+            let a = recompress(&plain, codec);
+            let r = import_archive(&a, &st, None, None).unwrap_or_else(|e| panic!("{codec}: {e}"));
+            assert_eq!(fs::read(&r.rootfs).unwrap(), b"rootfs-codec", "{codec}");
+            assert_eq!(r.reference(), "cx:1", "{codec}");
+        }
+    }
+
+    #[test]
+    fn corrupt_zstd_is_a_clean_error() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("bad.tar.zst");
+        fs::write(&p, [0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4, 5, 6]).unwrap();
+        assert!(import_archive(&p, &d.path().join("st"), None, None).is_err());
     }
 
     #[test]
