@@ -51,6 +51,7 @@ is in `crates/msks-core/src/settings.rs`. Common ones:
 | `MSKSD_BOOTSTRAP_TOKEN` | first TCP bearer token |
 | `MSKSD_TLS_CERT`, `MSKSD_TLS_KEY` | HTTPS for the TCP listener |
 | `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD`, `MSKSD_QEMU_IMG` | tool paths |
+| `MSKSD_BALLOON` | `true` by default: the guest returns freed RAM to the host (set `false` to turn off) |
 | `MSKSD_ROOT_MIB`, `MSKSD_HOME_MIB` | default disk sizes |
 | `MSKSD_EGRESS_MODE`, `MSKSD_EGRESS_LEASE_S` | egress defaults |
 | `MSKSD_LLM_PORT`, `MSKSD_LLM_MODELS` | LLM proxy |

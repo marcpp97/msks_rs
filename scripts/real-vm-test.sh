@@ -48,7 +48,7 @@ if [ "${1:-}" != "--inner" ]; then
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
   mkdir -p "$cache"
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
-  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-false}" --device /dev/kvm --device /dev/net/tun \
+  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \
@@ -231,7 +231,7 @@ python3 "$WORK/fake_llm.py" >/dev/null 2>&1 &
 step "start msksd (unix socket only)"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
 MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
-MSKSD_BALLOON=${MSKSD_BALLOON:-false} MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
+MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
 MSKSD_LLM_MODELS='openai/fakegpt:http://127.0.0.1:9777/v1:sk-realkey-123' \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
 DAEMON_PID=$!
@@ -286,8 +286,8 @@ grep -q '^SEED-USER-DATA | #!/bin/sh' "$WORK/console.log" || fail "seed user-dat
 grep -q 'SEED-USER-DATA | key=.ssh-ed25519 .*msks-client:real1' "$WORK/console.log" || fail "the ssh key is not in the seed"
 grep -q '^SEED-CA [1-9]' "$WORK/console.log" || fail "the interceptor CA is not in the seed"
 BALLOON_GUEST=$(grep -o '^BALLOON-[A-Z]*\( [a-z]*\)\?' "$WORK/console.log" | head -n1 | tr -d '\r')
-echo "PERF balloon requested=${MSKSD_BALLOON:-false} guest-sees: ${BALLOON_GUEST:-no report}"
-case "${MSKSD_BALLOON:-false}:${BALLOON_GUEST:-}" in
+echo "PERF balloon requested=${MSKSD_BALLOON:-true} guest-sees: ${BALLOON_GUEST:-no report}"
+case "${MSKSD_BALLOON:-true}:${BALLOON_GUEST:-}" in
   true:BALLOON-DEVICE\ bound) echo "ok: balloon active (device present and driver bound in the guest)";;
   true:*) echo "WARN: balloon requested but the guest does not have it bound; this run does not measure it";;
   *) echo "balloon off for this run";;
@@ -417,7 +417,7 @@ if [ -n "$CH5" ]; then
   R2=$(( $(rss_kb "$CH5") / 1024 ))
   for _ in $(seq 1 20); do sleep 1; done
   R3=$(( $(rss_kb "$CH5") / 1024 ))
-  echo "PERF mem-churn balloon=${MSKSD_BALLOON:-false} rss-MiB idle=$R0 touched-128MiB=$R1 just-freed=$R2 20s-after-free=$R3"
+  echo "PERF mem-churn balloon=${MSKSD_BALLOON:-true} rss-MiB idle=$R0 touched-128MiB=$R1 just-freed=$R2 20s-after-free=$R3"
 else
   echo "WARN: no cloud-hypervisor pid for real5; memory churn not measured"
 fi

@@ -364,3 +364,18 @@ PASS completo del usuario en su PC (Fedora, cloud-hypervisor v54.0, kernel ch-re
 **Integración tras el PR #7 (Lukeblanes) y arreglo de `msks rsync`:** rebase sobre `origin/main`; se conservan las acciones de imágenes de Lukeblanes (filas por `ref`) y se descartan mis acciones duplicadas (no compiladas). Mi consola (`Console`) convive con su página de imágenes. Probado: `cargo test -p msks --features gui --bins` 39 OK; clippy limpio. `msks rsync`: el `-e` de rsync agrupa por comillas pero sin escapes, así que el `'…'\''…'` anidado dejaba una comilla suelta en el ProxyCommand; ahora las palabras de shell usan comillas dobles y la opción se envuelve aparte para rsync (test que parte la cadena como rsync y luego con `sh`, con una ruta con espacios). No probado: rsync real (lo hace `real-vm-test.sh`).
 
 **Rendimiento (línea base, prueba real sobre 1d14391, Alpine mínimo, 256 MiB, 1 vCPU):** arranque hasta consola 0,68–0,75 s (llamada `start` 0,17–0,24 s); RSS en reposo: cloud-hypervisor 76–78 MiB, msksd 28 MiB; parada por botón ACPI ≈2,1 s (la espera es del init de busybox, no del demonio). Balloon con free page reporting (`MSKSD_BALLOON=true`, apagado por defecto): tras tocar y liberar 128 MiB en el guest, el RSS de cloud-hypervisor pasa de 204 MiB a 80 MiB en menos de 20 s en 3 de 3 ejecuciones; sin balloon se queda en 202–204 MiB. En reposo la diferencia (2 MiB) es ruido. No medido: coste de CPU del reporte con cargas largas, otros kernels de guest. Activarlo por defecto: pendiente de la decisión del usuario.
+
+## Fase 12: guests ligeros y rápidos (decidido por el usuario, 11/12)
+
+Objetivo: VMs con poco consumo de base y arranque lo más rápido posible; después, imágenes tipo Docker (qué desplegar) con Claude Code, docker y herramientas. Balloon activado por defecto (`MSKSD_BALLOON=false` lo apaga), aprobado por el usuario.
+
+Lista, en orden (marcar al cerrar cada punto):
+1. [x] Medir línea base (arranque, RSS, parada) y balloon con carga. Hecho en 1d14391/4ba204b.
+2. [x] Balloon por defecto.
+3. [ ] Guest mínimo: init sin esperas (la parada tarda ≈2,1 s por el init de busybox), imagen `base` mínima (Alpine) que cumple el contrato del original. Medir con `PERF`.
+4. [ ] Kernel: línea de comandos de arranque más corta (sin consola gráfica, `quiet`, `8250.nr_uarts`, etc.) y medir.
+5. [ ] Constructor de imágenes (`scripts/build-image.sh` + recetas `images/<nombre>/`): rootfs desde Alpine → ext4 (`mke2fs -d`) → archivo con `image.json`; importable con `msks image import`.
+6. [ ] Imagen `dev`: git, grep, curl, Node, Docker, Claude Code. Pruebas: tamaño, arranque, RSS.
+7. [ ] Medición con carga real (compilación) con balloon.
+8. [ ] Paridad con los tests del original: recorrer `test_*.py` y marcar cubierto/diferente/falta.
+Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación con el hash que indique la mesa.
