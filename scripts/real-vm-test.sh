@@ -257,12 +257,21 @@ attach_console() {  # name id log
 }
 create_vm real1; ID1=$VMID
 attach_console real1 "$ID1" "$WORK/console.log"
+now() { date +%s.%N; }
+T0=$(now)
 msks start real1 | grep -q running || fail "start did not report running"
-for _ in $(seq 1 60); do grep -q MSKS-GUEST-UP "$WORK/console.log" && break; sleep 1; done
+T1=$(now)
+for _ in $(seq 1 600); do grep -q MSKS-GUEST-UP "$WORK/console.log" && break; sleep 0.1; done
+T2=$(now)
 grep -q 'Linux version' "$WORK/console.log" && echo "ok: kernel booted ($(grep -m1 'Linux version' "$WORK/console.log" | cut -c1-70))"
 grep -q MSKS-GUEST-UP "$WORK/console.log" || fail "guest userspace did not come up within 60 s"
 echo "ok: guest userspace is up (MSKS-GUEST-UP on the serial console)"
 msks ls | grep -q running || fail "ls does not show running"
+rss_kb() { awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null || echo 0; }
+CHPID=$(pgrep -f "cloud-hypervisor.*$ID1" | head -n1 || true)
+[ -n "$CHPID" ] || CHPID=$(pgrep -x cloud-hypervisor | head -n1 || true)
+echo "PERF start-call-s=$(echo "$T1 $T0" | awk '{printf "%.2f", $1-$2}') guest-up-s=$(echo "$T2 $T0" | awk '{printf "%.2f", $1-$2}') (guest memory 256 MiB, 1 vCPU)"
+echo "PERF rss-cloud-hypervisor-MiB=$(( $(rss_kb "${CHPID:-0}") / 1024 )) rss-msksd-MiB=$(( $(rss_kb "$DAEMON_PID") / 1024 )) (idle guest, one VM)"
 
 step "guest self-test (cidata seed and networking, read from the serial console)"
 for _ in $(seq 1 90); do grep -q NET-DONE "$WORK/console.log" && break; sleep 1; done
@@ -416,7 +425,9 @@ msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
 
 step "graceful stop (ACPI power button -> guest acpid -> poweroff)"
+TS0=$(now)
 msks stop real1 | grep -q stopped || fail "stop did not report stopped"
+echo "PERF graceful-stop-s=$(echo "$(now) $TS0" | awk '{printf "%.2f", $1-$2}')"
 msks ls | grep -q stopped || fail "ls does not show stopped"
 echo "ok: guest powered off on the power button"
 
