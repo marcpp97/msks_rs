@@ -21,15 +21,20 @@ Measured on `alpine-dev` (1 vCPU, balloon on):
 
 | guest memory | result |
 |---|---|
-| 256 MiB | `claude --version` aborts (Bun): the kernel refused a 256 MiB map (`__vm_enough_memory` in dmesg) under the default overcommit heuristic |
-| 1024 MiB | everything works; idle RSS of cloud-hypervisor 140 MiB, 572 MiB with `dockerd` running |
+| 256 MiB, before the overcommit fix | `claude --version` aborts (Bun) |
+| 256, 384, 512 MiB, with `vm.overcommit_memory=1` | `claude`, `gcc`, `dockerd` pass |
+| 1024 MiB | passes; RSS 140 MiB idle, 572 MiB with `dockerd` |
 
-The images now set `vm.overcommit_memory=1` at boot (`rc.sysinit`), which is
-the usual setting for Bun, Node and the JVM in small guests. Whether 256 MiB
-then suffices is not measured yet; run
-`IMAGE_MEM_MIB=256 scripts/real-image-test.sh dev` (and 384, 512) to see.
-Until then treat 1024 MiB as the tested minimum for `dev`. The daemon's
-default workspace memory is 8192 MiB (range 64–32768, as in the original), so
-a default workspace is well above this. `base` was tested at 256 MiB.
-`dockerd` alone holds about 450 MiB of RSS once started, so size Docker
-workspaces accordingly.
+The cause of the abort is in the guest's `dmesg`:
+`__vm_enough_memory: comm: claude ... not enough memory`, and the images now
+set `vm.overcommit_memory=1` at boot (`rc.sysinit`), the usual setting for Bun,
+Node and the JVM in small guests. With it `claude`, `gcc` and `dockerd` pass at
+256, 384 and 512 MiB (idle RSS of cloud-hypervisor 117/118/125 MiB). The
+daemon's default workspace memory is 8192 MiB (range 64–32768, as in the
+original), far above this.
+
+After `dockerd` starts, the RSS of cloud-hypervisor grows to about the whole
+guest memory (263/391/519 MiB) and does not come back. Probably page cache
+from reading dockerd and containerd, which free page reporting does not give
+back; this is not yet shown (the test now prints `free` in the guest and the
+RSS after stopping docker and dropping the caches).

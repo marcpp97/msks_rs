@@ -167,6 +167,21 @@ if [ "$recipe" = dev ]; then
     echo "docker: daemon did NOT come up"; sh_ 'tail -n 25 /tmp/dockerd.log; ls /sys/fs/cgroup | head -n 3; lsmod | grep -E "overlay|veth|br_netfilter"' || true
   fi
   echo "PERF image-rss-cloud-hypervisor-after-docker-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+  echo "PERF guest-free-after-docker-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" buff/cache=\" \$6 \" available=\" \$7}'")"
+  sh_ 'sudo pkill dockerd; sudo pkill containerd; sleep 3; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null' || true
+  sleep 20
+  echo "PERF image-rss-cloud-hypervisor-docker-stopped-dropcaches-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+
+  step "dev image: compile load (300 C files, 2 passes) and what the balloon gives back"
+  sh_ 'mkdir -p /tmp/bl && cd /tmp/bl && i=0; while [ $i -lt 300 ]; do printf "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" > f$i.c; j=0; while [ $j -lt 150 ]; do printf "static int g%d_%d(int x){char b[256];memset(b,x,sizeof b);return b[x%%256]+%d;}\n" $i $j $j >> f$i.c; j=$((j+1)); done; printf "int f%d(int x){return g%d_0(x);}\n" $i $i >> f$i.c; i=$((i+1)); done; echo generated'
+  TB=$(now)
+  sh_ 'cd /tmp/bl && for pass in 1 2; do for f in f*.c; do gcc -O1 -c "$f" -o "${f%.c}.o" || exit 1; done; done; ls *.o | wc -l; du -sm . | cut -f1' || echo "compile load FAILED"
+  echo "PERF compile-load-s=$(elapsed "$(now)" "$TB") (300 files x2, 1 vCPU)"
+  echo "PERF image-rss-cloud-hypervisor-after-compile-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+  sh_ 'rm -rf /tmp/bl; sync' || true
+  sleep 20
+  echo "PERF image-rss-cloud-hypervisor-compile-settled-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+  echo "PERF guest-free-after-compile-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" buff/cache=\" \$6 \" available=\" \$7}'")"
 fi
 # Idle RSS after the balloon has had time to give back the boot's page cache.
 sleep 20
