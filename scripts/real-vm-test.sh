@@ -22,6 +22,16 @@
 # when a usable virtiofsd (>= 1.13) is installed. Parts that cannot run here
 # are reported as SKIP in the final line, never silently passed.
 #
+# virtiofs with the real `--sandbox namespace` is opt-in, because it needs more
+# privileges for the container than everything else here:
+#     REAL_VM_VIRTIOFS=1 scripts/real-vm-test.sh
+# adds exactly `--cap-add SYS_ADMIN` (never --privileged; the repo stays mounted
+# read-only) so virtiofsd can unshare mount/pid namespaces. Only if the in-
+# container probe still fails (AppArmor's docker-default profile denies mount(2)
+# on some hosts), add REAL_VM_VIRTIOFS_APPARMOR=1 (`--security-opt
+# apparmor=unconfined`); REAL_VM_VIRTIOFS_SECCOMP=1 adds `seccomp=unconfined`
+# and is the last resort. Without REAL_VM_VIRTIOFS the share part is SKIPped.
+#
 # Original msks (https://github.com/mcdonc/msks, MIT, Chris McDonough) is the
 # behavioural reference; nothing here is copied from it.
 set -euo pipefail
@@ -48,7 +58,14 @@ if [ "${1:-}" != "--inner" ]; then
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
   mkdir -p "$cache"
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
-  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
+  extra=()
+  if [ "${REAL_VM_VIRTIOFS:-0}" = 1 ]; then
+    extra+=(--cap-add SYS_ADMIN)
+    [ "${REAL_VM_VIRTIOFS_APPARMOR:-0}" = 1 ] && extra+=(--security-opt apparmor=unconfined)
+    [ "${REAL_VM_VIRTIOFS_SECCOMP:-0}" = 1 ] && extra+=(--security-opt seccomp=unconfined)
+    echo "virtiofs opt-in: extra docker options: ${extra[*]}" >&2
+  fi
+  exec docker run --rm --memory 4g ${extra[@]+"${extra[@]}"} -e REAL_VM_VIRTIOFS="${REAL_VM_VIRTIOFS:-0}" -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \
@@ -394,12 +411,16 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
   mkdir -p "$WORK/share"; echo shared-from-host >"$WORK/share/hello"; chmod -R a+rX "$WORK/share"
   # msksd runs as root here, so virtiofsd gets --sandbox namespace (as in the original;
   # there is no option to choose another). That needs unshare(2) of mount/pid
-  # namespaces, which Docker's default profile denies without CAP_SYS_ADMIN. We do
-  # not add privileges to the container: without it the share is skipped.
-  if unshare -m -p -f true 2>/dev/null; then
+  # namespaces and mounts inside them, which Docker's default profile denies
+  # without CAP_SYS_ADMIN. The container only gets that when the run was started
+  # with REAL_VM_VIRTIOFS=1; otherwise the share is skipped.
+  mkdir -p "$WORK/nsprobe"
+  if unshare -m -p -f --mount-proc sh -c "mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe" 2>"$WORK/nsprobe.err"; then
     SHARE_OK=1
+  elif [ "${REAL_VM_VIRTIOFS:-0}" = 1 ]; then
+    fail "REAL_VM_VIRTIOFS=1 but the container cannot unshare/mount namespaces: $(cat "$WORK/nsprobe.err"). Add REAL_VM_VIRTIOFS_APPARMOR=1 (then REAL_VM_VIRTIOFS_SECCOMP=1 as a last resort)."
   else
-    skip virtiofs "virtiofsd $(virtiofsd --version 2>&1 | head -n1) is installed, but this container cannot unshare namespaces (no CAP_SYS_ADMIN); its namespace sandbox stays untested"
+    skip virtiofs "virtiofsd $(virtiofsd --version 2>&1 | head -n1) is installed, but this container cannot unshare namespaces (run with REAL_VM_VIRTIOFS=1 to give it CAP_SYS_ADMIN); its namespace sandbox stays untested"
   fi
 else
   skip virtiofs "no virtiofsd >= 1.13 in this container ($(virtiofsd --version 2>&1 | head -n1))"
@@ -478,7 +499,8 @@ fi
 if [ "$SHARE_OK" = 1 ]; then
   gexec share "mkdir -p /mnt/share; t=\$(cat /sys/fs/virtiofs/*/tag 2>/dev/null | head -n1); echo tag=\$t; mount -t virtiofs \"\$t\" /mnt/share && cat /mnt/share/hello"
   echo "$OUT" | grep -q shared-from-host || fail "virtiofs: the share did not mount or read (kernel without virtiofs?): $OUT"
-  echo "ok: virtiofs share mounted in the guest and read the host file"
+  pgrep -af virtiofsd | grep -q -- '--sandbox namespace' || fail "virtiofs: virtiofsd was not running with --sandbox namespace: $(pgrep -af virtiofsd)"
+  echo "ok: virtiofs share mounted in the guest and read the host file (virtiofsd --sandbox namespace)"
 fi
 msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
