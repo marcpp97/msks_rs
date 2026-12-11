@@ -13,6 +13,9 @@ mount -t tmpfs -o mode=0755 tmpfs /run
 mount -o remount,rw / 2>/dev/null
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
 ip link set lo up
+# Bun, Node and the JVM map more address space than a small guest has RAM; the
+# default heuristic refuses a single 256 MiB map on a 256 MiB guest (Bun aborts).
+echo 1 > /proc/sys/vm/overcommit_memory
 
 grep -v '^#' /etc/msks/modules | while read -r m; do
   [ -n "$m" ] && modprobe -q "$m" 2>/dev/null

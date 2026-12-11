@@ -26,7 +26,7 @@ if [ "${1:-}" != "--inner" ]; then
   ls "$imgs"/workspace-*.tar* >/dev/null 2>&1 || { echo "FAIL: no image in $imgs; run scripts/build-image.sh $recipe first" >&2; exit 2; }
   mkdir -p "$cache"
   exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 \
-    -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e IMAGE_TOOLS="${IMAGE_TOOLS:-}" \
+    -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e IMAGE_TOOLS="${IMAGE_TOOLS:-}" -e IMAGE_MEM_MIB="${IMAGE_MEM_MIB:-256}" \
     --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache -v "$imgs":/images:ro \
@@ -124,7 +124,7 @@ if [ "$OK" != 1 ]; then
   tail -c +$((mark + 1)) "$WORK/console.log" >&2 || true
   fail "msks ssh never worked within 120 s"
 fi
-echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-ssh-ready-s=$(elapsed "$T2" "$T0") (256 MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
+echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-ssh-ready-s=$(elapsed "$T2" "$T0") (${IMAGE_MEM_MIB:-256} MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
 sh_() { timeout 30 "$BIN/msks" ssh imgtest -o BatchMode=yes "$@"; }
 echo "guest: $(sh_ 'uname -r; hostname')"
 echo "PERF guest-free-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" free=\" \$4 \" available=\" \$7}'")"
@@ -150,7 +150,7 @@ if [ "$recipe" = dev ]; then
   if ! { echo "$cl" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' && echo "$cl" | grep -q 'exit=0'; }; then
     echo "---- claude diagnostics (in the guest)"
     sh_ 'mount; ls -l /dev/shm /dev/fd /dev/stdin 2>&1 | head -n 12; ulimit -a; cat /proc/sys/vm/overcommit_memory /proc/sys/vm/max_map_count; id; echo "HOME=$HOME TMPDIR=$TMPDIR"; ls -ld /tmp; free -m; dmesg | tail -n 15' 2>&1 || true
-    echo "---- as root (sudo)"; sh_ 'sudo env USE_BUILTIN_RIPGREP=0 claude --version 2>&1 | head -n 8; echo "exit=$?"' 2>&1 || true
+    echo "---- as root (sudo)"; sh_ 'sudo env USE_BUILTIN_RIPGREP=0 claude --version >/tmp/o 2>&1; rc=$?; head -n 8 /tmp/o; echo "exit=$rc"' 2>&1 || true
     echo "---- strace -f (last 45 lines)"; sh_ 'USE_BUILTIN_RIPGREP=0 strace -f -o /tmp/st.txt claude --version >/dev/null 2>&1; tail -n 45 /tmp/st.txt' 2>&1 || true
   fi
   echo "$cl" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' && echo "$cl" | grep -q 'exit=0' || fail "claude --version did not print a version"
