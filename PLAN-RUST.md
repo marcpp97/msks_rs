@@ -383,7 +383,7 @@ Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación
 **Pruebas en contenedor (coordinación, Docker, sin KVM propio salvo donde se dice; 12/2026):**
 - Comprobado: `scripts/container-distro-test.sh fedora` (Fedora 45: build, tests por crate, `msksd setup --root` deja `/etc/profile.d/msks-sbin.sh`, `doctor` con pistas de `dnf`): PASS. `container-distro-test.sh nix`: el módulo NixOS evalúa y `virtiofsd-as` se construye con Nix (`NIX_BUILD=1`): PASS (tras unir `users.users` en un solo attrset). `container-helper-test.sh` (virtiofsd-as setuid `root:msksd 4750` como root, con un virtiofsd falso en Python): uid/gid/sin grupos suplementarios, capacidades a 0, `no_new_privs`, solo los fds 0–3, entorno limpio, argv, rechazos (fd <3, no socket, uid no numérico/con signo/fuera de rango, argv vacío, fd cerrado) y una cuenta fuera del grupo `msksd` recibe «permission denied»; sin fugas. `real-vm-test.sh`: virtiofsd 1.13.2 de trixie instalado, sha256 `477d185c64d266e94cebb0662242e0553fe1756db27a4c28b82d8e365b9efc7b` (pin `VIRTIOFSD_SHA256`).
 - Carga de memoria (punto 7, dev, 3 `gcc -O2` en paralelo, 1 vCPU): a 512 MiB y a 256 MiB el kernel del guest mata un gcc por OOM (MemAvailable mínimo 7/469 y 2/217 MiB). El balloon no evita eso: el límite es la RAM del guest. Hacen falta ≥1 GiB para esa carga o menos paralelismo.
-- No comprobado: la compartición virtiofs en el guest. Sin `REAL_VM_VIRTIOFS=1` el contenedor de `real-vm-test` no puede hacer `unshare` y el script lo declara SKIP; con la variable (9d049bf) está sin ejecutar. Tampoco: `virtiofsd-as` en un host real con cloud-hypervisor, NixOS real, la pasada de arranque de `image check`.
+- Virtiofs en el guest: probado en KVM sobre dfc0cee (PASA; ver «Decisiones resueltas», punto 1). No comprobado: `virtiofsd-as` en un host real con cloud-hypervisor, NixOS real, la pasada de arranque de `image check`.
 
 **Pasada de arranque de `image check` (coordinación, KVM, sobre 22702b2):** `IMAGE_ARCHIVE=<archivo> scripts/real-image-test.sh archive` con `alpine-base:3.22`: PASS (import 0,93 s, ssh listo 1,42 s; deduce name:version del import). `real-image-test.sh base`: PASS. `msks image check` sigue sin arrancar por sí mismo (solo formato); la pasada de arranque es ese script. Cliente en 22702b2: `create` sin clave se niega (como el original), `--pubkey`/`--user-data`, `--initrd`, `pubkey_file`/`cache_dir`/`expected_image`.
 
@@ -399,7 +399,9 @@ Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación
 - Fijar `VIRTIOFSD_SHA256` por defecto en `real-vm-test.sh` (hoy opcional).
 
 **Falta por probar:**
-- Virtiofs montado en el guest y el sandbox `namespace` de virtiofsd (el contenedor no puede `unshare`).
+- Virtiofs: probado en KVM (dfc0cee, ver decisión 1); falta repetirlo en otros hosts sin AppArmor/seccomp sueltos.
+- Banco: «ssh listo» se mide con el reintento del cliente nuevo activo (`msks ssh`, espera 3 s tras un fallo de autenticación), lo que cuantiza a 3 s; para comparar usar `MSKSC_SSH_RETRIES=0`.
+- Imagen Debian del original sin `virtio_balloon`: el balloon no actúa; decidir si se carga el módulo o se documenta.
 - `virtiofsd-as` en un host real con cloud-hypervisor (solo probado como root en contenedor con un virtiofsd falso).
 - Fedora y NixOS en máquinas reales (en contenedor: Fedora PASS, Nix evalúa y construye; nada arrancó).
 - La suite de Python del original contra el demonio Rust (no ejecutada; `docs/parity.md` va por nombre de fichero).
@@ -408,10 +410,10 @@ Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación
 - `USE_BUILTIN_RIPGREP=0` con `msks ssh` y un comando suelto.
 - TUI y GUI en terminal/ventana real; TLS contra proveedores LLM reales.
 
-**Decisiones resueltas del usuario (implementadas; 1–3 sin probar en VM real):**
-1. virtiofs en `real-vm-test.sh` (9d049bf): opt-in `REAL_VM_VIRTIOFS=1` da `CAP_SYS_ADMIN` al contenedor; `REAL_VM_VIRTIOFS_APPARMOR=1` y `REAL_VM_VIRTIOFS_SECCOMP=1` solo si el sondeo `unshare` falla. Sin `--privileged`; repo `:ro`. Sin ejecutar.
-2. Arranque silencioso (dfd7dc1): `quiet loglevel=0` por defecto en cada arranque, también en el cmdline del manifiesto; `MSKSD_KERNEL_QUIET=false` lo revierte. Probado con fake-ch (e2e); el efecto en el tiempo de arranque real no se ha vuelto a medir.
-3. `drop_caches` en reposo (3031c46): `/etc/msks/idle-reclaim` en las imágenes Alpine; off con `msks.dropcaches=0` o `/etc/msks/no-idle-reclaim`. Probado contra un `/proc` falso (`scripts/idle-reclaim-test.sh`); falta ver bajar el RSS real (`real-image-test.sh archive`).
+**Decisiones resueltas del usuario (implementadas; probadas en KVM sobre dfc0cee, ver cada punto):**
+1. virtiofs en `real-vm-test.sh` (9d049bf): opt-in `REAL_VM_VIRTIOFS=1` da `CAP_SYS_ADMIN` al contenedor; `REAL_VM_VIRTIOFS_APPARMOR=1` y `REAL_VM_VIRTIOFS_SECCOMP=1` solo si el sondeo `unshare` falla. Sin `--privileged`; repo `:ro`. **Probado en KVM (dfc0cee): PASA** con sandbox `namespace`, pero exige `CAP_SYS_ADMIN` + `apparmor=unconfined` + `seccomp=unconfined` (`pivot_root`); es decir, las tres variables.
+2. Arranque silencioso (dfd7dc1): `quiet loglevel=0` por defecto en cada arranque, también en el cmdline del manifiesto; `MSKSD_KERNEL_QUIET=false` lo revierte. Probado con fake-ch (e2e); **Medido en KVM (dfc0cee): sin mejora medible en el tiempo hasta ssh listo.** Alpine (5+5 pasadas): 1,43 s con y sin quiet. Debian con cloud-init terminado (3+3): 8,24 s (quiet) / 8,09 s. La ganancia de ≈0,4 s citada antes (0,68→0,27 s) era hasta la consola, no hasta ssh listo, y no se traslada a ssh listo. Queda a decisión del usuario si el valor por defecto se mantiene.
+3. `drop_caches` en reposo (3031c46): `/etc/msks/idle-reclaim` en las imágenes Alpine; off con `msks.dropcaches=0` o `/etc/msks/no-idle-reclaim`. Probado contra un `/proc` falso (`scripts/idle-reclaim-test.sh`); **Probado en KVM (dfc0cee):** en Alpine funciona (caché 61912→6460 kB, RSS de cloud-hypervisor 162→114 MiB). En la Debian del original (script copiado a mano) la caché baja 691→30 MiB pero el RSS **no** baja (1006 MiB): esa imagen no trae el módulo `virtio_balloon` (`CONFIG_VIRTIO_BALLOON=m`, pero «Module virtio_balloon not found» en `/lib/modules/6.12.107+deb13-amd64`), así que con ella el balloon no devuelve memoria en ningún caso.
 4. Tablas (19122e4): el cliente imprime tablas; `--json` global da JSON. Tests y scripts usan `--json`.
 
 ## Comparación con Python
