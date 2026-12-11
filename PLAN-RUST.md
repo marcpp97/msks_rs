@@ -373,7 +373,7 @@ Lista, en orden (marcar al cerrar cada punto):
 1. [x] Medir línea base (arranque, RSS, parada) y balloon con carga. Hecho en 1d14391/4ba204b.
 2. [x] Balloon por defecto.
 3. [~] Guest mínimo (init busybox propio y `images/base` escritos; falta medir): init sin esperas (la parada tarda ≈2,1 s por el init de busybox), imagen `base` mínima (Alpine) que cumple el contrato del original. Medir con `PERF`.
-4. [ ] Kernel: línea de comandos de arranque más corta (sin consola gráfica, `quiet`, `8250.nr_uarts`, etc.) y medir.
+4. [x] (medido en b9f80cb, 256 MiB/1 vCPU, 3 pasadas; D 2) arranque a consola: defecto 0,68 s; `quiet loglevel=0` 0,26–0,28 s; los extras de D (`tsc=reliable no_timer_check noreplace-smp 8250.nr_uarts=1 random.trust_cpu=on`) no aportan. Parada: 2,1 s con `poweroff`; 0,13–0,16 s con `sync; remount ro; poweroff -f`. RSS sin cambio (76–80 MiB). Aplicado solo a las imágenes propias (`CMDLINE_DEFAULT` de `build-image.sh`, `images/common/etc/acpi/power.sh`); el `default_cmdline()` del demonio no cambia. Kernel: línea de comandos de arranque más corta (sin consola gráfica, `quiet`, `8250.nr_uarts`, etc.) y medir.
 5. [x] (escrito, sin ejecutar: falta correrlo con Docker) Constructor de imágenes (`scripts/build-image.sh` + recetas `images/<nombre>/`): rootfs desde Alpine → ext4 (`mke2fs -d`) → archivo con `image.json`; importable con `msks image import`.
 6. [x] (escrito, sin ejecutar) Imagen `dev`: git, grep, curl, Node, Docker, Claude Code. Pruebas: tamaño, arranque, RSS.
 7. [ ] Medición con carga real (compilación) con balloon.
