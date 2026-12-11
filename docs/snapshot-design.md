@@ -1,4 +1,4 @@
-# Snapshot and restore (design; spike not run)
+# Snapshot and restore (implemented; real-VM phase not yet run)
 
 Goal: `msks suspend <ws>` / `msks resume <ws>` that returns a workspace to the
 exact state it had (processes, memory) in well under the cold boot time
@@ -58,3 +58,33 @@ the guest RAM; otherwise drop it and keep fast cold boots.
 Unknowns the spike answers: whether v54 accepts `--restore` together with the
 original disk paths unchanged, whether the serial file path in the snapshot
 config is reused (the script assumes it), and the real sizes and times.
+
+## Implemented (msksd)
+
+Spike measured on KVM by coordination (CH v54, Alpine 256 MiB, 1 vCPU):
+cold boot 0.60 s, snapshot 0.07 s, restore-to-running 0.09 s, restore-to-first-tick
+2.03 s (bounded by the guest's `sleep 1`), snapshot dir 257 MiB, uptime continued.
+
+- `POST /api/v1/workspaces/{id}/suspend` (client: `msks suspend <ws>`): pause,
+  `vm.snapshot` into `<state>/vms/<id>/snapshot/`, write `msks-meta.json`, punch holes
+  over the zero 64 KiB chunks of `memory-ranges` (sparse file), kill the VMM, detach the
+  tap. The row reads `stopped`. 409 if not running; 503 with mounts (virtiofs state is
+  not restored: not attempted, documented limitation).
+- `POST .../start` resumes when the snapshot is valid (`msks start`, alias `msks resume`;
+  the reply carries `"resumed": true|false`). `?cold=1` / `msks start --cold` drops it.
+  A failed `vm.restore` falls back to a cold boot with a warning.
+- Validity (`msks-vmm::snapshot`): sha256 of the cloud-hypervisor config recorded at
+  boot (`boot-config.json`: kernel, cmdline, cpus, memory, NIC, devices) plus size+mtime
+  of every disk. Any change (resize, `home import`, reseed, new image, new mounts) drops
+  the snapshot and cold boots. The snapshot is deleted after a successful resume.
+- Tests: fake-ch implements pause/resume/snapshot/restore; e2e
+  `suspend_and_resume_through_snapshot`; unit tests for validity and sparsify.
+  `scripts/real-vm-test.sh` has a phase `real6` (needs `SSH_GUEST=1`) that prints
+  `suspend-s`, `resume-ssh-ready-s` vs `cold-ssh-ready-s`, snapshot sizes, and checks a
+  tmpfs file, a live process and the uptime survive.
+
+Not decided / not measured: guest clock after resume (the phase prints
+`guest-clock-skew-s`; a fix-up by ssh is the candidate), `vm.restore` over the API
+(the spike used the CLI path), qcow2 root overlay consistency across kill (spike used a
+raw disk), snapshot size with a busy guest (sparsify only helps when RAM is mostly zero),
+zstd compression (not available here).

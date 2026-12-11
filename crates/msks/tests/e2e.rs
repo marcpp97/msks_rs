@@ -930,8 +930,19 @@ fn secrets_mint_unlock_revoke() {
     assert!(ok && out.contains("sentinel: mskssec1_"), "{out}{err}");
     let (ok, _, err) = mint(&["--workspace", "w1"]);
     assert!(!ok && err.contains("already has a placeholder"), "{err}");
-    let (ok, out, err) = run(&["secret", "set", "github", "-t", "ghp_x", "--workspace", "w1"]);
-    assert!(ok && out.contains("sentinel: mskssec1_") && out.contains("GH_TOKEN"), "{out}{err}");
+    let (ok, out, err) = run(&[
+        "secret",
+        "set",
+        "github",
+        "-t",
+        "ghp_x",
+        "--workspace",
+        "w1",
+    ]);
+    assert!(
+        ok && out.contains("sentinel: mskssec1_") && out.contains("GH_TOKEN"),
+        "{out}{err}"
+    );
     let (ok, _, err) = run(&["secret", "revoke", "--name", "github", "--workspace", "w1"]);
     assert!(ok, "{err}");
     let (ok, _, err) = run(&["secret", "set", "nope", "-t", "x"]);
@@ -2355,10 +2366,27 @@ fn policy_rules_check_and_persist() {
         )
     };
     let (v, r) = verdict(&["policy", "check", "evil.example"]);
-    assert_eq!((v.as_str(), r.as_str()), ("deny", "http-deny: evil.example"));
-    assert_eq!(verdict(&["policy", "check", "api.example", "-p", "/v1/x"]).0, "allow");
-    let (v, r) = verdict(&["policy", "check", "api.example", "-m", "POST", "-p", "/v1/x"]);
-    assert_eq!((v.as_str(), r.as_str()), ("deny", "http-allow: no rule matches"));
+    assert_eq!(
+        (v.as_str(), r.as_str()),
+        ("deny", "http-deny: evil.example")
+    );
+    assert_eq!(
+        verdict(&["policy", "check", "api.example", "-p", "/v1/x"]).0,
+        "allow"
+    );
+    let (v, r) = verdict(&[
+        "policy",
+        "check",
+        "api.example",
+        "-m",
+        "POST",
+        "-p",
+        "/v1/x",
+    ]);
+    assert_eq!(
+        (v.as_str(), r.as_str()),
+        ("deny", "http-allow: no rule matches")
+    );
     assert_eq!(verdict(&["policy", "check", "other.example"]).0, "allow");
 
     // Bad input is a 422, an unknown workspace a 404.
@@ -2375,14 +2403,20 @@ fn policy_rules_check_and_persist() {
     assert!(ok, "{err}");
     let (ok, _, err) = run(&["policy", "rm", &id.to_string()]);
     assert!(!ok && err.contains("404"), "{err}");
-    assert_eq!(verdict(&["policy", "check", "api.example", "-m", "POST"]).0, "allow");
+    assert_eq!(
+        verdict(&["policy", "check", "api.example", "-m", "POST"]).0,
+        "allow"
+    );
     let (ok, out, err) = run(&["policy", "log"]);
     assert!(ok, "{err}");
     assert!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["decisions"].is_array());
 
     // The file is what survives a restart.
     let stored = std::fs::read_to_string(d.dir.path().join("policy.json")).unwrap();
-    assert!(stored.contains("evil.example") && !stored.contains("api.example"), "{stored}");
+    assert!(
+        stored.contains("evil.example") && !stored.contains("api.example"),
+        "{stored}"
+    );
     let (ok, _, err) = run(&["policy", "reset"]);
     assert!(ok, "{err}");
     assert_eq!(verdict(&["policy", "check", "evil.example"]).0, "allow");
@@ -2399,7 +2433,12 @@ fn sbx_verbs_prune_df_and_argument_checks() {
     plain_workspace(dir, "old-a", false);
     plain_workspace(dir, "old-b", false);
     // sbx-style names for existing verbs
-    for args in [&["list"][..], &["inspect", "old-a"], &["port", "ls"], &["template", "ls"]] {
+    for args in [
+        &["list"][..],
+        &["inspect", "old-a"],
+        &["port", "ls"],
+        &["template", "ls"],
+    ] {
         let (ok, _, err) = run(args);
         assert!(ok, "{args:?}: {err}");
     }
@@ -2407,7 +2446,12 @@ fn sbx_verbs_prune_df_and_argument_checks() {
     let (ok, out, err) = run(&["prune", "--dry-run"]);
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let mut names: Vec<_> = v["would_remove"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+    let mut names: Vec<_> = v["would_remove"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap().to_string())
+        .collect();
     names.sort();
     assert_eq!(names, ["old-a", "old-b"]);
     // Without --force and without a terminal, it refuses.
@@ -2420,7 +2464,14 @@ fn sbx_verbs_prune_df_and_argument_checks() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["removed"].as_array().unwrap().len(), 2);
     let (_, out, _) = run(&["ls"]);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap().as_array().unwrap().len(), 0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
 
     // Nothing left: a clean no-op.
     let (ok, out, _) = run(&["prune", "--force"]);
@@ -2439,7 +2490,8 @@ fn run_mints_one_sentinel_per_workspace_and_reuses_it() {
     let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     let (k, r) = base_files(dir);
-    let body = format!(r#"{{"name":"shell-proj","kernel":"{k}","rootfs":"{r}","ssh_pubkey":"{PUBKEY}"}}"#);
+    let body =
+        format!(r#"{{"name":"shell-proj","kernel":"{k}","rootfs":"{r}","ssh_pubkey":"{PUBKEY}"}}"#);
     let (c, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
     assert_eq!(c, 201, "{v}");
     let wid = v["id"].as_str().unwrap().to_string();
@@ -2464,16 +2516,70 @@ fn run_mints_one_sentinel_per_workspace_and_reuses_it() {
     assert!(o.status.success(), "{err}");
     assert!(!err.contains("warning"), "{err}");
     let cache: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(cfg.join("msks/sentinels.json")).unwrap()).unwrap();
-    let sentinel = cache[format!("{wid}/anthropic")].as_str().unwrap().to_string();
+        serde_json::from_str(&std::fs::read_to_string(cfg.join("msks/sentinels.json")).unwrap())
+            .unwrap();
+    let sentinel = cache[format!("{wid}/anthropic")]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(sentinel.starts_with("mskssec1_"), "{sentinel}");
-    assert!(!std::fs::read_to_string(cfg.join("msks/sentinels.json")).unwrap().contains("sk-ant-real"));
+    assert!(
+        !std::fs::read_to_string(cfg.join("msks/sentinels.json"))
+            .unwrap()
+            .contains("sk-ant-real")
+    );
     // Second run: the cache answers; no second mint, so no "already has" warning.
     let o = run();
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success() && !err.contains("warning"), "{err}");
     let (c, rows) = api(dir, "GET", "/api/v1/secrets", None);
     assert_eq!(c, 200);
-    let n = rows.as_array().unwrap().iter().filter(|r| r["name"] == "anthropic").count();
+    let n = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["name"] == "anthropic")
+        .count();
     assert_eq!(n, 1, "{rows}");
+}
+
+#[test]
+fn suspend_and_resume_through_snapshot() {
+    let d = start();
+    let dir = d.dir.path();
+    let id = plain_workspace(dir, "snap", true);
+    let url = |tail: &str| format!("/api/v1/workspaces/{id}/{tail}");
+    // Suspending a stopped workspace is a conflict.
+    let (c, _) = api(dir, "POST", &url("suspend"), None);
+    assert_eq!(c, 409);
+    let (c, v) = api(dir, "POST", &url("start"), None);
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["resumed"], false);
+    let (c, v) = api(dir, "POST", &url("suspend"), None);
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["suspended"], true);
+    let snap = dir.join("vms").join(&id).join("snapshot");
+    assert!(snap.join("state.json").is_file(), "{snap:?}");
+    // Nothing changed: the next start resumes and spends the snapshot.
+    let (c, v) = api(dir, "POST", &url("start"), None);
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["resumed"], true, "{v}");
+    assert!(!snap.exists());
+    // --cold drops a snapshot; a changed disk invalidates one.
+    api(dir, "POST", &url("suspend"), None);
+    let (_, v) = api(dir, "POST", &url("start?cold=1"), None);
+    assert_eq!(v["resumed"], false);
+    assert!(!snap.exists());
+    api(dir, "POST", &url("suspend"), None);
+    let overlay = dir.join("vms").join(&id).join("root.qcow2");
+    let f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&overlay)
+        .unwrap();
+    f.set_len(f.metadata().unwrap().len() + 4096).unwrap();
+    drop(f);
+    let (_, v) = api(dir, "POST", &url("start"), None);
+    assert_eq!(v["resumed"], false, "a changed disk must not resume: {v}");
+    api(dir, "POST", &url("stop"), None);
+    let _ = Command::new("pkill").args(["-x", "fake-ch"]).status();
 }

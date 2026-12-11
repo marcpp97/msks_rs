@@ -516,6 +516,47 @@ fi
 msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
 
+if [ "$SSH_GUEST" = 1 ]; then
+  step "suspend/resume through a snapshot (real6: ssh, no mounts; NOT yet run on KVM)"
+  VMKEY=$(cat "$WORK/id_test.pub"); VMEXTRA=""
+  create_vm real6; ID6=$VMID; VMKEY=""
+  export MSKSC_IDENTITY_FILE=$WORK/id_test HOME=$WORK/home; mkdir -p "$HOME"
+  gssh() { timeout 30 "$BIN/msks" ssh real6 -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
+  TC0=$(now)
+  msks start real6 | grep -q '"resumed": false' || fail "real6: first start should be cold"
+  for _ in $(seq 1 60); do gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK && break; sleep 1; done
+  gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK || fail "real6: ssh never answered"
+  echo "PERF cold-ssh-ready-s=$(echo "$(now) $TC0" | awk '{printf "%.2f", $1-$2}')"
+  # State that only lives in memory: a tmpfs file and a running process.
+  gssh 'echo snap-marker >/run/snapmark; (sleep 3600 & echo $! >/run/sleeppid); cut -d" " -f1 /proc/uptime' >"$WORK/up1" || fail "real6: cannot write the marker"
+  TS=$(now)
+  SUSP=$(msks suspend real6) || fail "suspend real6"
+  echo "$SUSP" | grep -q '"suspended": true' || fail "suspend did not report suspended: $SUSP"
+  echo "PERF suspend-s=$(echo "$(now) $TS" | awk '{printf "%.2f", $1-$2}') $(echo "$SUSP" | grep -o '"snapshot_mib": [0-9]*')"
+  du -sh "$STATE/vms/$ID6/snapshot" "$STATE/vms/$ID6/snapshot"/* 2>/dev/null | sed 's/^/PERF snapshot-du /'
+  pgrep -f "cloud-hypervisor.*$ID6" >/dev/null && fail "the VMM of real6 is still running after suspend"
+  sleep 5
+  TR=$(now)
+  RES=$(msks start real6) || fail "resume real6"
+  echo "$RES" | grep -q '"resumed": true' || fail "start after suspend did not resume: $RES"
+  echo "PERF resume-call-s=$(echo "$(now) $TR" | awk '{printf "%.2f", $1-$2}')"
+  for _ in $(seq 1 60); do gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK && break; sleep 0.2; done
+  gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK || fail "real6: ssh does not answer after resume"
+  echo "PERF resume-ssh-ready-s=$(echo "$(now) $TR" | awk '{printf "%.2f", $1-$2}') (cold-ssh-ready-s above)"
+  gssh 'cat /run/snapmark; kill -0 $(cat /run/sleeppid) && echo SLEEP-ALIVE; cut -d" " -f1 /proc/uptime; date +%s' >"$WORK/after" || fail "real6: cannot read the state after resume"
+  grep -q snap-marker "$WORK/after" || fail "resume lost the tmpfs file"
+  grep -q SLEEP-ALIVE "$WORK/after" || fail "resume lost the running process"
+  awk -v a="$(cat "$WORK/up1")" -v b="$(sed -n 3p "$WORK/after")" 'BEGIN{exit !(b>a)}' || fail "guest uptime restarted: $(cat "$WORK/up1") -> $(sed -n 3p "$WORK/after")"
+  echo "PERF guest-clock-skew-s=$(( $(date +%s) - $(sed -n 4p "$WORK/after") )) (host minus guest after a 5 s suspension; measures whether the guest clock needs a fix-up)"
+  echo "ok: resumed from a snapshot with its memory state intact (marker file, process, uptime)"
+  msks suspend real6 >/dev/null || fail "second suspend"
+  msks start real6 --cold | grep -q '"resumed": false' || fail "start --cold must cold boot"
+  [ ! -d "$STATE/vms/$ID6/snapshot" ] || fail "--cold left the snapshot behind"
+  msks stop real6 | grep -q stopped || fail "stop real6"
+  msks rm real6 | grep -q deleted || fail "rm real6"
+  unset MSKSC_IDENTITY_FILE
+fi
+
 step "graceful stop (ACPI power button -> guest acpid -> poweroff)"
 TS0=$(now)
 msks stop real1 | grep -q stopped || fail "stop did not report stopped"

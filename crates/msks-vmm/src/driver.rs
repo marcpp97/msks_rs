@@ -24,6 +24,28 @@ use crate::config::{FsDevice, NetAttachment, disk_entries, map_ch_state, vm_conf
 use crate::paths::{self, MAX_SOCKET_PATH};
 use crate::procs;
 
+/// A failed bring-up; `restore` marks a failure of `vm.restore` itself (the
+/// caller then cold boots instead of giving up).
+struct BootFail {
+    err: MicrovmError,
+    restore: bool,
+}
+
+impl From<MicrovmError> for BootFail {
+    fn from(err: MicrovmError) -> Self {
+        BootFail {
+            err,
+            restore: false,
+        }
+    }
+}
+
+impl From<std::io::Error> for BootFail {
+    fn from(e: std::io::Error) -> Self {
+        MicrovmError::from(e).into()
+    }
+}
+
 const POLL: Duration = Duration::from_millis(50);
 /// An early-boot power-button press can land before the guest listens.
 const POWER_REPRESS: Duration = Duration::from_secs(5);
@@ -88,13 +110,19 @@ impl LocalCloudHypervisor {
 
     /// Create and start the VM described by `spec`.
     pub async fn launch(&self, spec: &VmSpec) -> Result<()> {
+        self.launch_opts(spec, false).await.map(|_| ())
+    }
+
+    /// Like [`launch`], returning whether the VM was resumed from a valid
+    /// snapshot (`cold`: ignore and drop any snapshot, boot from scratch).
+    pub async fn launch_opts(&self, spec: &VmSpec, cold: bool) -> Result<bool> {
         check_id(&spec.workspace_id)?;
         let lock = self.lock_for(&spec.workspace_id);
         let _g = lock.lock().await;
-        self.launch_locked(spec).await
+        self.launch_locked(spec, cold).await
     }
 
-    async fn launch_locked(&self, spec: &VmSpec) -> Result<()> {
+    async fn launch_locked(&self, spec: &VmSpec, cold: bool) -> Result<bool> {
         let id = &spec.workspace_id;
         let dir = paths::vm_dir(&self.settings.state_dir, id);
         let sock = self.sock(id);
@@ -136,37 +164,73 @@ impl LocalCloudHypervisor {
                 return Err(e);
             }
         };
-        let mut child = match self.spawn(&sock, &paths::log_file(&self.settings.state_dir, id)) {
-            Ok(c) => c,
-            Err(e) => {
+        let allow_resume = !cold && spec.mounts.is_empty();
+        if !allow_resume {
+            crate::snapshot::discard(&crate::snapshot::dir(&self.settings.state_dir, id));
+        }
+        let mut res = self
+            .spawn_and_boot(spec, &sock, &console, nic.as_ref(), &fs, allow_resume)
+            .await;
+        if let Err(f) = &res
+            && f.restore
+        {
+            tracing::warn!("workspace {id}: resume failed ({}); cold booting", f.err);
+            crate::snapshot::discard(&crate::snapshot::dir(&self.settings.state_dir, id));
+            for p in [&sock, &console] {
+                let _ = std::fs::remove_file(p);
+            }
+            res = self
+                .spawn_and_boot(spec, &sock, &console, nic.as_ref(), &fs, false)
+                .await;
+        }
+        match res {
+            Ok((child, resumed)) => {
+                self.children.lock().unwrap().insert(id.clone(), child);
+                Ok(resumed)
+            }
+            Err(f) => {
                 crate::fsproc::stop_shares(&dir).await;
                 self.net_detach(id).await;
-                return Err(e);
+                Err(f.err)
             }
-        };
-        let pid = child.id();
-        if let Some(pid) = pid {
+        }
+    }
+
+    /// Spawn the VMM and bring the VM up: restore a valid snapshot when
+    /// `allow_resume`, else create+boot. A failed VMM is killed here.
+    async fn spawn_and_boot(
+        &self,
+        spec: &VmSpec,
+        sock: &Path,
+        console: &Path,
+        nic: Option<&NetAttachment>,
+        fs: &[FsDevice],
+        allow_resume: bool,
+    ) -> std::result::Result<(Child, bool), BootFail> {
+        let id = &spec.workspace_id;
+        let mut child = self.spawn(sock, &paths::log_file(&self.settings.state_dir, id))?;
+        if let Some(pid) = child.id() {
             std::fs::write(
                 paths::pid_file(&self.settings.state_dir, id),
                 pid.to_string(),
-            )?;
+            )
+            .map_err(MicrovmError::from)?;
         }
         let r = self
-            .configure_and_boot(spec, &mut child, &sock, &console, nic.as_ref(), &fs)
+            .configure_and_boot(spec, &mut child, sock, console, nic, fs, allow_resume)
             .await;
-        if let Err(e) = r {
-            let _ = child.kill().await;
-            crate::fsproc::stop_shares(&dir).await;
-            self.net_detach(id).await;
-            let _ = std::fs::remove_file(paths::pid_file(&self.settings.state_dir, id));
-            let tail = log_tail(&paths::log_file(&self.settings.state_dir, id), 400);
-            return Err(match tail {
-                Some(t) => MicrovmError::failed(format!("{e} (vmm log: {t})")),
-                None => e,
-            });
+        match r {
+            Ok(resumed) => Ok((child, resumed)),
+            Err(mut f) => {
+                let _ = child.kill().await;
+                let _ = std::fs::remove_file(paths::pid_file(&self.settings.state_dir, id));
+                let tail = log_tail(&paths::log_file(&self.settings.state_dir, id), 400);
+                if let Some(t) = tail {
+                    f.err = MicrovmError::failed(format!("{} (vmm log: {t})", f.err));
+                }
+                Err(f)
+            }
         }
-        self.children.lock().unwrap().insert(id.clone(), child);
-        Ok(())
     }
 
     /// One virtiofsd per mount; stale ones from an earlier run go first.
@@ -227,14 +291,16 @@ impl LocalCloudHypervisor {
         console: &Path,
         nic: Option<&NetAttachment>,
         fs: &[FsDevice],
-    ) -> Result<()> {
+        allow_resume: bool,
+    ) -> std::result::Result<bool, BootFail> {
         let deadline =
             Instant::now() + Duration::from_secs_f64(self.settings.socket_wait_timeout_s);
         loop {
             if let Some(status) = child.try_wait()? {
                 return Err(MicrovmError::failed(format!(
                     "cloud-hypervisor exited with {status} before serving its API"
-                )));
+                ))
+                .into());
             }
             if UnixStream::connect(sock).await.is_ok() {
                 break;
@@ -243,7 +309,8 @@ impl LocalCloudHypervisor {
                 return Err(MicrovmError::failed(format!(
                     "cloud-hypervisor API socket never appeared: {}",
                     sock.display()
-                )));
+                ))
+                .into());
             }
             tokio::time::sleep(POLL).await;
         }
@@ -258,8 +325,38 @@ impl LocalCloudHypervisor {
             self.settings.nested,
             self.settings.balloon,
         );
-        api.create(&cfg).await?;
-        api.boot().await?;
+        let state = &self.settings.state_dir;
+        let snap = crate::snapshot::dir(state, &spec.workspace_id);
+        let mut resumed = false;
+        if allow_resume {
+            match crate::snapshot::check(&snap, &cfg) {
+                Ok(()) => {
+                    api.restore(&snap).await.map_err(|e| BootFail {
+                        err: e,
+                        restore: true,
+                    })?;
+                    resumed = true;
+                }
+                Err(why) => {
+                    if snap.exists() {
+                        tracing::info!("workspace {}: snapshot dropped: {why}", spec.workspace_id);
+                    }
+                    crate::snapshot::discard(&snap);
+                }
+            }
+        }
+        if !resumed {
+            api.create(&cfg).await?;
+            api.boot().await?;
+        } else {
+            api.resume().await?;
+            // The disks move on from here: the snapshot is spent.
+            crate::snapshot::discard(&snap);
+        }
+        let _ = std::fs::write(
+            paths::vm_dir(state, &spec.workspace_id).join("boot-config.json"),
+            cfg.to_string(),
+        );
         if self.settings.balloon {
             self.balloon.watch(
                 &spec.workspace_id,
@@ -268,7 +365,7 @@ impl LocalCloudHypervisor {
                 Duration::from_secs_f64(self.settings.balloon_grace_s.max(0.0)),
             );
         }
-        Ok(())
+        Ok(resumed)
     }
 
     /// Whether the guest of a running workspace uses its balloon
@@ -324,6 +421,59 @@ impl LocalCloudHypervisor {
             status,
             pid,
         })
+    }
+
+    /// Pause a running VM, write its snapshot (memory + device state) and
+    /// stop the VMM. The next [`launch`] resumes it if nothing changed.
+    /// Returns the bytes the snapshot occupies on disk.
+    pub async fn suspend(&self, spec: &VmSpec) -> Result<u64> {
+        let id = &spec.workspace_id;
+        check_id(id)?;
+        let lock = self.lock_for(id);
+        let _g = lock.lock().await;
+        if !self.vmm_alive(id) {
+            return Err(MicrovmError::failed(format!(
+                "workspace {id} is not running"
+            )));
+        }
+        if !spec.mounts.is_empty() {
+            return Err(MicrovmError::failed(
+                "a workspace with host mounts cannot be suspended (virtiofs state is not \
+                 restored); detach the mounts or stop it instead",
+            ));
+        }
+        let state = &self.settings.state_dir;
+        let cfg: serde_json::Value =
+            std::fs::read(paths::vm_dir(state, id).join("boot-config.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| {
+                    MicrovmError::failed(
+                        "this VM was started by an older msksd; stop and start it once",
+                    )
+                })?;
+        let api = CloudHypervisorApi::new(&self.sock(id), self.settings.request_timeout_s);
+        let snap = crate::snapshot::dir(state, id);
+        crate::snapshot::discard(&snap);
+        std::fs::create_dir_all(&snap)?;
+        api.pause()
+            .await
+            .inspect_err(|_| crate::snapshot::discard(&snap))?;
+        let written = async {
+            api.snapshot(&snap).await?;
+            crate::snapshot::save_meta(&snap, &cfg)?;
+            Ok::<(), MicrovmError>(())
+        }
+        .await;
+        if let Err(e) = written {
+            crate::snapshot::discard(&snap);
+            let _ = api.resume().await;
+            return Err(e);
+        }
+        let mem = snap.join("memory-ranges");
+        let _ = tokio::task::spawn_blocking(move || crate::snapshot::sparsify(&mem)).await;
+        self.kill_locked(id).await;
+        Ok(crate::snapshot::disk_usage(&snap))
     }
 
     /// Stop one VM gracefully; an already-stopped VM is success.
@@ -458,6 +608,7 @@ impl LocalCloudHypervisor {
         }
         let _ = std::fs::remove_file(paths::overlay_path(&self.settings.state_dir, id));
         let _ = std::fs::remove_file(paths::seed_path(&self.settings.state_dir, id));
+        crate::snapshot::discard(&crate::snapshot::dir(&self.settings.state_dir, id));
         Ok(())
     }
 

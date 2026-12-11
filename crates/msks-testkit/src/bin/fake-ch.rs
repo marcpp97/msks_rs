@@ -11,6 +11,7 @@ struct State {
     state: &'static str,
     ignore_power: bool,
     stats_calls: u32,
+    cfg: String,
 }
 
 #[tokio::main]
@@ -30,6 +31,7 @@ async fn main() {
         state: "Created",
         ignore_power,
         stats_calls: 0,
+        cfg: String::new(),
     }));
     loop {
         let Ok((conn, _)) = listener.accept().await else {
@@ -98,6 +100,7 @@ async fn serve(mut conn: UnixStream, st: Arc<Mutex<State>>) {
 fn route(method: &str, path: &str, body: &[u8], st: &Arc<Mutex<State>>) -> (u16, String) {
     match (method, path) {
         ("PUT", "/api/v1/vm.create") => {
+            st.lock().unwrap().cfg = String::from_utf8_lossy(body).into_owned();
             if let Ok(cfg) = serde_json::from_slice::<serde_json::Value>(body)
                 && cfg["serial"]["mode"] == "Socket"
                 && let Some(p) = cfg["serial"]["socket"].as_str()
@@ -148,12 +151,62 @@ fn route(method: &str, path: &str, body: &[u8], st: &Arc<Mutex<State>>) -> (u16,
                 )
             }
         }
+        ("PUT", "/api/v1/vm.pause") => {
+            st.lock().unwrap().state = "Paused";
+            (204, String::new())
+        }
+        ("PUT", "/api/v1/vm.resume") => {
+            st.lock().unwrap().state = "Running";
+            (204, String::new())
+        }
+        ("PUT", "/api/v1/vm.snapshot") => {
+            let dir = dest_dir(body, "destination_url");
+            let cfg = st.lock().unwrap().cfg.clone();
+            let ok = !dir.is_empty()
+                && std::fs::write(format!("{dir}/config.json"), cfg).is_ok()
+                && std::fs::write(format!("{dir}/state.json"), "{}").is_ok()
+                && std::fs::write(format!("{dir}/memory-ranges"), vec![0u8; 1 << 20]).is_ok();
+            if ok {
+                (204, String::new())
+            } else {
+                (500, "{\"error\":\"snapshot failed\"}".into())
+            }
+        }
+        ("PUT", "/api/v1/vm.restore") => {
+            let dir = dest_dir(body, "source_url");
+            match std::fs::read_to_string(format!("{dir}/config.json")) {
+                Ok(cfg) => {
+                    if let Ok(c) = serde_json::from_str::<serde_json::Value>(&cfg)
+                        && c["serial"]["mode"] == "Socket"
+                        && let Some(p) = c["serial"]["socket"].as_str()
+                    {
+                        spawn_console(p.to_string());
+                    }
+                    let mut g = st.lock().unwrap();
+                    g.cfg = cfg;
+                    g.state = "Paused";
+                    (204, String::new())
+                }
+                Err(_) => (500, "{\"error\":\"no snapshot\"}".into()),
+            }
+        }
         ("PUT", "/api/v1/vm.shutdown") => {
             st.lock().unwrap().state = "Shutdown";
             (204, String::new())
         }
         _ => (404, "{}".into()),
     }
+}
+
+fn dest_dir(body: &[u8], key: &str) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v[key]
+                .as_str()
+                .map(|u| u.trim_start_matches("file://").to_string())
+        })
+        .unwrap_or_default()
 }
 
 fn spawn_console(path: String) {

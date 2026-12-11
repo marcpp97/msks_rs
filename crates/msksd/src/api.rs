@@ -177,6 +177,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/workspaces/{id}/mounts", post(set_mounts))
         .route("/api/v1/workspaces/{id}/start", post(start_workspace))
         .route("/api/v1/workspaces/{id}/stop", post(stop_workspace))
+        .route("/api/v1/workspaces/{id}/suspend", post(suspend_workspace))
         .route("/api/v1/workspaces/{id}/reset", post(reset_workspace))
         .route("/api/v1/workspaces/{id}/rename", post(rename_workspace))
         .route(
@@ -846,11 +847,20 @@ async fn announce(st: &Arc<AppState>, w: &Workspace, status: &str) -> ApiResult<
     Ok(())
 }
 
+#[derive(Deserialize, Default)]
+struct StartQuery {
+    /// `?cold=1`: ignore and drop any snapshot, boot from scratch.
+    #[serde(default)]
+    cold: Option<String>,
+}
+
 async fn start_workspace(
     State(st): Shared,
     scope: Scoped,
     Path(r): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<StartQuery>,
 ) -> ApiResult<Json<Value>> {
+    let cold = matches!(q.cold.as_deref(), Some("1" | "true" | "yes"));
     let w = workspace_or_404(&st, r, scope.0).await?;
     host_mismatch(&st, &w)?;
     announce(&st, &w, "starting").await?;
@@ -872,17 +882,57 @@ async fn start_workspace(
         let id = w.id.clone();
         db(&st, move |s| s.bump_seed_epoch(&id)).await?;
     }
-    if let Err(e) = st.driver.launch(&spec).await {
-        announce(&st, &w, &w.status).await?;
-        return Err(e.into());
-    }
+    let resumed = match st.driver.launch_opts(&spec, cold).await {
+        Ok(r) => r,
+        Err(e) => {
+            announce(&st, &w, &w.status).await?;
+            return Err(e.into());
+        }
+    };
     let (id, attached) = (w.id.clone(), mounts_value(&spec.mounts));
     db(&st, move |s| s.set_attached_mounts(&id, &attached)).await?;
     let (id, cpus, mem, root) = (w.id.clone(), w.cpus, w.mem_mib, w.root_mib);
     db(&st, move |s| s.set_booted_sizes(&id, cpus, mem, root)).await?;
     announce(&st, &w, "running").await?;
     crate::proxies::start_workspace(&st, &w.id).await;
-    Ok(Json(json!({"id": w.id, "status": "running"})))
+    Ok(Json(
+        json!({"id": w.id, "status": "running", "resumed": resumed}),
+    ))
+}
+
+/// Pause the VM, snapshot memory and device state, stop the VMM. The row
+/// reads `stopped`; the next start resumes while nothing changed.
+async fn suspend_workspace(
+    State(st): Shared,
+    scope: Scoped,
+    Path(r): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let w = workspace_or_404(&st, r, scope.0).await?;
+    host_mismatch(&st, &w)?;
+    if w.status != "running" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!("workspace {} is {}, not running", w.id, w.status),
+        ));
+    }
+    let spec = spec_for(&st, &w);
+    announce(&st, &w, "stopping").await?;
+    let bytes = match st.driver.suspend(&spec).await {
+        Ok(b) => b,
+        Err(e) => {
+            announce(&st, &w, &w.status).await?;
+            return Err(e.into());
+        }
+    };
+    crate::proxies::stop_workspace(&st, &w).await;
+    st.consent.on_workspace_stop(&w.id);
+    announce(&st, &w, "stopped").await?;
+    Ok(Json(json!({
+        "id": w.id,
+        "status": "stopped",
+        "suspended": true,
+        "snapshot_mib": bytes.div_ceil(1024 * 1024),
+    })))
 }
 
 async fn stop_workspace(

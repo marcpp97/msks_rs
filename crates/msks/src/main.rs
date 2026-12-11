@@ -5,13 +5,13 @@ mod bundle;
 mod client;
 mod config;
 mod egress;
-mod sbx;
-mod policy;
 mod forward;
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(feature = "gui")]
 mod guiterm;
+mod policy;
+mod sbx;
 mod secret;
 mod ssh;
 mod sshpace;
@@ -383,10 +383,20 @@ enum Cmd {
     Info {
         workspace: String,
     },
+    /// Start a workspace; resumes from a snapshot when one is valid.
+    #[command(visible_alias = "resume")]
     Start {
         workspace: String,
+        /// Ignore and drop any snapshot: boot from scratch.
+        #[arg(long)]
+        cold: bool,
     },
     Stop {
+        workspace: String,
+    },
+    /// Pause a running workspace into a snapshot and stop its VM; `start`
+    /// resumes it where it was (no host mounts; disks must not change).
+    Suspend {
         workspace: String,
     },
     Reset {
@@ -799,7 +809,10 @@ async fn run(mut cli: Cli) -> Result<()> {
     let c = Client::from_env()?;
     let ws = |w: &str, tail: &str| format!("/api/v1/workspaces/{w}{tail}");
     // The sbx-shaped verbs become the ssh/rsync ones.
-    if matches!(cli.cmd, Cmd::Exec { .. } | Cmd::Cp { .. } | Cmd::Run { .. } | Cmd::Prune { .. }) {
+    if matches!(
+        cli.cmd,
+        Cmd::Exec { .. } | Cmd::Cp { .. } | Cmd::Run { .. } | Cmd::Prune { .. }
+    ) {
         cli.cmd = sbx::translate(&c, std::mem::replace(&mut cli.cmd, Cmd::Health)).await?;
     }
     if let Cmd::Proxy(pc) = cli.cmd {
@@ -1113,7 +1126,13 @@ async fn run(mut cli: Cli) -> Result<()> {
             return Ok(());
         }
         Cmd::Info { workspace } => call(&c, Method::GET, &ws(&workspace, ""), None).await?,
-        Cmd::Start { workspace } => call(&c, Method::POST, &ws(&workspace, "/start"), None).await?,
+        Cmd::Start { workspace, cold } => {
+            let path = if cold { "/start?cold=1" } else { "/start" };
+            call(&c, Method::POST, &ws(&workspace, path), None).await?
+        }
+        Cmd::Suspend { workspace } => {
+            call(&c, Method::POST, &ws(&workspace, "/suspend"), None).await?
+        }
         Cmd::Stop { workspace } => call(&c, Method::POST, &ws(&workspace, "/stop"), None).await?,
         Cmd::Reset { workspace } => call(&c, Method::POST, &ws(&workspace, "/reset"), None).await?,
         Cmd::Rm { workspace } => call(&c, Method::DELETE, &ws(&workspace, ""), None).await?,

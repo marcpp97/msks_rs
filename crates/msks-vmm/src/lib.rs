@@ -9,5 +9,6 @@ pub mod fsproc;
 pub mod paths;
 pub mod procs;
 pub mod seed;
+pub mod snapshot;
 
 pub use driver::LocalCloudHypervisor;
