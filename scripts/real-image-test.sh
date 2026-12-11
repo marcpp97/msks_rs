@@ -230,11 +230,17 @@ echo "PERF image-rss-cloud-hypervisor-settled-MiB=$([ -n "$CH" ] && rss_mib "$CH
 # the cloud-hypervisor RSS to fall with it (the balloon returns the freed pages).
 if sh_ 'test -x /etc/msks/idle-reclaim' >/dev/null 2>&1 && [ "${REAL_IMAGE_RECLAIM:-1}" = 1 ]; then
   cache_kb() { sh_ "awk '/^Cached:/ {print \$2}' /proc/meminfo"; }
-  sh_ 'sudo -n dd if=/dev/vda of=/dev/null bs=1M count=120 2>/dev/null; true' || true
+  # Fill Cached with a file on the rootfs (reading /dev/vda would go to Buffers).
+  # 48 MiB fits in the ~65 MiB the base rootfs leaves free; removed afterwards.
+  sh_ 'dd if=/dev/urandom of=$HOME/reclaim.fill bs=1M count=48 2>/dev/null && sync && cat $HOME/reclaim.fill >/dev/null' \
+    || fail "idle-reclaim: could not write the fill file in the guest"
+  C0=$(cache_kb)
+  [ "$C0" -ge 40960 ] || fail "idle-reclaim: the fill only raised the page cache to $C0 kB (need >= 40960); the test would prove nothing"
   C0=$(cache_kb); R0=$([ -n "$CH" ] && rss_mib "$CH" || echo 0)
   C1=$C0
   for _ in $(seq 1 24); do sleep 10; C1=$(cache_kb); [ "$C1" -lt 40960 ] && break; done
   sleep 20
+  sh_ 'rm -f $HOME/reclaim.fill' || true
   R1=$([ -n "$CH" ] && rss_mib "$CH" || echo 0)
   echo "PERF idle-reclaim cache-kB before=$C0 after=$C1; cloud-hypervisor RSS-MiB before=$R0 after=$R1"
   [ "$C1" -lt 40960 ] || fail "idle-reclaim: the page cache is still $C1 kB after 4 minutes idle"

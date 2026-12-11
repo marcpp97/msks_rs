@@ -266,7 +266,8 @@ msks health | grep -q '"status": "ok"' || fail "health"
 
 step "create and start a real VM"
 VMEXTRA=""; VMKEY=""
-SSHKEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsksRealVmTestKeyNotARealKey0000000000 msks-test'
+ssh-keygen -q -t ed25519 -N '' -C msks-test -f "$WORK/id_default"
+SSHKEY=$(cat "$WORK/id_default.pub")
 create_vm() {  # name -> sets VMID
   # shellcheck disable=SC2086
   out=$(msks create "$1" --ssh-key "${VMKEY:-$SSHKEY}" $VMEXTRA --kernel /cache/dl/vmlinux --rootfs "$WORK/rootfs.img" --cpus 1 --mem-mib 256 ${REAL_VM_CMDLINE:+--cmdline "$REAL_VM_CMDLINE"})
@@ -415,10 +416,16 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
   # without CAP_SYS_ADMIN. The container only gets that when the run was started
   # with REAL_VM_VIRTIOFS=1; otherwise the share is skipped.
   mkdir -p "$WORK/nsprobe"
-  if unshare -m -p -f --mount-proc sh -c "mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe" 2>"$WORK/nsprobe.err"; then
+  # Stages mirror what virtiofsd's namespace sandbox does: unshare, mount, pivot_root.
+  # AppArmor blocks the mount stage; Docker's seccomp profile blocks pivot_root.
+  if unshare -m -p -f --mount-proc sh -c "echo stage=mount >&2; mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe && mkdir -p $WORK/nsprobe/old && cd $WORK/nsprobe && echo stage=pivot_root >&2 && pivot_root . old" 2>"$WORK/nsprobe.err"; then
     SHARE_OK=1
   elif [ "${REAL_VM_VIRTIOFS:-0}" = 1 ]; then
-    fail "REAL_VM_VIRTIOFS=1 but the container cannot unshare/mount namespaces: $(cat "$WORK/nsprobe.err"). Add REAL_VM_VIRTIOFS_APPARMOR=1 (then REAL_VM_VIRTIOFS_SECCOMP=1 as a last resort)."
+    case $(grep -o 'stage=[a-z_]*' "$WORK/nsprobe.err" | tail -n1) in
+      stage=pivot_root) hint="the mounts work but pivot_root is denied (Docker seccomp profile): add REAL_VM_VIRTIOFS_SECCOMP=1" ;;
+      *) hint="unshare/mount is denied (AppArmor): add REAL_VM_VIRTIOFS_APPARMOR=1 (then REAL_VM_VIRTIOFS_SECCOMP=1 for pivot_root)" ;;
+    esac
+    fail "REAL_VM_VIRTIOFS=1 but virtiofsd's namespace sandbox cannot work in this container: $hint. Probe output: $(tr '\n' ' ' <"$WORK/nsprobe.err")"
   else
     skip virtiofs "virtiofsd $(virtiofsd --version 2>&1 | head -n1) is installed, but this container cannot unshare namespaces (run with REAL_VM_VIRTIOFS=1 to give it CAP_SYS_ADMIN); its namespace sandbox stays untested"
   fi
