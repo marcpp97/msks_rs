@@ -48,7 +48,7 @@ if [ "${1:-}" != "--inner" ]; then
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
   mkdir -p "$cache"
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
-  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" --device /dev/kvm --device /dev/net/tun \
+  exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \
@@ -372,6 +372,22 @@ gexec() {
   RC=$(grep -m1 "^X-$1-RC=" "$WORK/console5.log" | sed 's/.*RC=\([0-9]*\).*/\1/')
 }
 SHARE_OK=0
+# Debian 12 ships virtiofsd 1.5: take 1.13+ from trixie, for this package only
+# (apt checks the archive signatures; VIRTIOFSD_SHA256 additionally pins the
+# installed binary when set). Done here, after the build, because it upgrades libc6.
+VFS_RE='virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'
+if ! virtiofsd --version 2>/dev/null | grep -Eq "$VFS_RE"; then
+  echo 'deb http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/trixie.list
+  printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' >/etc/apt/preferences.d/trixie
+  if apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends -t trixie virtiofsd >"$WORK/vfs-apt.log" 2>&1; then
+    echo "virtiofsd from trixie: $(virtiofsd --version 2>&1 | head -n1) sha256=$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)"
+    if [ -n "${VIRTIOFSD_SHA256:-}" ] && [ "$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)" != "$VIRTIOFSD_SHA256" ]; then
+      echo "virtiofsd sha256 does not match VIRTIOFSD_SHA256: not used"; apt-get remove -y -qq virtiofsd >/dev/null 2>&1 || true
+    fi
+  else
+    echo "could not install virtiofsd from trixie:"; tail -n 5 "$WORK/vfs-apt.log" 2>/dev/null
+  fi
+fi
 if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
   mkdir -p "$WORK/share"; echo shared-from-host >"$WORK/share/hello"; chmod -R a+rX "$WORK/share"
   SHARE_OK=1

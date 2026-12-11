@@ -125,7 +125,7 @@ if [ "$OK" != 1 ]; then
   fail "msks ssh never worked within 120 s"
 fi
 echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-ssh-ready-s=$(elapsed "$T2" "$T0") (${IMAGE_MEM_MIB:-256} MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
-sh_() { timeout 30 "$BIN/msks" ssh imgtest -o BatchMode=yes "$@"; }
+sh_() { timeout 900 "$BIN/msks" ssh imgtest -o BatchMode=yes "$@"; }
 echo "guest: $(sh_ 'uname -r; hostname')"
 echo "PERF guest-free-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" free=\" \$4 \" available=\" \$7}'")"
 echo "PERF guest-rootfs: $(sh_ "df -m / | awk 'NR==2 {print \"size=\" \$2 \"MiB used=\" \$3 \"MiB\"}'")"
@@ -179,6 +179,31 @@ if [ "$recipe" = dev ]; then
   echo "PERF compile-load-s=$(elapsed "$(now)" "$TB") (300 files x2, 1 vCPU)"
   echo "PERF image-rss-cloud-hypervisor-after-compile-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
   sh_ 'rm -rf /tmp/bl; sync' || true
+
+  step "dev image: memory-hungry load (parallel -O2 compiles of big files, then a link)"
+  # Sized from the guest's memory so that it needs a good part of it, not all.
+  GMEM=${IMAGE_MEM_MIB:-256}
+  sh_ 'mkdir -p /tmp/hv; cat > /tmp/hv/gen.awk' <<'AWK'
+BEGIN {
+  print "#include <string.h>"
+  for (j = 0; j < n; j++)
+    printf "int h%d_%d(int x){int a[16];memset(a,x,sizeof a);for(int q=0;q<16;q++)a[q]+=x*%d;return a[x&15]+%d;}\n", k, j, j % 7 + 1, j
+  print "int main(void){return 0;}"
+}
+AWK
+  sh_ "cd /tmp/hv && for i in 1 2 3; do awk -v n=$((GMEM * 12)) -v k=\$i -f gen.awk > big\$i.c; done; ls -l big*.c | awk '{s+=\$5} END{print \"generated \" s/1048576 \" MiB of C\"}'"
+  ( while :; do sh_ "awk '/MemTotal|MemAvailable/ {printf \"%s \", \$2} END{print \"\"}' /proc/meminfo" 2>/dev/null; sleep 2; done ) >"$WORK/hv-mem.log" &
+  SAMP=$!
+  TH=$(now)
+  sh_ 'cd /tmp/hv && for i in 1 2 3; do (gcc -O2 -c big$i.c -o big$i.o 2>gcc$i.err; echo "gcc$i rc=$?") & done; wait; gcc big1.o big2.o big3.o -o hv 2>&1 | head -n3; echo "link rc=$?"; ls -l hv | awk "{print \"binary \" \$5/1048576 \" MiB\"}"; grep -il "out of memory\|killed\|cc1.*internal" gcc*.err' || echo "memory-hungry load: a step FAILED (OOM?)"
+  kill "$SAMP" 2>/dev/null || true; wait "$SAMP" 2>/dev/null || true
+  echo "PERF hungry-load-s=$(elapsed "$(now)" "$TH") (3 parallel gcc -O2 on ${GMEM} MiB guest, 1 vCPU)"
+  echo "PERF hungry-min-MemAvailable-MiB=$(awk 'NF>=2 {m=$2; if (min==""||m<min) min=m} END{print int(min/1024)}' "$WORK/hv-mem.log") (of MemTotal $(awk 'NF>=2{print int($1/1024); exit}' "$WORK/hv-mem.log"))"
+  sh_ 'dmesg | grep -ci "out of memory"' || true
+  echo "PERF image-rss-cloud-hypervisor-after-hungry-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+  sh_ 'rm -rf /tmp/hv; sync' || true
+  sleep 20
+  echo "PERF image-rss-cloud-hypervisor-hungry-settled-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)  (the balloon's work: compare with the line above)"
   sleep 20
   echo "PERF image-rss-cloud-hypervisor-compile-settled-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
   echo "PERF guest-free-after-compile-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" buff/cache=\" \$6 \" available=\" \$7}'")"
