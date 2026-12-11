@@ -32,7 +32,7 @@ step() { printf '\n== %s\n' "$*"; }
 if [ "$which" = fedora ]; then
   . /etc/os-release; echo "distribution: $PRETTY_NAME"
   step "packages (dnf)"
-  dnf install -y -q gcc make git rust cargo iproute nftables qemu-img e2fsprogs xorriso openssh-clients rsync procps-ng >/dev/null
+  dnf install -y -q gcc make git rust cargo iproute nftables qemu-img e2fsprogs genisoimage openssh-clients rsync procps-ng >/dev/null
   rustc --version
   minor=$(rustc --version | sed -n 's/^rustc 1\.\([0-9]*\)\..*/\1/p')
   if [ "${minor:-0}" -lt 85 ]; then
