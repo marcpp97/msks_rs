@@ -92,30 +92,94 @@ enum ProxyCmd {
     Rm { workspace: String, id: i64 },
 }
 
-/// ssh's spec grammar. Returns the request body.
-fn proxy_spec(direction: &str, spec: &str, label: Option<String>) -> Result<Value> {
-    let p: Vec<&str> = spec.split(':').collect();
-    let port = |s: &str| -> Result<u16> {
-        s.parse()
-            .map_err(|_| anyhow::anyhow!("bad port {s:?} in {spec:?}"))
+/// One port field: 1-65535 (the original's one-line refusals).
+fn spec_port(raw: &str, flag: &str) -> Result<u16> {
+    let p: i64 = raw
+        .parse()
+        .map_err(|_| anyhow::anyhow!("-{flag} wants ports, got {raw:?}"))?;
+    if !(1..=65535).contains(&p) {
+        bail!("port {p} is out of range (1-65535)");
+    }
+    Ok(p as u16)
+}
+
+/// A leading `[bracketed]` IPv6 host and the spec after its colon, or
+/// `(None, raw)`; a bracket that never closes is refused.
+fn split_leading_host<'a>(raw: &'a str, flag: &str) -> Result<(Option<&'a str>, &'a str)> {
+    if !raw.starts_with('[') {
+        return Ok((None, raw));
+    }
+    let Some(end) = raw.find(']') else {
+        bail!("-{flag} wants the IPv6 host bracket closed, got {raw:?}");
     };
-    let (bind, lp, th, tp) = match (direction, p.as_slice()) {
-        ("forward", [l, h, t]) => (None, port(l)?, *h, port(t)?),
-        ("forward", [b, l, h, t]) => (Some(*b), port(l)?, *h, port(t)?),
-        ("remote", [l, h, t]) => (None, port(l)?, *h, port(t)?),
-        _ => bail!(
-            "bad spec {spec:?}: expected {}",
-            if direction == "forward" {
-                "[bind:]port:host:hostport"
-            } else {
-                "port:host:hostport"
-            }
-        ),
+    Ok((Some(&raw[1..end]), raw.get(end + 2..).unwrap_or("")))
+}
+
+const LOCAL_FORM: &str =
+    "-L wants [BIND:]PORT:HOST:PORT with HOST localhost (an IPv6 bind arrives bracketed)";
+const REMOTE_FORM: &str = "-R wants RPORT:HOST:TPORT (an IPv6 host arrives bracketed)";
+
+/// `-L [BIND:]PORT:HOST:PORT`, as the original parses it. A loopback far end
+/// records no target host (the row's default).
+fn parse_local_spec(raw: &str) -> Result<Value> {
+    let (lead, rest) = split_leading_host(raw, "L")?;
+    let f: Vec<&str> = rest.split(':').collect();
+    let (bind, listen, target, guest) = match (lead, f.as_slice()) {
+        (Some(h), [l, t, g]) => (Some(h), *l, *t, *g),
+        (Some(h), _) => bail!("{LOCAL_FORM}, got {h:?}:{rest}"),
+        (None, [l, t, g]) => (None, *l, *t, *g),
+        (None, [b, l, t, g]) => (Some(*b), *l, *t, *g),
+        (None, _) => bail!("{LOCAL_FORM}, got {rest:?}"),
+    };
+    let mut body = json!({
+        "direction": "forward",
+        "listen_port": spec_port(listen, "L")?,
+        "target_port": spec_port(guest, "L")?,
+    });
+    if let Some(b) = bind {
+        body["listen_host"] = json!(b);
+    }
+    if !["localhost", "127.0.0.1"].contains(&target) {
+        body["target_host"] = json!(target);
+    }
+    Ok(body)
+}
+
+/// `-R RPORT:HOST:TPORT`: the gateway listener and the daemon-side service.
+fn parse_remote_spec(raw: &str) -> Result<Value> {
+    let Some((first, rest)) = raw.split_once(':') else {
+        bail!("{REMOTE_FORM}, got {raw:?}");
+    };
+    let (lead, tail) = split_leading_host(rest, "R")?;
+    let (host, target) = match lead {
+        Some(h) => (h, tail),
+        None => {
+            let f: Vec<&str> = rest.split(':').collect();
+            let [h, t] = f.as_slice() else {
+                bail!("{REMOTE_FORM}, got {raw:?}");
+            };
+            (*h, *t)
+        }
     };
     Ok(json!({
-        "direction": direction, "listen_host": bind, "listen_port": lp,
-        "target_host": th, "target_port": tp, "label": label,
+        "direction": "remote",
+        "listen_port": spec_port(first, "R")?,
+        "target_host": host,
+        "target_port": spec_port(target, "R")?,
     }))
+}
+
+/// The request body for a proxy spec; `label` rides when given.
+fn proxy_spec(direction: &str, spec: &str, label: Option<String>) -> Result<Value> {
+    let mut body = if direction == "forward" {
+        parse_local_spec(spec)?
+    } else {
+        parse_remote_spec(spec)?
+    };
+    if let Some(l) = label {
+        body["label"] = json!(l);
+    }
+    Ok(body)
 }
 
 #[derive(Subcommand)]
@@ -1230,5 +1294,79 @@ mod pubkey_tests {
         assert!(one_pubkey_line("").is_err());
         assert!(one_pubkey_line("ssh-ed25519 AAAA\nssh-rsa BBBB\n").is_err());
         assert!(one_pubkey_line("garbage\n").is_err());
+    }
+}
+
+/// Same inputs and expected results as the original's `test_client_proxies.py`
+/// (spec grammar and the wire body of `proxy add`).
+#[cfg(test)]
+mod proxy_spec_tests {
+    use super::*;
+
+    fn err(r: Result<Value>) -> String {
+        r.unwrap_err().to_string()
+    }
+
+    #[test]
+    fn local_spec_forms() {
+        assert_eq!(
+            parse_local_spec("2201:localhost:22").unwrap(),
+            json!({"direction": "forward", "listen_port": 2201, "target_port": 22})
+        );
+        assert_eq!(
+            parse_local_spec("0.0.0.0:2201:127.0.0.1:22").unwrap(),
+            json!({"direction": "forward", "listen_host": "0.0.0.0", "listen_port": 2201, "target_port": 22})
+        );
+        assert_eq!(
+            parse_local_spec("[::1]:2201:localhost:22").unwrap(),
+            json!({"direction": "forward", "listen_host": "::1", "listen_port": 2201, "target_port": 22})
+        );
+        assert_eq!(
+            parse_local_spec("8080:db.internal:5432").unwrap(),
+            json!({"direction": "forward", "listen_port": 8080, "target_host": "db.internal", "target_port": 5432})
+        );
+    }
+
+    #[test]
+    fn remote_spec_forms() {
+        assert_eq!(
+            parse_remote_spec("9200:localhost:9200").unwrap(),
+            json!({"direction": "remote", "listen_port": 9200, "target_host": "localhost", "target_port": 9200})
+        );
+        assert_eq!(
+            parse_remote_spec("5432:db.internal:5432").unwrap()["target_host"],
+            "db.internal"
+        );
+        assert_eq!(
+            parse_remote_spec("80:[::1]:8080").unwrap()["target_host"],
+            "::1"
+        );
+        assert!(parse_remote_spec("9200").is_err());
+        assert!(parse_remote_spec("9200:db.internal").is_err());
+        assert!(parse_remote_spec("9200:db::5432").is_err());
+    }
+
+    #[test]
+    fn refused_shapes_and_ports() {
+        assert!(err(parse_local_spec("2201:localhost:70000")).contains("out of range"));
+        assert!(err(parse_local_spec("[::1]:2201:localhost:22:extra")).contains("wants"));
+        assert!(err(parse_local_spec("2201:localhost:22:x")).contains("wants ports"));
+        assert!(err(parse_local_spec("[::1:2201:localhost:22")).contains("bracket closed"));
+        assert!(err(parse_local_spec("0:localhost:22")).contains("out of range"));
+        assert!(err(parse_remote_spec("0:localhost:22")).contains("out of range"));
+    }
+
+    #[test]
+    fn add_body_carries_the_label() {
+        assert_eq!(
+            proxy_spec("forward", "2201:localhost:22", Some("ssh".into())).unwrap(),
+            json!({"direction": "forward", "listen_port": 2201, "target_port": 22, "label": "ssh"})
+        );
+        assert!(
+            proxy_spec("forward", "2201:localhost:22", None)
+                .unwrap()
+                .get("label")
+                .is_none()
+        );
     }
 }

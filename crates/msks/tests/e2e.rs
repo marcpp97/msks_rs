@@ -1291,3 +1291,403 @@ fn create_without_any_key_refuses_before_the_network() {
     );
     assert!(!ok && !err.contains("no identity configured"), "{err}");
 }
+
+// ---- Parity tests: the same inputs and expected results as the original's
+// ---- `test_clone_api.py` (see docs/test-parity.md), over the raw HTTP API.
+
+/// One raw API call over the daemon's unix socket: (status, JSON body).
+fn api(dir: &Path, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
+    let mut c = Command::new("curl");
+    c.args(["-s", "-w", "\n%{http_code}", "--unix-socket"])
+        .arg(dir.join("s.sock"))
+        .args(["-X", method, "-H", "content-type: application/json"]);
+    if let Some(b) = body {
+        c.args(["-d", b]);
+    }
+    c.arg(format!("http://localhost{path}"));
+    let o = c.output().unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let (b, code) = text.rsplit_once('\n').unwrap();
+    let v = serde_json::from_str(b).unwrap_or(serde_json::Value::Null);
+    (code.trim().parse().unwrap(), v)
+}
+
+const PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator@laptop";
+
+/// A kernel stub and a small qcow2 base in the daemon's directory (made once).
+fn base_files(dir: &Path) -> (String, String) {
+    let (k, r) = (dir.join("vmlinux"), dir.join("base.img"));
+    if !r.exists() {
+        assert!(
+            Command::new("qemu-img")
+                .args(["create", "-f", "qcow2"])
+                .arg(&r)
+                .arg("64M")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        std::fs::write(&k, b"k").unwrap();
+    }
+    (k.display().to_string(), r.display().to_string())
+}
+
+/// A source workspace with both disks present (small files).
+fn clone_source(dir: &Path, name: &str, extra: &str) -> serde_json::Value {
+    let (k, r) = base_files(dir);
+    let body = format!(
+        r#"{{"name":"{name}","kernel":"{k}","rootfs":"{r}","ssh_pubkey":"{PUBKEY}"{extra}}}"#
+    );
+    let (code, row) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
+    assert_eq!(code, 201, "{row}");
+    let id = row["id"].as_str().unwrap();
+    let ov = dir.join("vms").join(id).join("root.qcow2");
+    std::fs::create_dir_all(ov.parent().unwrap()).unwrap();
+    std::fs::write(&ov, b"overlay-bytes").unwrap();
+    std::fs::create_dir_all(dir.join("volumes")).unwrap();
+    std::fs::write(
+        dir.join("volumes").join(format!("{id}.ext4")),
+        b"volume-bytes",
+    )
+    .unwrap();
+    row
+}
+
+#[test]
+fn parity_clone_copies_both_disks_and_row() {
+    let d = start();
+    let dir = d.dir.path();
+    let row = clone_source(
+        dir,
+        "src",
+        r##","egress_mode":"static","egress_allowlist":[".debian.org"],"user_data":"#!/bin/sh\necho seeded","user":"alice","cpus":4,"mem_mib":4096"##,
+    );
+    let sid = row["id"].as_str().unwrap();
+    let (code, fresh) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{sid}/clone"),
+        Some(r#"{"name":"task-42"}"#),
+    );
+    assert_eq!(code, 201, "{fresh}");
+    assert_ne!(fresh["id"], row["id"]);
+    assert_eq!(fresh["name"], "task-42");
+    assert_eq!(fresh["status"], "created");
+    for f in [
+        "kernel",
+        "initrd",
+        "rootfs",
+        "cmdline",
+        "cpus",
+        "mem_mib",
+        "root_mib",
+        "home_mib",
+        "image_hash",
+        "egress",
+        "egress_mode",
+        "user_data",
+        "login_user",
+        "timezone",
+        "mounts",
+    ] {
+        assert_eq!(fresh[f], row[f], "{f}");
+    }
+    assert_eq!(fresh["egress_allowlist"], serde_json::json!([]));
+    let (a, b) = (
+        row["ssh_pubkey"].as_str().unwrap(),
+        fresh["ssh_pubkey"].as_str().unwrap(),
+    );
+    assert_eq!(
+        a.split_whitespace().take(2).collect::<Vec<_>>(),
+        b.split_whitespace().take(2).collect::<Vec<_>>()
+    );
+    assert!(b.ends_with("msks-client:task-42"), "{b}");
+    let fid = fresh["id"].as_str().unwrap();
+    let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
+    assert_eq!(
+        read(dir.join("vms").join(fid).join("root.qcow2")),
+        b"overlay-bytes"
+    );
+    assert_eq!(
+        read(dir.join("volumes").join(format!("{fid}.ext4"))),
+        b"volume-bytes"
+    );
+    assert_eq!(
+        read(dir.join("vms").join(sid).join("root.qcow2")),
+        b"overlay-bytes"
+    );
+    assert!(!dir.join("vms").join(fid).join("seed.img").exists());
+    assert_eq!(fresh["user_data"], "#!/bin/sh\necho seeded");
+}
+
+#[test]
+fn parity_clone_refusals() {
+    let d = start();
+    let dir = d.dir.path();
+    let row = clone_source(dir, "src", "");
+    let sid = row["id"].as_str().unwrap();
+    let url = format!("/api/v1/workspaces/{sid}/clone");
+    // A taken name: 409 "workspace exists".
+    let (c1, _) = api(dir, "POST", &url, Some(r#"{"name":"fork"}"#));
+    assert_eq!(c1, 201);
+    let (c2, v) = api(dir, "POST", &url, Some(r#"{"name":"fork"}"#));
+    assert_eq!(
+        (c2, v["detail"].as_str().unwrap()),
+        (409, "workspace exists")
+    );
+    // An unknown source: 404.
+    let (c, _) = api(
+        dir,
+        "POST",
+        "/api/v1/workspaces/nobody/clone",
+        Some(r#"{"name":"fork2"}"#),
+    );
+    assert_eq!(c, 404);
+    // Names ride the create grammar; a missing name is a schema refusal too.
+    for bad in ["", "-lead", "Upper", &"a".repeat(65), "under_score"] {
+        let (c, _) = api(dir, "POST", &url, Some(&format!(r#"{{"name":"{bad}"}}"#)));
+        assert_eq!(c, 422, "{bad}");
+    }
+    let (c, _) = api(dir, "POST", &url, Some("{}"));
+    assert_eq!(c, 422);
+    // A source whose volume file is missing is named, not silently blank.
+    std::fs::remove_file(dir.join("volumes").join(format!("{sid}.ext4"))).unwrap();
+    let (c, v) = api(dir, "POST", &url, Some(r#"{"name":"nofile"}"#));
+    assert!(c >= 500 || c == 409, "{c} {v}");
+    assert!(v["detail"].as_str().unwrap().contains("missing"), "{v}");
+}
+
+#[test]
+fn parity_clone_allowlist_leaves_or_copies() {
+    let d = start();
+    let dir = d.dir.path();
+    let row = clone_source(
+        dir,
+        "src",
+        r#","egress_mode":"static","egress_allowlist":[".debian.org"]"#,
+    );
+    let sid = row["id"].as_str().unwrap();
+    let url = format!("/api/v1/workspaces/{sid}/clone");
+    let (c, fresh) = api(dir, "POST", &url, Some(r#"{"name":"fork"}"#));
+    assert_eq!(c, 201, "{fresh}");
+    assert_eq!(fresh["egress_mode"], "static");
+    assert_eq!(fresh["egress_allowlist"], serde_json::json!([]));
+    assert_eq!(row["egress_allowlist"], serde_json::json!([".debian.org"]));
+    let (c, copied) = api(
+        dir,
+        "POST",
+        &url,
+        Some(r#"{"name":"fork2","copy_allowlist":true}"#),
+    );
+    assert_eq!(c, 201, "{copied}");
+    assert_eq!(
+        copied["egress_allowlist"],
+        serde_json::json!([".debian.org"])
+    );
+}
+
+// ---- test_proxy_api.py (create/refuse/duplicates/listing/delete) ----
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn plain_workspace(dir: &Path, name: &str, egress: bool) -> String {
+    let (k, r) = base_files(dir);
+    let body = format!(r#"{{"name":"{name}","kernel":"{k}","rootfs":"{r}","egress":{egress}}}"#);
+    let (c, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
+    assert_eq!(c, 201, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn parity_proxy_api_create_forward_on_a_stopped_workspace() {
+    let d = start();
+    let dir = d.dir.path();
+    let wid = plain_workspace(dir, "ws-a", true);
+    let body = format!(
+        r#"{{"direction":"forward","listen_port":{},"target_port":22}}"#,
+        free_port()
+    );
+    let (c, row) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{wid}/proxies"),
+        Some(&body),
+    );
+    assert_eq!(c, 200, "{row}");
+    // KNOWN DIVERGENCE (docs/test-parity.md): the original answers "listening"
+    // here (its listener dials through an ssh holder and refuses each
+    // connection until the workspace runs); msksd dials the guest's address
+    // itself, so without a running guest the row is "failed" with a reason.
+    assert_eq!(row["status"], "failed", "{row}");
+    assert!(
+        row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no running network"),
+        "{row}"
+    );
+    assert_eq!(row["listen_host"], "127.0.0.1");
+    assert!(row["target_host"].is_null(), "{row}");
+    let (_, listed) = api(
+        dir,
+        "GET",
+        &format!("/api/v1/workspaces/{wid}/proxies"),
+        None,
+    );
+    assert_eq!(listed[0]["status"], "failed");
+}
+
+#[test]
+fn parity_proxy_api_refusals() {
+    let d = start();
+    let dir = d.dir.path();
+    // A workspace without a NIC: 400 naming it.
+    let plain = plain_workspace(dir, "ws-plain", false);
+    let (c, v) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{plain}/proxies"),
+        Some(r#"{"direction":"forward","listen_port":2201,"target_port":22}"#),
+    );
+    assert_eq!(c, 400, "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("no NIC"), "{v}");
+
+    let wid = plain_workspace(dir, "ws-shape", true);
+    let url = format!("/api/v1/workspaces/{wid}/proxies");
+    // A forward row may carry a target host.
+    let (c, v) = api(
+        dir,
+        "POST",
+        &url,
+        Some(&format!(
+            r#"{{"direction":"forward","listen_port":{},"target_port":22,"target_host":"db.internal"}}"#,
+            free_port()
+        )),
+    );
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["target_host"], "db.internal");
+    // A remote row names no daemon-side listen host.
+    let (c, v) = api(
+        dir,
+        "POST",
+        &url,
+        Some(
+            r#"{"direction":"remote","listen_port":9200,"target_port":9200,"listen_host":"127.0.0.1"}"#,
+        ),
+    );
+    assert_eq!(c, 400, "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("listen_host"), "{v}");
+    // Schema refusals: bad direction, port 0.
+    let (c, _) = api(
+        dir,
+        "POST",
+        &url,
+        Some(r#"{"direction":"sideways","listen_port":1,"target_port":1}"#),
+    );
+    assert_eq!(c, 422);
+    let (c, _) = api(
+        dir,
+        "POST",
+        &url,
+        Some(r#"{"direction":"remote","listen_port":0,"target_port":1}"#),
+    );
+    assert_eq!(c, 422);
+}
+
+#[test]
+fn parity_proxy_api_duplicate_binds_and_delete() {
+    let d = start();
+    let dir = d.dir.path();
+    let first = plain_workspace(dir, "ws-one", true);
+    let second = plain_workspace(dir, "ws-two", true);
+    let port = free_port();
+    let body = format!(r#"{{"direction":"forward","listen_port":{port},"target_port":22}}"#);
+    let (c, created) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{first}/proxies"),
+        Some(&body),
+    );
+    assert_eq!(c, 200, "{created}");
+    // A forward bind is daemon-wide: the identical spec returns the standing row.
+    let (c, dup) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{second}/proxies"),
+        Some(&body),
+    );
+    assert_eq!(c, 200, "{dup}");
+    assert_eq!(dup["id"], created["id"]);
+    // A different spec on the same bind: 409.
+    let other = format!(r#"{{"direction":"forward","listen_port":{port},"target_port":80}}"#);
+    let (c, _) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{second}/proxies"),
+        Some(&other),
+    );
+    assert_eq!(c, 409);
+    // A remote bind is its own tap: the same port elsewhere is another listener.
+    let rem = format!(r#"{{"direction":"remote","listen_port":{port},"target_port":22}}"#);
+    let (c, _) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{second}/proxies"),
+        Some(&rem),
+    );
+    assert_eq!(c, 200);
+    let rem2 = format!(r#"{{"direction":"remote","listen_port":{port},"target_port":80}}"#);
+    let (c, _) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{second}/proxies"),
+        Some(&rem2),
+    );
+    assert_eq!(c, 409);
+    // Daemon-wide listing and delete.
+    let third = plain_workspace(dir, "ws-rm", true);
+    let (c, row) = api(
+        dir,
+        "POST",
+        &format!("/api/v1/workspaces/{third}/proxies"),
+        Some(r#"{"direction":"remote","listen_port":9200,"target_port":9200,"label":"es"}"#),
+    );
+    assert_eq!(c, 200, "{row}");
+    let (_, all) = api(dir, "GET", "/api/v1/proxies", None);
+    assert!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == row["id"] && r["label"] == "es"),
+        "{all}"
+    );
+    let (c, _) = api(
+        dir,
+        "DELETE",
+        &format!("/api/v1/workspaces/{third}/proxies/999"),
+        None,
+    );
+    assert_eq!(c, 404);
+    let pid = row["id"].as_i64().unwrap();
+    let (c, _) = api(
+        dir,
+        "DELETE",
+        &format!("/api/v1/workspaces/{third}/proxies/{pid}"),
+        None,
+    );
+    assert!(c == 200 || c == 204, "{c}");
+    let (_, all) = api(
+        dir,
+        "GET",
+        &format!("/api/v1/workspaces/{third}/proxies"),
+        None,
+    );
+    assert_eq!(all, serde_json::json!([]));
+}

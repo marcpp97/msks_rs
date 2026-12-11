@@ -14,7 +14,13 @@ Fuente de verdad: [`test-parity.tsv`](test-parity.tsv) (columnas `pyfile pytests
 | interno, N/A | 22 | 229 |
 | fuera de alcance | 61 | 2235 |
 
-Aplicables con tests Rust mapeados: **63 de 70**; sin ninguno («falta»): **7**.
+Aplicables con tests Rust mapeados: **66 de 70**; sin ninguno («falta»): **4**.
+
+## Divergencias conocidas (descubiertas al escribir los tests)
+
+- `test_proxy_api::test_create_forward_on_stopped_workspace`: el original responde `listening` para un `-L` en un workspace parado; `msksd` responde `failed` con motivo («no running network»), porque marca el destino por la dirección del guest y no por un holder ssh. El test Rust `parity_proxy_api_create_forward_on_a_stopped_workspace` afirma la conducta de Rust, no la de Python.
+- `msks proxy add`: antes aceptaba menos formas que el original (sin IPv6 entre corchetes, sin rango de puertos, enviaba siempre `target_host`). Ahora sigue su gramática y sus mensajes; un destino `localhost`/`127.0.0.1` no viaja en el cuerpo.
+- No portados aún (siguen en «falta»): `agent-card`, tabla de `client_tabular`, websockets `console` y `forward` por API (los cubre el e2e de CLI, no su detalle).
 
 ## Por fichero
 
@@ -35,7 +41,7 @@ Aplicables con tests Rust mapeados: **63 de 70**; sin ninguno («falta»): **7**
 | test_client_dictate.py | 33 | fuera de alcance | dictado, fuera de alcance | — |
 | test_client_forward.py | 37 | aplicable | cliente forward | `msksd:bins:forward::` |
 | test_client_gui.py | 19 | fuera de alcance | GUI Qt; la GUI Rust usa iced | — |
-| test_client_proxies.py | 15 | aplicable | ordenes proxy | **falta** |
+| test_client_proxies.py | 15 | aplicable | ordenes proxy: gramatica -L/-R y cuerpo del add | `msks:bins:proxy_spec_tests` |
 | test_client_reinvoke.py | 12 | interno, N/A | re-invocacion del proceso Python | — |
 | test_client_rsync.py | 33 | aplicable | msks rsync | `msks:bins:ssh::` |
 | test_client_screenshot.py | 80 | fuera de alcance | screenshot, diferido (necesita pantalla) | — |
@@ -45,7 +51,7 @@ Aplicables con tests Rust mapeados: **63 de 70**; sin ninguno («falta»): **7**
 | test_client_tabular.py | 8 | aplicable | salida en tabla | **falta** |
 | test_client_transfer.py | 25 | aplicable | export/import de workspace | `msks:bins:bundle::` |
 | test_client_unlock.py | 28 | aplicable | flujo de unlock de secretos | `msks:bins:secret::` |
-| test_clone_api.py | 24 | aplicable | API de clonado | **falta** |
+| test_clone_api.py | 24 | aplicable | API de clonado | `msks:e2e:parity_clone` |
 | test_config.py | 103 | aplicable | config YAML del demonio | `msks-core:lib:config::` |
 | test_conformance.py | 42 | aplicable | image check | `msks:e2e:image_check` |
 | test_consent_coordinator.py | 36 | aplicable | motor de consentimiento | `msksd:bins:consent::` |
@@ -153,7 +159,7 @@ Aplicables con tests Rust mapeados: **63 de 70**; sin ninguno («falta»): **7**
 | test_pkg_mirror.py | 11 | interno, N/A | espejo nix del wheel Python | — |
 | test_probe.py | 16 | aplicable | servicio probe | `msksd:bins:interceptor::https_probe` |
 | test_proxies.py | 26 | aplicable | proxies -L/-R | `msksd:bins:proxies::` |
-| test_proxy_api.py | 17 | aplicable | API de proxies | **falta** |
+| test_proxy_api.py | 17 | aplicable | API de proxies | `msks:e2e:parity_proxy_api` |
 | test_pytest_timeout_config.py | 5 | interno, N/A | config de pytest | — |
 | test_release_scripts.py | 9 | interno, N/A | scripts de release Python | — |
 | test_reload.py | 10 | interno, N/A | watcher de recarga de desarrollo Python | — |
