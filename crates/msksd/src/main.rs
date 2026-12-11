@@ -152,7 +152,11 @@ async fn main() -> Result<()> {
                 uninstall,
                 user: user.or_else(|| std::env::var("SUDO_USER").ok()),
                 uplink: uplink.or_else(host::detect_uplink),
-                install_dir: "/usr/local/bin".into(),
+                // Run from a system bin directory (package, install.sh): stay there.
+                install_dir: match std::path::Path::new(&exe).parent().and_then(|p| p.to_str()) {
+                    Some(d @ ("/usr/bin" | "/usr/local/bin")) => d.into(),
+                    _ => "/usr/local/bin".into(),
+                },
             };
             let steps = host::plan(&host::RealHost, &opts, &exe, have_ch);
             host::execute(&steps, root.as_deref(), dry_run)?;

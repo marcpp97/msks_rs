@@ -520,11 +520,16 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(argv(&["usermod", "-aG", &format!("{ACCESS_GROUP},kvm"), u]));
     }
     let dest = format!("{}/msksd", o.install_dir);
-    v.push(argv(&["install", "-m", "0755", current_exe, &dest]));
+    // Already installed there (a package, or install.sh): nothing to copy, and
+    // `install` refuses to copy a file onto itself.
+    if current_exe != dest {
+        v.push(argv(&["install", "-m", "0755", current_exe, &dest]));
+    }
     if let Some(client) = Path::new(current_exe)
         .parent()
         .map(|p| p.join("msks"))
         .filter(|p| p.is_file())
+        .filter(|p| p.display().to_string() != format!("{}/msks", o.install_dir))
     {
         v.push(argv(&[
             "install",
@@ -807,6 +812,24 @@ mod tests {
         };
         assert!(wrote(&plan(&h, &o, "x", true)));
         assert!(!wrote(&plan(&Fake::default(), &o, "x", true)));
+    }
+
+    #[test]
+    fn setup_does_not_copy_a_binary_onto_itself() {
+        let h = Fake::default();
+        let o = SetupOpts {
+            install_dir: "/usr/bin".into(),
+            ..Default::default()
+        };
+        let copies = |exe: &str| {
+            plan(&h, &o, exe, true)
+                .iter()
+                .filter(|s| matches!(s, Step::Run(a) if a.first().map(String::as_str) == Some("install")
+                    && a.last().map(String::as_str) == Some("/usr/bin/msksd")))
+                .count()
+        };
+        assert_eq!(copies("/usr/bin/msksd"), 0);
+        assert_eq!(copies("/tmp/build/msksd"), 1);
     }
 
     #[test]
