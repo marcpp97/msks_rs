@@ -18,10 +18,16 @@ done
 # /home by label (the daemon formats the volume `msks-home`); nofail semantics.
 h=$(findfs LABEL=msks-home 2>/dev/null) && mount -o noatime "$h" /home 2>/dev/null
 
+# The NIC may appear a moment after modprobe: wait up to 3 s for one.
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  ls /sys/class/net | grep -qv '^lo$' && break
+  sleep 0.2
+done
 for i in /sys/class/net/*; do
   n=${i##*/}
   case $n in lo) continue ;; esac
-  udhcpc -i "$n" -b -q -s /usr/share/udhcpc/msks.script >/dev/null 2>&1 &
+  ip link set "$n" up
+  udhcpc -i "$n" -b -q -s /usr/share/udhcpc/msks.script >>/run/udhcpc.log 2>&1 &
 done
 
 # One ed25519 host key, made on the workspace's own overlay at first boot

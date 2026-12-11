@@ -101,20 +101,26 @@ for _ in $(seq 1 600); do
 done
 T2=$(now)
 if [ "$OK" != 1 ]; then
+  gip=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/msksd.log" | grep -o 'guest="*[0-9.]*' | head -n1 | tr -d 'guest="')
+  echo "---- direct probe of $gip:22 from the host side (socat, 3 s)" >&2
+  { echo | socat -T3 - "TCP:$gip:22" 2>&1 | head -c 120; echo "(socat done)"; } >&2 || true
+  ip addr show 2>&1 | grep -E "^[0-9]+: msks|inet 172" >&2 || true
+  ip neigh show 2>&1 | head -n 5 >&2 || true
   echo "---- last 'msks ssh -v' stderr" >&2; tail -n 40 "$WORK/ssh.err" >&2 || true
   # The guest's serial shell is root: ask it what the seed left behind.
   echo "---- guest diagnostics (typed on its console)" >&2
   mark=$(wc -c <"$WORK/console.log")
   {
-    echo 'echo DIAG-BEGIN'
-    echo 'grep msks /etc/passwd; grep "^msks:" /etc/shadow | cut -c1-12; ls -ld /home /home/msks /home/msks/.ssh /root/.ssh'
-    echo 'ls -l /home/msks/.ssh /root/.ssh; cat /home/msks/.ssh/authorized_keys; mount | grep -E " /home | / "'
-    echo 'sshd -T 2>&1 | grep -iE "^(authorizedkeysfile|permitrootlogin|pubkeyauth|passwordauth|usepam|allowusers|hostkey) "'
-    echo 'ls -l /etc/ssh/ssh_host_* /run/ud /var/lib/cloud/scripts/per-boot /var/lib/msks; cat /var/lib/msks/instance-id'
-    echo 'head -n 80 /run/ud/00; ip addr show eth0 | head -n 4'
-    echo 'echo DIAG-END'
+    echo 'echo DIAG-""BEGIN'
+    echo 'ip addr show; ip route; cat /run/udhcpc.log; cat /etc/resolv.conf; ls /sys/class/net'
+    echo 'lsmod | head -n 20; dmesg | grep -iE "virtio|eth0|net" | tail -n 15'
+    echo "sshd -T 2>&1 | grep -iE '^(authorizedkeysfile|permitrootlogin|pubkeyauth|passwordauth|usepam|allowusers|hostkey) '"
+    echo 'grep msks /etc/passwd; ls -ld /home /home/msks /home/msks/.ssh; mount | grep -E " /home | / "'
+    echo 'ls -l /etc/ssh/ssh_host_* /run/ud /var/lib/msks; cat /var/lib/msks/instance-id'
+    echo 'head -n 60 /run/ud/00'
+    echo 'echo DIAG-""END'
   } >>"$WORK/console-in"
-  for _ in $(seq 1 20); do tail -c +$((mark + 1)) "$WORK/console.log" | grep -q DIAG-END && break; sleep 0.5; done
+  for _ in $(seq 1 20); do tail -c +$((mark + 1)) "$WORK/console.log" | grep -q '^DIAG-END' && break; sleep 0.5; done
   tail -c +$((mark + 1)) "$WORK/console.log" >&2 || true
   fail "msks ssh never worked within 120 s"
 fi
