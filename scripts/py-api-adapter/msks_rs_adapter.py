@@ -105,13 +105,13 @@ class RustTransport(httpx.AsyncBaseTransport):
             except ValueError:
                 pass
         headers = [
-            (k, v) for k, v in request.headers.raw if k.lower() != b"host"
+            (k, v) for k, v in request.headers.raw if k.lower() not in (b"host", b"content-length")
         ]
         forwarded = httpx.Request(
             request.method,
             request.url.copy_with(scheme="https", host="127.0.0.1", port=self._port),
             headers=headers,
-            content=body,
+            content=body,  # httpx sets the Content-Length of the rewritten body
         )
         return await self._inner.handle_async_request(forwarded)
 
