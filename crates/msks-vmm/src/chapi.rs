@@ -49,6 +49,36 @@ impl CloudHypervisorApi {
         Ok(v.unwrap_or(Value::Null))
     }
 
+    /// `PUT vm.pause`: stop the vCPUs (needed before a snapshot). Spike: used
+    /// by `scripts/snapshot-spike.sh`'s design in `docs/snapshot-design.md`;
+    /// the daemon does not call it yet.
+    pub async fn pause(&self) -> Result<()> {
+        self.request("PUT", "vm.pause", None).await.map(|_| ())
+    }
+
+    /// `PUT vm.resume`.
+    pub async fn resume(&self) -> Result<()> {
+        self.request("PUT", "vm.resume", None).await.map(|_| ())
+    }
+
+    /// `PUT vm.snapshot` of a paused VM into the directory `dir` (config,
+    /// state and memory ranges). Not run against a real cloud-hypervisor yet.
+    pub async fn snapshot(&self, dir: &Path) -> Result<()> {
+        let body = serde_json::json!({"destination_url": format!("file://{}", dir.display())});
+        self.request("PUT", "vm.snapshot", Some(&body))
+            .await
+            .map(|_| ())
+    }
+
+    /// `PUT vm.restore` on a fresh, not-yet-created cloud-hypervisor process
+    /// (the alternative is `--restore source_url=file://DIR` at spawn).
+    pub async fn restore(&self, dir: &Path) -> Result<()> {
+        let body = serde_json::json!({"source_url": format!("file://{}", dir.display())});
+        self.request("PUT", "vm.restore", Some(&body))
+            .await
+            .map(|_| ())
+    }
+
     /// Press the guest's power button (clean shutdown; `vm.shutdown` is hard).
     pub async fn power_button(&self) -> Result<()> {
         self.request("PUT", "vm.power-button", None)

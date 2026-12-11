@@ -1,0 +1,60 @@
+# Snapshot and restore (design; spike not run)
+
+Goal: `msks suspend <ws>` / `msks resume <ws>` that returns a workspace to the
+exact state it had (processes, memory) in well under the cold boot time
+(Alpine ~1.4 s to ssh, Debian ~8 s). Also the base of fast "warm" sandboxes.
+
+## What cloud-hypervisor offers (v54, read in its docs, not run here)
+
+- `PUT vm.pause`, then `PUT vm.snapshot {"destination_url":"file:///dir"}`
+  writes `config.json`, `state.json` and `memory-ranges` (the whole guest RAM).
+- Restore: a fresh process with `--restore source_url=file:///dir`
+  (or `PUT vm.restore`), then `PUT vm.resume`.
+- The API client side is in `msks-vmm::chapi` (`pause`, `resume`, `snapshot`,
+  `restore`); nothing in the daemon calls it yet.
+
+## Constraints that shape the design
+
+1. **The disks must not change between snapshot and restore.** The root qcow2
+   overlay and the home image are part of the guest's state. Resume is only
+   valid if both are byte-identical; so a snapshot records their size+mtime and
+   a sha256 of the qcow2 header, and `resume` refuses if they differ. Editing a
+   stopped workspace's disk (`home import`, `root import`) deletes its snapshot.
+2. **Network state:** the tap name, MACs and the /30 are fixed per workspace in
+   msksd, so a restored guest sees the same NIC. The tap must exist before
+   restore (same code path as `start`). Connections open at suspend time are
+   dead; the guest's TCP stacks recover or reset.
+3. **Clock:** the guest clock lags by the suspended time. After resume run
+   `date -s @<host epoch>` through the seed channel or rely on kvm-clock; to be
+   measured.
+4. **Balloon / memory:** a snapshot writes all guest RAM, not just RSS. With
+   `drop_caches` and the balloon the file is smaller; measure `snapshot-dir-mib`.
+   Memory file is a plain file: compress (zstd) only if disk-bound; page-in on
+   demand is cloud-hypervisor's behaviour with a `memory-ranges` file mapping.
+5. **virtiofs shares** need virtiofsd running again with the same socket; the
+   restore must start virtiofsd before cloud-hypervisor, as `start` does.
+6. **Secrets:** unchanged. The guest only ever holds sentinels; the keys live in
+   the daemon. A snapshot therefore contains no real secret value.
+
+## Proposed API (not implemented)
+
+- `POST /api/v1/workspaces/{id}/suspend`: pause, snapshot into
+  `<state_dir>/workspaces/<id>/snapshot/`, stop the process, status
+  `suspended`. Owner-checked like `stop`.
+- `POST /api/v1/workspaces/{id}/start`: if a valid snapshot exists, restore
+  instead of cold boot (flag `?cold=1` forces a cold boot and drops it).
+- `DELETE` of the workspace removes the snapshot. `msks df` counts it.
+- Client: `msks suspend`, `msks resume` (alias of `start`).
+
+## The spike
+
+`scripts/snapshot-spike.sh` boots a net-less guest that prints `tick <uptime>`,
+snapshots it, restores it in a new process and checks the uptime continued. It
+prints `PERF cold-boot-s`, `snapshot-s`, `snapshot-dir-mib`,
+`restore-to-running-s`, `restore-to-tick-s`. Decision rule: implement the API
+if `restore-to-tick-s` is below a third of `cold-boot-s` and the dir is below
+the guest RAM; otherwise drop it and keep fast cold boots.
+
+Unknowns the spike answers: whether v54 accepts `--restore` together with the
+original disk paths unchanged, whether the serial file path in the snapshot
+config is reused (the script assumes it), and the real sizes and times.
