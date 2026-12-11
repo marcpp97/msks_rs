@@ -32,16 +32,21 @@ apt-get install -y -qq --no-install-recommends python3 >/dev/null
 echo "== build virtiofsd-as against the fake virtiofsd path"
 mkdir -p /usr/libexec
 cat >/usr/libexec/virtiofsd <<'EOF'
-#!/bin/sh
-{
-  echo "uid=$(id -u) euid=$(id -u) gid=$(id -g) groups=[$(id -G)]"
-  grep -E '^(Uid|Gid|Groups|CapInh|CapPrm|CapEff|CapBnd|NoNewPrivs):' /proc/self/status
-  fds=""; for f in /proc/$$/fd/*; do fds="$fds ${f##*/}"; done
-  echo "fds=${fds# }"
-  echo "env=$(env | tr '\n' ' ')"
-  echo "argv=$*"
-} >/tmp/fake.out 2>&1
-chmod 644 /tmp/fake.out
+#!/usr/bin/python3 -S
+# Not a shell: nothing here opens extra fds or adds PWD/_ to the environment.
+import os, sys
+out = ["uid=%d euid=%d gid=%d groups=[%s]" % (os.getuid(), os.geteuid(), os.getgid(), " ".join(map(str, os.getgroups())))]
+for l in open("/proc/self/status"):
+    if l.split(":")[0] in ("Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapBnd", "NoNewPrivs"):
+        out.append(l.rstrip("\n"))
+fds = [int(f) for f in os.listdir("/proc/self/fd")]  # includes the listing's own fd, closed by now
+fds = sorted(f for f in fds if os.path.exists("/proc/self/fd/%d" % f))
+out.append("fds=" + " ".join(map(str, fds)))
+# Python itself may add LC_CTYPE (locale coercion): not the helper's doing.
+out.append("env=" + " ".join("%s=%s" % kv for kv in os.environ.items() if kv[0] != "LC_CTYPE") + " ")
+out.append("argv=" + " ".join(sys.argv[1:]))
+open("/tmp/fake.out", "w").write("\n".join(out) + "\n")
+os.chmod("/tmp/fake.out", 0o644)
 EOF
 chmod 755 /usr/libexec/virtiofsd
 cd /tmp && rm -rf src && mkdir src && cp -a /src/Cargo.toml /src/Cargo.lock /src/crates src/ 2>/dev/null || true

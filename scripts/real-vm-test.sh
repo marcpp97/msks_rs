@@ -236,7 +236,7 @@ python3 "$WORK/fake_llm.py" >/dev/null 2>&1 &
 
 step "start msksd (unix socket only)"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
-MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor MSKSD_MOUNT_HOST_ROOTS="[\"$WORK\"]" \
+MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor MSKSD_VIRTIOFSD=/usr/libexec/virtiofsd MSKSD_MOUNT_HOST_ROOTS="[\"$WORK\"]" \
 MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
 MSKSD_LLM_MODELS='openai/fakegpt:http://127.0.0.1:9777/v1:sk-realkey-123' \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
