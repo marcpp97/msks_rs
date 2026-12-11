@@ -29,6 +29,7 @@ apt-get install -y -qq --no-install-recommends python3 python3-venv python3-pip 
 export CARGO_HOME=/cache/cargo-parity CARGO_TARGET_DIR=/cache/target-parity
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-1} CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+# The adapter makes a qcow2 base image with qemu-img (qemu-utils, installed above).
 rm -rf /tmp/src && mkdir /tmp/src && cp -a /src/Cargo.toml /src/Cargo.lock /src/crates /tmp/src/
 cd /tmp/src
 hash=$(git -C /src rev-parse --short HEAD 2>/dev/null || echo nohash)
@@ -55,7 +56,8 @@ for f in $files; do
   [ -f "$p" ] || { printf '%-28s missing\n' "$f"; continue; }
   timeout 900 python -m pytest -p msks_rs_adapter -o addopts="" -q --timeout=60 -p no:cacheprovider "$p" >>"$log" 2>&1 || true
   line=$(tail -1 "$log")
-  pass=$(echo "$line" | grep -o '[0-9]* passed' | cut -d' ' -f1); fail=$(echo "$line" | grep -o '[0-9]* failed' | cut -d' ' -f1); err=$(echo "$line" | grep -o '[0-9]* error' | cut -d' ' -f1)
+  # grep exits 1 on no match, which `set -e` + pipefail would turn into a silent exit.
+  pass=$(echo "$line" | grep -o '[0-9]* passed' | cut -d' ' -f1 || true); fail=$(echo "$line" | grep -o '[0-9]* failed' | cut -d' ' -f1 || true); err=$(echo "$line" | grep -o '[0-9]* error' | cut -d' ' -f1 || true)
   printf '%-28s %7s %7s %7s\n' "$f" "${pass:-0}" "${fail:-0}" "${err:-0}"
 done
 echo "log: $log"

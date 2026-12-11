@@ -23,8 +23,22 @@ import tempfile
 import time
 
 import httpx
+import json
 
 TOKEN = os.environ.get("MSKS_ADAPTER_TOKEN", "test-token")
+
+
+def _swap_paths(node, mapping):
+    """The tests name the guest files ``/k`` and ``/r`` because the Python
+    stub microvm never opens them; msksd does, so those two strings become
+    real (tiny) files wherever they appear in a JSON body."""
+    if isinstance(node, str):
+        return mapping.get(node, node)
+    if isinstance(node, list):
+        return [_swap_paths(v, mapping) for v in node]
+    if isinstance(node, dict):
+        return {k: _swap_paths(v, mapping) for k, v in node.items()}
+    return node
 
 
 def _free_port() -> int:
@@ -41,12 +55,21 @@ class RustTransport(httpx.AsyncBaseTransport):
         self._proc: subprocess.Popen | None = None
         self._inner: httpx.AsyncHTTPTransport | None = None
         self._port = 0
+        self._paths: dict[str, str] = {}
 
     def _start(self) -> None:
         if self._proc is not None:
             return
         self._dir = tempfile.mkdtemp(prefix="msks-adapter-")
         self._port = _free_port()
+        kernel = os.path.join(self._dir, "vmlinux")
+        rootfs = os.path.join(self._dir, "base.img")
+        with open(kernel, "wb") as f:
+            f.write(b"k")
+        subprocess.run(
+            ["qemu-img", "create", "-q", "-f", "qcow2", rootfs, "64M"], check=True
+        )
+        self._paths = {"/k": kernel, "/r": rootfs}
         env = dict(
             os.environ,
             MSKSD_STATE_DIR=self._dir,
@@ -76,6 +99,11 @@ class RustTransport(httpx.AsyncBaseTransport):
         self._start()
         assert self._inner is not None
         body = await request.aread()
+        if body and "json" in request.headers.get("content-type", ""):
+            try:
+                body = json.dumps(_swap_paths(json.loads(body), self._paths)).encode()
+            except ValueError:
+                pass
         headers = [
             (k, v) for k, v in request.headers.raw if k.lower() != b"host"
         ]
