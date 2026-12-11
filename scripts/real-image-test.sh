@@ -96,11 +96,28 @@ msks start imgtest | grep -q running || fail "start"
 T1=$(now)
 OK=0
 for _ in $(seq 1 600); do
-  if timeout 5 "$BIN/msks" ssh imgtest -o BatchMode=yes -o ConnectTimeout=2 true >/dev/null 2>&1; then OK=1; break; fi
+  if timeout 5 "$BIN/msks" ssh imgtest -v -o BatchMode=yes -o ConnectTimeout=2 true >/dev/null 2>"$WORK/ssh.err"; then OK=1; break; fi
   sleep 0.2
 done
 T2=$(now)
-[ "$OK" = 1 ] || fail "msks ssh never worked within 120 s"
+if [ "$OK" != 1 ]; then
+  echo "---- last 'msks ssh -v' stderr" >&2; tail -n 40 "$WORK/ssh.err" >&2 || true
+  # The guest's serial shell is root: ask it what the seed left behind.
+  echo "---- guest diagnostics (typed on its console)" >&2
+  mark=$(wc -c <"$WORK/console.log")
+  {
+    echo 'echo DIAG-BEGIN'
+    echo 'grep msks /etc/passwd; grep "^msks:" /etc/shadow | cut -c1-12; ls -ld /home /home/msks /home/msks/.ssh /root/.ssh'
+    echo 'ls -l /home/msks/.ssh /root/.ssh; cat /home/msks/.ssh/authorized_keys; mount | grep -E " /home | / "'
+    echo 'sshd -T 2>&1 | grep -iE "^(authorizedkeysfile|permitrootlogin|pubkeyauth|passwordauth|usepam|allowusers|hostkey) "'
+    echo 'ls -l /etc/ssh/ssh_host_* /run/ud /var/lib/cloud/scripts/per-boot /var/lib/msks; cat /var/lib/msks/instance-id'
+    echo 'head -n 80 /run/ud/00; ip addr show eth0 | head -n 4'
+    echo 'echo DIAG-END'
+  } >>"$WORK/console-in"
+  for _ in $(seq 1 20); do tail -c +$((mark + 1)) "$WORK/console.log" | grep -q DIAG-END && break; sleep 0.5; done
+  tail -c +$((mark + 1)) "$WORK/console.log" >&2 || true
+  fail "msks ssh never worked within 120 s"
+fi
 echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-ssh-ready-s=$(elapsed "$T2" "$T0") (256 MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
 sh_() { timeout 30 "$BIN/msks" ssh imgtest -o BatchMode=yes "$@"; }
 echo "guest: $(sh_ 'uname -r; hostname')"

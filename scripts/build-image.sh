@@ -79,7 +79,7 @@ chroot "$ROOT" /bin/sh -c 'passwd -d root >/dev/null 2>&1 || true'
 chroot "$ROOT" /bin/sh -c 'grep -q "^wheel:" /etc/group || addgroup -S wheel; addgroup -g 1000 msks; adduser -D -u 1000 -G msks -s /bin/sh msks; addgroup msks wheel'
 # sshd refuses locked ("!") accounts even for keys; "*" is no password, not locked.
 sed -i 's/^\(msks:\)[^:]*:/\1*:/' "$ROOT/etc/shadow"
-mkdir -p "$ROOT/home" "$ROOT/var/lib/msks" "$ROOT/var/lib/cloud/scripts/per-boot"
+mkdir -p "$ROOT/etc/skel" "$ROOT/home" "$ROOT/var/lib/msks" "$ROOT/var/lib/cloud/scripts/per-boot"
 
 if [ -f "$R/post.sh" ]; then
   echo "== post.sh"
