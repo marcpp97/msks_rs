@@ -396,6 +396,14 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 - `scripts/py-api-adapter/`: la suite de API del original contra `msksd` (sin ejecutar).
 - `images/dev` con gh, pip, uv, tmux, unzip, file, procps (sin construir).
 
+**Cifras reales (KVM, copias `git archive` del coordinador, 12/2026):**
+- `real-vm-test.sh` sobre 543872f (virtiofs con `chroot`, sin `CAP_SYS_ADMIN`): PASS completo, virtiofs incluido (virtiofsd 1.13.2 de trixie, sha256 `477d185c…efc7b`, ya fijado por defecto). PERF: start-call 0,20 s, guest-up 0,72 s, RSS cloud-hypervisor 78 MiB, msksd 28 MiB, parada limpia 2,13 s. Balloon: reposo 72 MiB, tocado 198 MiB, 20 s tras liberar 74 MiB. La variante `namespace` no se lanzó (se descartó `CAP_SYS_ADMIN`).
+- `alpine-dev` (1779a96): build OK, 358 MiB `.tar.zst`, rootfs 1445 MiB, kernel 6.12.121-0-virt. RSS CH parado + dropcaches 247 MiB; compilación 300 ficheros ×2 (1 vCPU) 14,55 s; guest en reposo `used`=36 MiB. ssh-ready 3,53 s en la primera pasada y 1,45 s con `balloon=false` (ruido o zram en segundo plano: el zram arranca ahora 10 s después del boot, 3dba9f3; falta repetir 3 pasadas).
+- Carga hambrienta (3 `gcc -O2`, guest 256 MiB, 1 vCPU): sin zram, gcc2 rc=1 (OOM del guest, MemAvailable mín 17 MiB, 40,97 s); con zram rc=0 los tres, mín 10 MiB, 54,7 s; igual con `MSKSD_BALLOON=false`: el balloon no es la causa. RSS tras balloon asentado 217 MiB. Falta confirmar `/proc/swaps` y `dmesg` (el test ya los imprime) y arreglado el enlace del test (un solo `main`).
+- `parity-run.sh`: pass=69, FAIL=0, missing=0, n/a=22, out-of-scope=62.
+- `py-api-adapter/run.sh`: falló al instalar las dependencias (el original exige Python ≥3.14; la imagen traía 3.11); ahora usa `uv` + Python 3.14 (3dba9f3), sin ejecutar.
+- Dependencias: `cargo tree -d` solo muestra versiones duplicadas que arrastra `age` (rand 0.8/0.9, base64 0.21/0.22, getrandom, digest…) y rustix/linux-raw-sys; no hay recorte barato. `tokio` con `full` solo añade `parking_lot`; no compensa tocarlo. Binario release (7,1/15,3 MiB) sin cambio.
+
 **Diferido:** snapshot/restore de cloud-hypervisor (necesita spike en KVM; el disco no puede cambiar entre snapshot y restauración); `template save`/`port` como alias; `mcp`/`skills`/`kit`/`env`.
 **Sin probar:** `install.sh`, `.deb` (postinst/prerm), rpm, Nix, perfil `dist`, `msks run` en un guest real, adaptador de Python, build de `dev`.
 
