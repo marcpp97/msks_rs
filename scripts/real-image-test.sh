@@ -136,14 +136,28 @@ echo "home mounted: $(sh_ 'mount | grep -c " /home " || true')"
 echo "sudo without password: $(sh_ 'sudo -n true && echo yes || echo no')"
 tools=${IMAGE_TOOLS:-}
 [ -n "$tools" ] || { [ "$recipe" = dev ] && tools="git grep rg curl jq node npm docker claude gcc make python3 bash"; }
-[ -n "$tools" ] || tools="sh grep sed awk ssh rsync"
+[ -n "$tools" ] || tools="sh grep sed awk rsync"
 for t in $tools; do
   if sh_ "command -v $t" >/dev/null 2>&1; then echo "tool ok: $t"; else echo "tool MISSING: $t"; fi
 done
 
 step "graceful stop"
 TS=$(now)
-msks stop imgtest | grep -q stopped || fail "stop"
+if ! msks stop imgtest 2>"$WORK/stop.err" | grep -q stopped; then
+  echo "---- msks stop stderr" >&2; cat "$WORK/stop.err" >&2 || true
+  echo "---- guest power-button diagnostics (typed on its console)" >&2
+  mark=$(wc -c <"$WORK/console.log")
+  {
+    echo 'echo DIAG-""BEGIN'
+    echo 'ps | grep -i acpi; ls -l /sbin/acpid /dev/input; cat /proc/bus/input/devices'
+    echo 'lsmod | grep -E "button|evdev"; dmesg | grep -iE "acpi|button|power" | tail -n 15'
+    echo 'cat /etc/acpid.conf /etc/acpi/power.sh; ls -l /etc/acpi'
+    echo 'echo DIAG-""END'
+  } >>"$WORK/console-in"
+  for _ in $(seq 1 20); do tail -c +$((mark + 1)) "$WORK/console.log" | grep -q '^DIAG-END' && break; sleep 0.5; done
+  tail -c +$((mark + 1)) "$WORK/console.log" >&2 || true
+  fail "stop"
+fi
 echo "PERF image-graceful-stop-s=$(elapsed "$(now)" "$TS")"
 msks rm imgtest | grep -q deleted || fail "rm"
 echo

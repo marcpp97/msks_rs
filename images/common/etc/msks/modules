@@ -3,3 +3,5 @@ virtio_net
 virtio_balloon
 virtiofs
 isofs
+button
+evdev
