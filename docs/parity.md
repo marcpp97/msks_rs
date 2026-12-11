@@ -40,7 +40,7 @@ Status is "ported" (there is Rust code for the area), "partly", "no".
 | `agecrypto`, `identity`, `secretstore`, `secretcache`, `agefixtures` | ported (`msks-age`, `msksd`) |
 | `net_*`, `dns_gate`, `dnsmsg`, `egress_consent`, `consent_*`, `deciders`, `decide_app` | ported (`msks-net`, `msks-core::egress`); the consent TUI and web page are partly ported |
 | `interceptor_*`, `llm`, `tls`, `probe`, `lines_gate` | ported (own proxy instead of mitmproxy) |
-| `imagestore`, `conformance`, `guestassets`, `ext4tools`, `layering` | ported; `conformance` only the archive layout (no boot pass) |
+| `imagestore`, `conformance`, `guestassets`, `ext4tools`, `layering` | ported; `conformance`: `msks image check` checks only the archive layout; the boot pass is a script (passed on KVM with `alpine-base:3.22`) |
 | `persist`, `model`, `migration_template`, `settings`, `config` | ported (`msks-store`, `msks-core`) |
 | `local_driver`, `fake_ch`, `smoke*`, `virtiofsd_as`, `hostshares`, `fsdaemons` | ported (`msks-vmm`, `msks-testkit`, `virtiofsd-as`) |
 | `client_*` (cli, config, ssh, rsync, proxies, forward, console, sshsessions, transfer, unlock, tabular) | mostly ported; `client_bridge`, `client_dictate`, `client_screenshot`, `client_tabular` no |
@@ -63,4 +63,4 @@ macOS, the embedded mitmproxy (replaced by the Rust interceptor), dictation.
 
 ## Not verified
 
-Virtiofs shares in a guest (the test container cannot unshare namespaces), `virtiofsd-as` on a real host, a NixOS machine (the module evaluates and `virtiofsd-as` builds with Nix; nothing booted), and the boot pass of `image check`. `virtiofsd-as` as root in a container, Fedora in a container and Nix evaluation are checked. Real-VM results are in `PLAN-RUST.md`.
+Virtiofs shares in a guest (the test container cannot unshare namespaces), `virtiofsd-as` on a real host, a NixOS machine (the module evaluates and `virtiofsd-as` builds with Nix; nothing booted), and the boot pass of `image check` on archives other than `alpine-base:3.22` (that one passed on KVM, see above). `virtiofsd-as` as root in a container, Fedora in a container and Nix evaluation are checked. Real-VM results are in `PLAN-RUST.md`. The raw logs of those runs lived in `.cache/real-vm/` (`<script>-<hash>.log`); that folder was deleted at the user's request, so the logs are no longer in the repo and only the figures copied into `PLAN-RUST.md` remain.
