@@ -217,7 +217,7 @@ fn unix_socket_lifecycle() {
             "{out}"
         );
         let (ok, _, err) = run(&["proxy", "add", "w1", "-R", "bad"]);
-        assert!(!ok && err.contains("bad spec"), "{err}");
+        assert!(!ok && err.contains("-R wants RPORT:HOST:TPORT"), "{err}");
         let (ok, out, _) = run(&["proxy", "rm", "w1", "1"]);
         assert!(ok && out.contains("\"removed\": true"), "{out}");
         assert!(
@@ -423,7 +423,7 @@ fn images_rename_and_errors() {
         "--image",
         "alp",
         "--ssh-key",
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderKeyForTests0000000000000000 me@host",
+        PUBKEY,
         "--user",
         "alice",
         "--user-data-file",
@@ -1690,4 +1690,470 @@ fn parity_proxy_api_duplicate_binds_and_delete() {
         None,
     );
     assert_eq!(all, serde_json::json!([]));
+}
+
+// ---- test_console_api.py / test_forward_api.py: the websocket refusals.
+// ---- A bare RFC 6455 client over TCP (the token rides the Authorization header).
+
+/// Connect over TLS (the daemon's own CA), handshake, and return the first
+/// frame's close (code, reason).
+fn ws_close_of(d: &Daemon, path: &str, bearer: Option<&str>) -> (u16, String) {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    use std::io::{Read, Write};
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(d.dir.path().join("msks-ca.pem")).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    #[allow(deprecated)]
+    let cfg = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let conn = rustls::ClientConnection::new(
+        std::sync::Arc::new(cfg),
+        ServerName::try_from("127.0.0.1").unwrap(),
+    )
+    .unwrap();
+    let tcp = std::net::TcpStream::connect(("127.0.0.1", d.port)).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut s = rustls::StreamOwned::new(conn, tcp);
+    let auth = bearer
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{auth}\r\n",
+        d.port
+    )
+    .unwrap();
+    let mut all = vec![];
+    let mut buf = [0u8; 4096];
+    let split = |all: &[u8]| all.windows(4).position(|w| w == b"\r\n\r\n");
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                all.extend_from_slice(&buf[..n]);
+                if let Some(i) = split(&all) {
+                    let rest = &all[i + 4..];
+                    if rest.len() >= 2 && rest.len() >= 2 + (rest[1] & 0x7f) as usize {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let i =
+        split(&all).unwrap_or_else(|| panic!("handshake: got {:?}", String::from_utf8_lossy(&all)));
+    let head = String::from_utf8_lossy(&all[..i]).into_owned();
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let f = &all[i + 4..];
+    assert_eq!(f[0] & 0x0f, 8, "a close frame first: {f:?}");
+    let len = (f[1] & 0x7f) as usize;
+    let code = u16::from_be_bytes([f[2], f[3]]);
+    (code, String::from_utf8_lossy(&f[4..2 + len]).into_owned())
+}
+
+#[test]
+fn parity_console_api_refusals() {
+    let d = start_env(&[("MSKSD_CONSOLE_WAIT_TIMEOUT_S", "0.5".into())]);
+    let dir = d.dir.path();
+    let wid = plain_workspace(dir, "ws-c", true);
+    let path = format!("/api/v1/workspaces/{wid}/console");
+    assert_eq!(ws_close_of(&d, &path, Some("x")).0, 4401);
+    assert_eq!(
+        ws_close_of(&d, "/api/v1/workspaces/nope/console", Some("boot-token")).0,
+        4404
+    );
+    // The console of a workspace that is not running is unreachable.
+    assert_eq!(ws_close_of(&d, &path, Some("boot-token")).0, 4501);
+}
+
+#[test]
+fn parity_forward_api_refusals() {
+    let d = start();
+    let dir = d.dir.path();
+    let wid = plain_workspace(dir, "ws-f", true);
+    let p = |port: &str| format!("/api/v1/workspaces/{wid}/forward/{port}");
+    assert_eq!(ws_close_of(&d, &p("22"), None).0, 4401);
+    assert_eq!(ws_close_of(&d, &p("22"), Some("nope")).0, 4401);
+    // The token travels in the Authorization header only.
+    assert_eq!(
+        ws_close_of(&d, &format!("{}?token=boot-token", p("22")), None).0,
+        4401
+    );
+    assert_eq!(
+        ws_close_of(&d, "/api/v1/workspaces/nope/forward/22", Some("boot-token")).0,
+        4404
+    );
+    let (c, r) = ws_close_of(&d, &p("notaport"), Some("boot-token"));
+    assert_eq!(c, 4400);
+    assert!(r.contains("port must be an integer"), "{r}");
+    let (c, r) = ws_close_of(&d, &p("70000"), Some("boot-token"));
+    assert_eq!(c, 4400);
+    assert!(r.contains("out of range"), "{r}");
+    // No NIC: named.
+    let plain = plain_workspace(dir, "ws-plain", false);
+    let (c, r) = ws_close_of(
+        &d,
+        &format!("/api/v1/workspaces/{plain}/forward/22"),
+        Some("boot-token"),
+    );
+    assert_eq!(c, 4501);
+    assert!(r.contains("no NIC"), "{r}");
+    // A workspace with a NIC but no live attachment: refused, 4501.
+    let (c, _) = ws_close_of(&d, &p("22"), Some("boot-token"));
+    assert_eq!(c, 4501);
+}
+
+// ---- test_api.py: health, auth, tokens, validation, ssh-key (same inputs and
+// ---- expected results as the original), over TLS with Bearer tokens.
+
+/// One API call over the daemon's TLS port with an optional Bearer token.
+fn api_tcp(
+    d: &Daemon,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    auth: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut c = Command::new("curl");
+    c.args(["-s", "-w", "\n%{http_code}", "--cacert"])
+        .arg(d.dir.path().join("msks-ca.pem"))
+        .args(["-X", method, "-H", "content-type: application/json"]);
+    if let Some(a) = auth {
+        c.args(["-H", &format!("Authorization: {a}")]);
+    }
+    if let Some(b) = body {
+        c.args(["-d", b]);
+    }
+    c.arg(format!("https://127.0.0.1:{}{path}", d.port));
+    let o = c.output().unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let (b, code) = text.rsplit_once('\n').unwrap();
+    (
+        code.trim().parse().unwrap(),
+        serde_json::from_str(b).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+const BOOT: &str = "Bearer boot-token";
+
+#[test]
+fn parity_api_health_is_public_and_names_the_machine() {
+    let d = start();
+    let (c, v) = api_tcp(&d, "GET", "/api/v1/health", None, None);
+    assert_eq!((c, v["status"].as_str()), (200, Some("ok")));
+    let m = Command::new("uname").arg("-m").output().unwrap();
+    assert_eq!(v["machine"], String::from_utf8_lossy(&m.stdout).trim());
+}
+
+#[test]
+fn parity_api_auth_required_and_token_admin() {
+    let d = start();
+    for a in [None, Some("Bearer nope"), Some("weird")] {
+        let (c, _) = api_tcp(&d, "GET", "/api/v1/tokens", None, a);
+        assert_eq!(c, 401, "{a:?}");
+    }
+    let (c, made) = api_tcp(
+        &d,
+        "POST",
+        "/api/v1/tokens",
+        Some(r#"{"name":"cli"}"#),
+        Some(BOOT),
+    );
+    assert_eq!(c, 201, "{made}");
+    let plain = made["token"].as_str().unwrap().to_string();
+    let (c, _) = api_tcp(&d, "GET", "/api/v1/tokens", None, Some(BOOT));
+    assert_eq!(c, 200);
+    let id = made["id"].as_i64().unwrap();
+    let (c, _) = api_tcp(
+        &d,
+        "DELETE",
+        &format!("/api/v1/tokens/{id}"),
+        None,
+        Some(BOOT),
+    );
+    assert_eq!(c, 200);
+    let (c, _) = api_tcp(&d, "DELETE", "/api/v1/tokens/999", None, Some(BOOT));
+    assert_eq!(c, 404);
+    let (c, _) = api_tcp(
+        &d,
+        "GET",
+        "/api/v1/workspaces",
+        None,
+        Some(&format!("Bearer {plain}")),
+    );
+    assert_eq!(c, 401);
+    let (c, _) = api_tcp(&d, "GET", "/api/v1/workspaces", None, Some(BOOT));
+    assert_eq!(c, 200);
+}
+
+#[test]
+fn parity_api_workspace_validation_and_ssh_key() {
+    let d = start();
+    let dir = d.dir.path();
+    // A kernel without a rootfs and no catalog image: a semantic 400.
+    let (c, v) = api(
+        dir,
+        "POST",
+        "/api/v1/workspaces",
+        Some(r#"{"name":"x","kernel":"/k"}"#),
+    );
+    assert_eq!(c, 400, "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("required"), "{v}");
+
+    // The ssh-key answer is exactly the seven fields.
+    let row = clone_source(dir, "ws-five", "");
+    let id = row["id"].as_str().unwrap();
+    let (c, key) = api(
+        dir,
+        "GET",
+        &format!("/api/v1/workspaces/{id}/ssh-key"),
+        None,
+    );
+    assert_eq!(c, 200, "{key}");
+    let mut got: Vec<&String> = key.as_object().unwrap().keys().collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "created_at",
+            "disk_epoch",
+            "id",
+            "name",
+            "public_key",
+            "seed_epoch",
+            "user"
+        ]
+    );
+
+    // A keyless create stores no key; the key endpoint says so.
+    let (k, r) = base_files(dir);
+    let (c, made) = api(
+        dir,
+        "POST",
+        "/api/v1/workspaces",
+        Some(&format!(
+            r#"{{"name":"ws-id","kernel":"{k}","rootfs":"{r}"}}"#
+        )),
+    );
+    assert_eq!(c, 201, "{made}");
+    assert!(made["ssh_pubkey"].is_null());
+    let kid = made["id"].as_str().unwrap();
+    let (c, v) = api(
+        dir,
+        "GET",
+        &format!("/api/v1/workspaces/{kid}/ssh-key"),
+        None,
+    );
+    assert_eq!(c, 404);
+    assert!(
+        v["detail"].as_str().unwrap().contains("no ssh identity"),
+        "{v}"
+    );
+
+    // The key fetch is token-gated; a missing workspace is a different 404.
+    let (c, _) = api_tcp(
+        &d,
+        "GET",
+        &format!("/api/v1/workspaces/{kid}/ssh-key"),
+        None,
+        None,
+    );
+    assert_eq!(c, 401);
+    let (c, v) = api(dir, "GET", "/api/v1/workspaces/ghost/ssh-key", None);
+    assert_eq!(c, 404);
+    assert!(
+        v["detail"].as_str().unwrap().contains("no such workspace"),
+        "{v}"
+    );
+}
+
+/// A raw create with the stub boot files; `extra` is more JSON members.
+fn create_raw(dir: &Path, name: &str, extra: &str) -> (u16, serde_json::Value) {
+    let (k, r) = base_files(dir);
+    api(
+        dir,
+        "POST",
+        "/api/v1/workspaces",
+        Some(&format!(
+            r#"{{"name":"{name}","kernel":"{k}","rootfs":"{r}"{extra}}}"#
+        )),
+    )
+}
+
+#[test]
+fn parity_api_create_with_client_supplied_pubkey() {
+    let d = start();
+    let dir = d.dir.path();
+    let (c, row) = create_raw(dir, "ws-cm", &format!(r#","ssh_pubkey":"{PUBKEY}""#));
+    assert_eq!(c, 201, "{row}");
+    let k = row["ssh_pubkey"].as_str().unwrap();
+    assert!(
+        k.starts_with("ssh-ed25519 ") && k.ends_with("msks-client:ws-cm"),
+        "{k}"
+    );
+    assert!(!k.contains("operator@laptop"));
+    let id = row["id"].as_str().unwrap();
+    let (c, key) = api(
+        dir,
+        "GET",
+        &format!("/api/v1/workspaces/{id}/ssh-key"),
+        None,
+    );
+    assert_eq!(c, 200);
+    assert!(key.get("type").is_none());
+    assert_eq!(key["public_key"], row["ssh_pubkey"]);
+}
+
+#[test]
+fn parity_api_create_accepts_any_pubkey_type_and_rejects_malformed() {
+    let d = start();
+    let dir = d.dir.path();
+    // Another ECDSA curve (made with ssh-keygen) and a hardware-key label.
+    let kf = dir.join("p384");
+    assert!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-b", "384", "-N", "", "-f"])
+            .arg(&kf)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let p384 = std::fs::read_to_string(dir.join("p384.pub")).unwrap();
+    let p384: Vec<&str> = p384.split_whitespace().take(2).collect();
+    let p384 = p384.join(" ");
+    let sk = "sk-ssh-ed25519@openssh.com";
+    let mut blob = (sk.len() as u32).to_be_bytes().to_vec();
+    blob.extend_from_slice(sk.as_bytes());
+    blob.extend_from_slice(b"rest");
+    let sk_line = format!("{sk} {}", b64(&blob));
+    for (i, line) in [p384, sk_line].iter().enumerate() {
+        let name = format!("ws-any-{i}");
+        let (c, row) = create_raw(
+            dir,
+            &name,
+            &format!(r#","ssh_pubkey":"{line} operator@laptop""#),
+        );
+        assert_eq!(c, 201, "{row}");
+        let k = row["ssh_pubkey"].as_str().unwrap();
+        assert!(
+            k.starts_with(&format!("{} ", line.split(' ').next().unwrap())),
+            "{k}"
+        );
+        assert!(k.ends_with(&format!("msks-client:{name}")), "{k}");
+        let id = row["id"].as_str().unwrap();
+        let (c, key) = api(
+            dir,
+            "GET",
+            &format!("/api/v1/workspaces/{id}/ssh-key"),
+            None,
+        );
+        assert_eq!(c, 200);
+        assert!(key.get("private_key").is_none());
+    }
+    // A malformed line: 400 before any row exists.
+    let (c, v) = create_raw(dir, "ws-bad", r#","ssh_pubkey":"nonsense""#);
+    assert_eq!(c, 400, "{v}");
+    assert!(
+        v["detail"].as_str().unwrap().contains("public key line"),
+        "{v}"
+    );
+    let (c, _) = api(dir, "GET", "/api/v1/workspaces/ws-bad", None);
+    assert_eq!(c, 404);
+}
+
+fn b64(b: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::new();
+    for ch in b.chunks(3) {
+        let n = (ch[0] as u32) << 16
+            | (*ch.get(1).unwrap_or(&0) as u32) << 8
+            | *ch.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= ch.len() {
+                o.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                o.push('=');
+            }
+        }
+    }
+    o
+}
+
+#[test]
+fn parity_api_create_records_egress_user_and_user_data() {
+    let d = start();
+    let dir = d.dir.path();
+    // never-started delete
+    let (c, v) = create_raw(dir, "never-started", "");
+    assert_eq!(c, 201, "{v}");
+    let (c, _) = api(
+        dir,
+        "DELETE",
+        &format!("/api/v1/workspaces/{}", v["id"].as_str().unwrap()),
+        None,
+    );
+    assert_eq!(c, 200);
+    // egress: explicit true, default true, explicit false
+    let (_, a) = create_raw(dir, "ws-eg", r#","egress":true"#);
+    assert_eq!(a["egress"], true);
+    let (_, f) = api(dir, "GET", "/api/v1/workspaces/ws-eg", None);
+    assert_eq!(f["egress"], true);
+    let (_, p) = create_raw(dir, "ws-plain", "");
+    assert_eq!(p["egress"], true);
+    let (_, q) = create_raw(dir, "ws-quiet", r#","egress":false"#);
+    assert_eq!(q["egress"], false);
+    // user_data rides into the row verbatim
+    let payload = "#!/bin/sh\\necho seeded > /root/stamp\\n";
+    let (c, ud) = create_raw(dir, "ws-ud", &format!(r#","user_data":"{payload}""#));
+    assert_eq!(c, 201, "{ud}");
+    assert_eq!(ud["user_data"], "#!/bin/sh\necho seeded > /root/stamp\n");
+    let (_, f) = api(dir, "GET", "/api/v1/workspaces/ws-ud", None);
+    assert_eq!(f["user_data"], ud["user_data"]);
+    // the login user rides into the row and the key answer
+    let bare = PUBKEY.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let (c, u) = create_raw(
+        dir,
+        "ws-u",
+        &format!(r#","user":"alice","ssh_pubkey":"{bare}""#),
+    );
+    assert_eq!(c, 201, "{u}");
+    assert_eq!(u["login_user"], "alice");
+    let (_, key) = api(
+        dir,
+        "GET",
+        &format!("/api/v1/workspaces/{}/ssh-key", u["id"].as_str().unwrap()),
+        None,
+    );
+    assert_eq!(key["user"], "alice");
+    // a login name off the charset is a 422
+    for bad in [
+        "Alice",
+        "alice'; rm -rf /; '",
+        "alice\\nprintf \\\"pwned\\\"",
+        "alice ",
+        &"x".repeat(33),
+    ] {
+        let (c, _) = create_raw(dir, "ws-bad", &format!(r#","user":"{bad}""#));
+        assert_eq!(c, 422, "{bad}");
+    }
+    // empty and oversized user_data
+    let (c, v) = create_raw(dir, "ws-ud2", r#","user_data":"  \n""#);
+    assert_eq!(c, 400, "{v}");
+    assert!(
+        v["detail"].as_str().unwrap().contains("user_data is empty"),
+        "{v}"
+    );
+    let (c, _) = create_raw(
+        dir,
+        "ws-ud3",
+        &format!(r#","user_data":"{}""#, "x".repeat(65537)),
+    );
+    assert_eq!(c, 422);
 }

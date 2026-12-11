@@ -308,21 +308,73 @@ fn login_name_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
 }
 
-/// `algo base64 [comment]` -> `algo base64` (original: `normalize_public_key`).
+/// `algo base64 [comment]` -> `(algo, base64)` (original: `normalize_public_key`).
+/// Shape only: label charset, base64 body, and the blob's embedded algorithm
+/// name must agree with the label.
 pub(crate) fn normalize_public_key(raw: &str) -> Result<(String, String), String> {
     let mut it = raw.split_whitespace();
     let (Some(algo), Some(body)) = (it.next(), it.next()) else {
-        return Err("ssh_pubkey must be one 'algorithm base64-key [comment]' line".into());
+        return Err("public key line needs an algorithm and a key body".into());
     };
-    let known = algo.starts_with("ssh-") || algo.starts_with("ecdsa-") || algo.starts_with("sk-");
-    if !known
-        || !body
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c))
+    if !algo
+        .bytes()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"@.-".contains(&c))
     {
-        return Err(format!("not an ssh public key: {algo}"));
+        return Err(format!("public key algorithm {algo:?} is not a valid name"));
+    }
+    let blob =
+        b64_decode_strict(body).ok_or_else(|| "public key body is not valid base64".to_string())?;
+    if blob.len() < 4 {
+        return Err("public key body is truncated".into());
+    }
+    let len = u32::from_be_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
+    if len + 4 > blob.len() {
+        return Err("public key body is truncated".into());
+    }
+    if &blob[4..4 + len] != algo.as_bytes() {
+        return Err("public key algorithm does not match its key body".into());
     }
     Ok((algo.to_string(), body.to_string()))
+}
+
+fn b64_decode_strict(s: &str) -> Option<Vec<u8>> {
+    if s.is_empty() || !s.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    for (ci, ch) in bytes.chunks(4).enumerate() {
+        let last = ci == n / 4 - 1;
+        let mut v = [0u32; 4];
+        let mut pad = 0;
+        for (i, &c) in ch.iter().enumerate() {
+            v[i] = match c {
+                b'A'..=b'Z' => (c - b'A') as u32,
+                b'a'..=b'z' => (c - b'a') as u32 + 26,
+                b'0'..=b'9' => (c - b'0') as u32 + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' if last && i >= 2 => {
+                    pad += 1;
+                    0
+                }
+                _ => return None,
+            };
+            if pad > 0 && c != b'=' {
+                return None;
+            }
+        }
+        let x = v[0] << 18 | v[1] << 12 | v[2] << 6 | v[3];
+        out.push((x >> 16) as u8);
+        if pad < 2 {
+            out.push((x >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(x as u8);
+        }
+    }
+    Some(out)
 }
 
 fn bad(detail: impl Into<String>) -> ApiError {
@@ -388,9 +440,6 @@ async fn create_workspace(
     {
         return Err(ApiError::new(StatusCode::INSUFFICIENT_STORAGE, msg));
     }
-    if (b.kernel.is_none()) != (b.rootfs.is_none()) {
-        return Err(bad("kernel and rootfs come together"));
-    }
     let record = {
         let (image, sd) = (b.image.clone(), state_dir.clone());
         tokio::task::spawn_blocking(move || match image {
@@ -415,6 +464,11 @@ async fn create_workspace(
         ),
         _ => return Err(bad("kernel/rootfs (or image, or a default image) required")),
     };
+    // After the resolution, as the original does: a lone kernel with nothing
+    // to resolve from is "required", not "come together".
+    if (b.kernel.is_none()) != (b.rootfs.is_none()) {
+        return Err(bad("kernel and rootfs come together"));
+    }
     let initrd = match (&b.initrd, &b.kernel, &record) {
         (None, None, Some(rec)) => Some(rec.initrd.display().to_string()),
         (i, _, _) => i.clone(),
@@ -440,13 +494,16 @@ async fn create_workspace(
             "secret_coverage must be one of {SECRET_COVERAGES:?}, got {coverage:?}"
         )));
     }
-    if let Some(ud) = &b.user_data
-        && ud.len() > 65536
-    {
-        return Err(ApiError::validation(
-            "user_data",
-            "String should have at most 65536 characters",
-        ));
+    if let Some(ud) = &b.user_data {
+        if ud.chars().count() > 65536 {
+            return Err(ApiError::validation(
+                "user_data",
+                "String should have at most 65536 characters",
+            ));
+        }
+        if ud.trim().is_empty() {
+            return Err(bad("user_data is empty"));
+        }
     }
     let id = {
         let s = st.store.clone();

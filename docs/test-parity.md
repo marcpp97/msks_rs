@@ -14,13 +14,14 @@ Fuente de verdad: [`test-parity.tsv`](test-parity.tsv) (columnas `pyfile pytests
 | interno, N/A | 22 | 229 |
 | fuera de alcance | 61 | 2235 |
 
-Aplicables con tests Rust mapeados: **66 de 70**; sin ninguno («falta»): **4**.
+Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**.
 
 ## Divergencias conocidas (descubiertas al escribir los tests)
 
 - `test_proxy_api::test_create_forward_on_stopped_workspace`: el original responde `listening` para un `-L` en un workspace parado; `msksd` responde `failed` con motivo («no running network»), porque marca el destino por la dirección del guest y no por un holder ssh. El test Rust `parity_proxy_api_create_forward_on_a_stopped_workspace` afirma la conducta de Rust, no la de Python.
 - `msks proxy add`: antes aceptaba menos formas que el original (sin IPv6 entre corchetes, sin rango de puertos, enviaba siempre `target_host`). Ahora sigue su gramática y sus mensajes; un destino `localhost`/`127.0.0.1` no viaja en el cuerpo.
-- No portados aún (siguen en «falta»): `agent-card`, tabla de `client_tabular`, websockets `console` y `forward` por API (los cubre el e2e de CLI, no su detalle).
+- `create` valida kernel/rootfs en el orden del original: un kernel sin imagen da 400 «…required» tras resolver el par. `user_data` en blanco da 400 «user_data is empty» y más de 65536 caracteres, 422. `ssh_pubkey` se valida como en el original (etiqueta, base64, nombre de algoritmo del blob) con sus mismos mensajes.
+- No portado (sigue en «falta»): `agent-card` (describe la CLI de Python; sería funcionalidad nueva). `client_tabular` está cubierto a nivel de módulo, pero la tabla no está conectada a ningún comando (espera decisión).
 
 ## Por fichero
 
@@ -48,7 +49,7 @@ Aplicables con tests Rust mapeados: **66 de 70**; sin ninguno («falta»): **4**
 | test_client_ssh.py | 118 | aplicable | msks ssh | `msks:bins:ssh::` |
 | test_client_sshsessions.py | 31 | aplicable | registros de sesiones ssh | `msks:bins:sshsessions::` |
 | test_client_stdio.py | 5 | interno, N/A | escritura stdout EAGAIN de Python | — |
-| test_client_tabular.py | 8 | aplicable | salida en tabla | **falta** |
+| test_client_tabular.py | 8 | aplicable | salida en tabla (módulo sin conectar) | `msks:bins:tabular::` |
 | test_client_transfer.py | 25 | aplicable | export/import de workspace | `msks:bins:bundle::` |
 | test_client_unlock.py | 28 | aplicable | flujo de unlock de secretos | `msks:bins:secret::` |
 | test_clone_api.py | 24 | aplicable | API de clonado | `msks:e2e:parity_clone` |
@@ -59,7 +60,7 @@ Aplicables con tests Rust mapeados: **66 de 70**; sin ninguno («falta»): **4**
 | test_consent_specs.py | 12 | aplicable | gramatica de la lista permitida | `msks-core:lib:egress::` |
 | test_consent_tui.py | 22 | fuera de alcance | TUI de consentimiento, no portada (`msks egress` decide) | `msks:bins:egress::` |
 | test_consent_tui_helpers.py | 17 | fuera de alcance | TUI de consentimiento, no portada | — |
-| test_console_api.py | 12 | aplicable | websocket de consola | **falta** |
+| test_console_api.py | 12 | aplicable | websocket de consola | `msks:e2e:parity_console` |
 | test_cut_release.py | 5 | interno, N/A | script de release del repo Python | — |
 | test_decide_app.py | 46 | fuera de alcance | app decider independiente, no portada | — |
 | test_deciders.py | 2 | aplicable | registro de deciders | `msksd:bins:events::` |
@@ -69,7 +70,7 @@ Aplicables con tests Rust mapeados: **66 de 70**; sin ninguno («falta»): **4**
 | test_egress_api.py | 29 | aplicable | API de egress | `msks:e2e:egress` |
 | test_egress_consent_model.py | 25 | aplicable | tabla egress_consent | `msks-store:lib:consent::` |
 | test_events_watcher.py | 37 | aplicable | hub de eventos | `msksd:bins:events::` |
-| test_forward_api.py | 20 | aplicable | websocket forward | **falta** |
+| test_forward_api.py | 20 | aplicable | websocket forward | `msks:e2e:parity_forward` |
 | test_fsdaemons.py | 60 | aplicable | virtiofsd por share | `msks-vmm:lib:fsproc::` |
 | test_fuzz_egress_reap.py | 31 | interno, N/A | higiene de procesos del fuzzer Python | — |
 | test_guestassets.py | 49 | interno, N/A | descubrimiento de assets construidos con Nix | — |

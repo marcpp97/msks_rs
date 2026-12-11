@@ -13,6 +13,7 @@ mod guiterm;
 mod secret;
 mod ssh;
 mod sshsessions;
+mod tabular;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 mod term;
 mod tui;
