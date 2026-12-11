@@ -1,0 +1,67 @@
+# msks-rs frente a Docker Sandboxes (`sbx`)
+
+Fuente de `sbx`: su documentación (`docs.docker.com/reference/cli/sbx/`, páginas de
+arquitectura y plantillas), leída en diciembre de 2026. Estado: **hecho** (probado
+con tests), **parcial**, **diferido**, **fuera** (no aplica a un producto local y
+abierto; con el motivo). «Probado» = con tests automáticos que corren aquí (sin
+KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
+
+## Verbos de `sbx` y su equivalente
+
+| `sbx` | msks-rs | Estado |
+|---|---|---|
+| `run <agente>` (claude, codex, gemini, opencode, copilot, shell…) | `msks run <agente> [ruta]`: crea o reutiliza el workspace `<agente>-<dir>`, monta la ruta en el mismo camino, arranca y abre el agente por ssh | hecho (lógica probada; el arranque real, no) |
+| `create` | `msks create` (`--image --cpus --mem-mib --share --ssh-key …`) | hecho |
+| `ls` / `inspect` | `msks ls` / `msks info` (tabla; `--json` global) | hecho |
+| `stop` / `rm` / `prune` | `msks stop` / `rm` / `prune [--dry-run] [-f]` | hecho |
+| `reset` (borra todo) | `msks reset <ws>` devuelve un workspace a su imagen; para todo: `msks prune` + `rm` | parcial |
+| `exec -it -u -w -e --env-file` | `msks exec` (sobre ssh, con las mismas opciones) y `msks ssh` | hecho |
+| `cp` | `msks cp ./f ws:/dst` / `ws:/f ./` (rsync, `-L`) | hecho |
+| `port publish/unpublish/ls` | `msks proxy add/rm/ls` (`-L` host→guest, `-R`), `msks forward` | hecho (otro nombre) |
+| `df` | `msks df` (= `storage`) | hecho |
+| `diagnose` | `msks doctor` (tabla de comprobaciones y qué instalar) | hecho; sin paquete de diagnóstico para subir |
+| `policy allow/deny/ls/rm/check/log/reset` | `msks policy …` (reglas HTTP `[MÉTODO ]host[/ruta][?query]`, por workspace o globales, en caliente, persistentes en `policy.json`) | hecho |
+| `policy approval` (aprobar peticiones) | `msks egress ls/decide/watch` (modo `interactive`), consola de decisión en TUI/GUI | hecho |
+| `policy init` / `refresh` | `MSKSD_EGRESS_*`; `kill -HUP msksd` recarga las reglas de entorno | hecho |
+| Política de red por dominio (allow/deny de hosts) | modos de egress por workspace (`allow`, `static`, `interactive`) + lista blanca + reglas HTTP | hecho |
+| Inyección de credenciales por proxy (el agente solo ve un valor ficticio) | `msks secret mint/ls/revoke/renew/unlock/audit/probe`; centinelas `mskssec1_…`; cifrado age; el valor real nunca entra en el guest | hecho |
+| `secret set/ls/rm/import` | `msks secret set <servicio>` (ver abajo) y `mint/ls/revoke` | ver tabla de servicios |
+| Credenciales de proveedores LLM | proxy LLM propio (Anthropic y compatibles OpenAI, traduce entre ambos), límite `rpm` | hecho (mejora) |
+| Plantillas / imágenes (`template ls/load/rm/inspect/save`) | `msks image ls/import/info/rm/rename/default/check`; import por URL con `--sha256`; formato del original | hecho; `save` = `workspace export` + `image import` |
+| Volúmenes persistentes (`volume`) | el `home` de cada workspace persiste; `msks home/root export/import` | hecho |
+| Workspace montado del host en la misma ruta | virtiofs (`--share`, `msks mount`), mismas rutas con `run` | hecho (probado en KVM sobre `dfc0cee`) |
+| `--clone` (copia privada del repo, original en solo lectura) | `msks run --clone` | diferido (ver «Pendiente») |
+| `--cpus` / `--memory` | `--cpus` / `--mem-mib` | hecho (MiB, no `8g`) |
+| `-e/--env`, `--env-file` | en `run` y `exec` | hecho |
+| `tui` | `msks tui` | hecho |
+| GUI | `msks gui` (iced, feature `gui`) | hecho; sin `screenshot`/dictado |
+| `completion` | `msks completion bash\|zsh\|fish` | ver «Pendiente» |
+| `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
+| `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |
+| `mcp`, `skills`, `kit`, `env` (experimentales) | — | diferido |
+| `login/logout`, `--cloud`, `attach`, `move`, `schedule`, `ttl` | — | fuera: nube de Docker y cuenta |
+| `--page-size` | `kernel-16k` | fuera (Asahi) |
+
+## Qué se parece y qué no por dentro
+
+| | `sbx` | msks-rs |
+|---|---|---|
+| Aislamiento | microVM por sandbox | microVM por workspace (cloud-hypervisor, KVM) |
+| Imagen | imagen OCI sobre Debian/Ubuntu + demonio Docker | disco ext4/qcow2 + kernel; Alpine propia (51 MiB `base`, ~400 MiB `dev`) o Debian del original |
+| Proxy de red | proxy en el host, política y credenciales | proxy/interceptor propio en `msksd` (hyper+rustls), mismas ideas |
+| Memoria | límite por sandbox | balloon con free-page reporting y `idle-reclaim` en el guest |
+| Demonio | `sandboxd` | `msksd`: 12 MiB de RSS (el de Python, 150 MiB) |
+| Licencia | propietaria | MIT |
+
+## Mejoras sobre `sbx`
+
+- Código abierto; un solo binario por lado, sin Docker en el host.
+- Reglas HTTP con método, ruta y query, por workspace, en caliente, con `check` y registro.
+- Secretos cifrados con age: el demonio no guarda el valor en claro de forma permanente.
+- Proxy LLM que traduce Anthropic ↔ OpenAI, con límite de peticiones por minuto.
+- Reclamación de memoria en reposo y aviso si el guest no usa el balloon.
+- Import de imágenes por URL con huella; `msks doctor` dice qué instalar en Debian, Fedora y NixOS.
+
+## Pendiente de esta tabla
+
+Ver `PLAN-RUST.md`, sección «Producto final comparable a sbx».
