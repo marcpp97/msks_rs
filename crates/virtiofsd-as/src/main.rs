@@ -131,8 +131,62 @@ fn reset_signals() {
     }
 }
 
+/// `--realpath <uid> -- <path>...`: resolve each path with the owner's
+/// rights (the daemon user often cannot enter the owner's home). One line per
+/// path on stdout: `OK<TAB>realpath` or `ERR<TAB>message`. The path must be
+/// an openable directory for the owner.
+fn realpath_mode(args: &[String]) -> ! {
+    let uid = parse_number(&args[2], "uid", 4_294_967_294);
+    // SAFETY: plain id changes; same order and gid policy as the exec lane.
+    unsafe {
+        if libc::geteuid() != 0 {
+            refuse("not running setuid-root (install root-owned, mode 4750)");
+        }
+        if libc::setgroups(0, std::ptr::null()) != 0 {
+            fail("cannot clear supplementary groups");
+        }
+        let id = uid as libc::uid_t;
+        if libc::setresgid(id, id, id) != 0 {
+            fail("cannot set the owner gid");
+        }
+        if libc::setresuid(id, id, id) != 0 {
+            fail("cannot become the owner uid");
+        }
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+            fail("cannot set no-new-privileges");
+        }
+    }
+    drop_capabilities();
+    let mut out = std::io::stdout().lock();
+    for p in &args[4..] {
+        if !p.starts_with('/') || p.contains('\0') || p.contains('\n') {
+            let _ = writeln!(out, "ERR\tnot an absolute path");
+            continue;
+        }
+        let res = std::fs::canonicalize(p).and_then(|r| {
+            std::fs::File::open(&r)?;
+            Ok(r)
+        });
+        match res {
+            Ok(r) => {
+                let _ = out.write_all(b"OK\t");
+                let _ = out.write_all(r.as_os_str().as_bytes());
+                let _ = out.write_all(b"\n");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "ERR\t{e}");
+            }
+        }
+    }
+    let _ = out.flush();
+    std::process::exit(0);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 4 && args[1] == "--realpath" && args[3] == "--" {
+        realpath_mode(&args);
+    }
     if args.len() == 2 && args[1] == "--print-target" {
         println!("{VIRTIOFSD_PATH}");
         return;

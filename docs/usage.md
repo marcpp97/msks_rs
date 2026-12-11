@@ -98,7 +98,7 @@ directory. So:
 | `msks home/root import`, `export` | the client streams the body (as in the original) |
 | `msks workspace export/import` (bundles) | the client |
 | `create --kernel/--rootfs <path>` | the **daemon**: the path must be readable by `msksd` (prefer `--image`) |
-| `--share host:guest` | virtiofsd runs as the workspace owner, so your own permissions apply; the daemon only checks the path exists |
+| `--share host:guest` | virtiofsd runs as the workspace owner, so your own permissions apply. The daemon (user `msksd`) also resolves and checks the path *as you*, through the setuid `virtiofsd-as --realpath` helper, so shares under a 0700 home work. Needs the helper from `msksd setup` (re-run setup after upgrading) |
 
 When the daemon cannot read a path, the error says so ("the daemon (user msksd) cannot
 read X: permission denied in DIR") instead of "no such file".

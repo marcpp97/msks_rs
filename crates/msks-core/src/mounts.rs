@@ -443,11 +443,25 @@ pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
 /// Host-share gate (identity mode): the realpath of `host` must sit
 /// under one of the allowed roots (themselves resolved) and exist.
 pub fn check_host_share(roots: &[String], host: &str) -> Res<std::path::PathBuf> {
+    check_host_share_with(roots, host, &|p| {
+        std::fs::canonicalize(p).map_err(|e| e.to_string())
+    })
+}
+
+/// How a path is resolved: with the daemon's own rights, or as the
+/// workspace's owner (the daemon user often cannot enter the owner's home).
+pub type Resolver<'a> = &'a dyn Fn(&str) -> Res<std::path::PathBuf>;
+
+/// `check_host_share` with an explicit resolver for the share path and roots.
+pub fn check_host_share_with(
+    roots: &[String],
+    host: &str,
+    resolve: Resolver,
+) -> Res<std::path::PathBuf> {
     let canon = canonical_host_path(host)?;
-    let real = std::fs::canonicalize(&canon)
-        .map_err(|e| format!("host path {canon:?} cannot be used: {e}"))?;
+    let real = resolve(&canon).map_err(|e| format!("host path {canon:?} cannot be used: {e}"))?;
     let allowed = roots.iter().any(|r| {
-        std::fs::canonicalize(r)
+        resolve(r)
             .map(|rr| real.starts_with(&rr))
             .unwrap_or(false)
     });
@@ -479,6 +493,20 @@ pub fn plan_mounts(
     daemon_uid: u32,
     helper: bool,
 ) -> MountPlan {
+    plan_mounts_with(roots, mounts, owner_uid, daemon_uid, helper, &|p| {
+        std::fs::canonicalize(p).map_err(|e| e.to_string())
+    })
+}
+
+/// `plan_mounts` resolving paths through `resolve` (the owner's view).
+pub fn plan_mounts_with(
+    roots: &[String],
+    mounts: &[MountSpec],
+    owner_uid: u32,
+    daemon_uid: u32,
+    helper: bool,
+    resolve: Resolver,
+) -> MountPlan {
     let mut plan = MountPlan::default();
     for m in mounts {
         let verdict = if owner_uid != daemon_uid && !helper {
@@ -488,7 +516,7 @@ pub fn plan_mounts(
                  which is not installed"
             ))
         } else {
-            check_host_share(roots, &m.host).map(|_| ())
+            check_host_share_with(roots, &m.host, resolve).map(|_| ())
         };
         match verdict {
             Ok(()) => plan.attach.push(m.clone()),

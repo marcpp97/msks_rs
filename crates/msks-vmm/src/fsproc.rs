@@ -8,7 +8,7 @@
 //! `virtiofsd-as`), which drops to the owner's uid and execs the one fixed
 //! virtiofsd path.
 
-use msks_core::mounts::{MountSpec, check_host_share, mount_tag};
+use msks_core::mounts::{MountSpec, check_host_share_with, mount_tag};
 use msks_core::settings::VmmSettings;
 use msks_core::{MicrovmError, Result};
 use std::os::fd::AsRawFd;
@@ -211,6 +211,44 @@ pub fn helper_argv(uid: u32, fd: i32, args: Vec<String>) -> Vec<String> {
     v
 }
 
+/// Resolves a host path with the workspace owner's rights: directly when the
+/// owner is the daemon's uid, else through `virtiofsd-as --realpath` (the
+/// daemon user usually cannot enter the owner's home, mode 0700).
+pub fn owner_resolver(
+    settings: &VmmSettings,
+    owner: u32,
+) -> impl Fn(&str) -> std::result::Result<PathBuf, String> {
+    // SAFETY: plain id query.
+    let daemon = unsafe { libc::geteuid() };
+    let helper = if owner == daemon {
+        None
+    } else {
+        resolve_helper(&settings.virtiofsd_as)
+    };
+    move |p: &str| {
+        let Some(h) = &helper else {
+            return std::fs::canonicalize(p).map_err(|e| e.to_string());
+        };
+        let out = std::process::Command::new(h)
+            .args(["--realpath", &owner.to_string(), "--", p])
+            .output()
+            .map_err(|e| format!("cannot run {h}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{h} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().next().unwrap_or("");
+        match line.split_once('\t') {
+            Some(("OK", r)) => Ok(PathBuf::from(r)),
+            Some(("ERR", e)) => Err(format!("{e} (as uid {owner})")),
+            _ => Err(format!("{h} gave no answer")),
+        }
+    }
+}
+
 /// Start the virtiofsd for one mount; returns the socket path. `owner_uid` is
 /// the workspace's owner: the daemon's own uid execs directly, any other goes
 /// through the helper.
@@ -221,8 +259,9 @@ pub async fn start_share(
     guest_uid: u32,
     owner_uid: u32,
 ) -> Result<PathBuf> {
-    let real =
-        check_host_share(&settings.mount_host_roots, &mount.host).map_err(MicrovmError::failed)?;
+    let resolve = owner_resolver(settings, owner_uid);
+    let real = check_host_share_with(&settings.mount_host_roots, &mount.host, &resolve)
+        .map_err(MicrovmError::failed)?;
     let tag = mount_tag(mount);
     let sock = socket_path(dir, &tag);
     let _ = std::fs::remove_file(&sock);
@@ -516,6 +555,35 @@ mod tests {
                 .to_string()
                 .contains("--print-target")
         );
+    }
+
+    #[test]
+    fn owner_resolver_goes_through_the_helper() {
+        let d = tempfile::tempdir().unwrap();
+        let helper = d.path().join("virtiofsd-as");
+        // Stand-in for `--realpath <uid> -- <path>`: answers as the real one does.
+        script(
+            &helper,
+            "[ \"$1\" = --realpath ] || exit 1\n\
+             case \"$4\" in\n\
+             /locked/*) echo \"ERR\tPermission denied (os error 13)\";;\n\
+             *) echo \"OK\t$4\";;\n\
+             esac\n",
+        );
+        let s = VmmSettings {
+            virtiofsd_as: helper.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        // Another owner: the answer comes from the helper, not the daemon's view.
+        let r = owner_resolver(&s, 4_000_000_000);
+        assert_eq!(r("/home/u/p").unwrap(), PathBuf::from("/home/u/p"));
+        let e = r("/locked/x").unwrap_err();
+        assert!(e.contains("Permission denied") && e.contains("as uid"), "{e}");
+        // The daemon's own uid never calls the helper.
+        let own = unsafe { libc::geteuid() };
+        let r = owner_resolver(&s, own);
+        assert!(r("/nonexistent-msks-path").is_err());
+        assert!(r("/tmp").is_ok());
     }
 
     #[tokio::test]

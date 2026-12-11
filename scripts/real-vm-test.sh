@@ -406,7 +406,7 @@ if ! virtiofsd --version 2>/dev/null | grep -Eq "$VFS_RE"; then
   fi
 fi
 if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
-  mkdir -p "$WORK/share"; echo shared-from-host >"$WORK/share/hello"; chmod -R a+rX "$WORK/share"
+  mkdir -p "$WORK/private/share"; chmod 700 "$WORK/private"; echo shared-from-host >"$WORK/private/share/hello"; chmod -R a+rX "$WORK/private/share"  # the share sits under a 0700 directory, like a home
   # virtiofsd gets --sandbox $REAL_VM_VIRTIOFS_SANDBOX (chroot by default; namespace as in the original).
   # namespace needs unshare(2) of mount/pid
   # namespaces and mounts inside them, which Docker's default profile denies
@@ -421,7 +421,7 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
     else
       SHARE_OK=1
     fi
-  elif unshare -m -p -f --mount-proc sh -c "echo stage=mount >&2; mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe && mkdir -p $WORK/nsprobe/old && cd $WORK/nsprobe && echo stage=pivot_root >&2 && pivot_root . old" 2>"$WORK/nsprobe.err"; then
+  elif unshare -m -p -f --mount-proc sh -c "echo stage=mount >&2; mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/private/share $WORK/nsprobe && mkdir -p $WORK/nsprobe/old && cd $WORK/nsprobe && echo stage=pivot_root >&2 && pivot_root . old" 2>"$WORK/nsprobe.err"; then
     SHARE_OK=1
   elif [ "${REAL_VM_VIRTIOFS:-0}" = 1 ] || [ "${REAL_VM_VIRTIOFS_SANDBOX:-chroot}" = namespace ]; then
     case $(grep -o 'stage=[a-z_]*' "$WORK/nsprobe.err" | tail -n1) in
@@ -436,7 +436,7 @@ else
   skip virtiofs "no virtiofsd >= 1.13 in this container ($(virtiofsd --version 2>&1 | head -n1))"
 fi
 if [ "$SSH_GUEST" = 1 ]; then VMKEY=$(cat "$WORK/id_test.pub"); else VMKEY=$SSHKEY; fi
-VMEXTRA=""; [ "$SHARE_OK" = 1 ] && VMEXTRA="--share $WORK/share:/mnt/share:rw"
+VMEXTRA=""; [ "$SHARE_OK" = 1 ] && VMEXTRA="--share $WORK/private/share:/mnt/share:rw"
 create_vm real5; ID5=$VMID; VMKEY=""; VMEXTRA=""
 attach_console real5 "$ID5" "$WORK/console5.log"
 msks start real5 | grep -q running || fail "start real5"

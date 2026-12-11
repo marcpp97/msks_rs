@@ -536,7 +536,7 @@ async fn create_workspace(
         None => None,
     };
     let checked = match &b.mounts {
-        Some(raw) => checked_mounts(&st, raw)?,
+        Some(raw) => checked_mounts(&st, raw, caller.0)?,
         None => vec![],
     };
     let mut spec = VmSpec::new(&id, PathBuf::from(&kernel), PathBuf::from(&rootfs));
@@ -613,19 +613,21 @@ pub(crate) fn ws_json(st: &AppState, w: &Workspace) -> Value {
 /// against the live gates (a malformed stored value reads as no mounts).
 pub(crate) fn mount_plan(st: &AppState, w: &Workspace) -> msks_core::mounts::MountPlan {
     let mounts = msks_core::mounts::parse_mounts(&w.mounts).unwrap_or_default();
-    msks_core::mounts::plan_mounts(
+    let resolve = msks_vmm::fsproc::owner_resolver(&st.vmm, w.owner_uid);
+    msks_core::mounts::plan_mounts_with(
         &st.vmm.mount_host_roots,
         &mounts,
         w.owner_uid,
         msks_store::daemon_uid(),
         w.owner_uid != msks_store::daemon_uid()
             && msks_vmm::fsproc::resolve_helper(&st.vmm.virtiofsd_as).is_some(),
+        &resolve,
     )
 }
 
 /// A set request's mounts: parsed, row-validated, and through the host
 /// gates, so nothing lands on the row to fail at boot.
-fn checked_mounts(st: &AppState, raw: &Value) -> ApiResult<Vec<msks_core::mounts::MountSpec>> {
+fn checked_mounts(st: &AppState, raw: &Value, owner: u32) -> ApiResult<Vec<msks_core::mounts::MountSpec>> {
     use msks_core::mounts as m;
     // The wire's absent fields arrive as null; the parser takes absent keys.
     let cleaned = match raw {
@@ -652,8 +654,10 @@ fn checked_mounts(st: &AppState, raw: &Value) -> ApiResult<Vec<msks_core::mounts
     }
     let mounts = m::parse_mounts(&cleaned).map_err(bad)?;
     m::validate_mounts(&mounts).map_err(bad)?;
+    let resolve = msks_vmm::fsproc::owner_resolver(&st.vmm, owner);
     for mount in &mounts {
-        m::check_host_share(&st.vmm.mount_host_roots, &mount.host).map_err(bad)?;
+        m::check_host_share_with(&st.vmm.mount_host_roots, &mount.host, &resolve)
+            .map_err(bad)?;
     }
     Ok(mounts)
 }
@@ -674,7 +678,7 @@ async fn set_mounts(
     Json(b): Json<MountsSetBody>,
 ) -> ApiResult<Json<Value>> {
     let w = workspace_or_404(&st, r, scope.0).await?;
-    let mounts = checked_mounts(&st, &b.mounts)?;
+    let mounts = checked_mounts(&st, &b.mounts, w.owner_uid)?;
     let (id, v) = (w.id.clone(), mounts_value(&mounts));
     db(&st, move |s| s.set_mounts(&id, &v)).await?;
     let fresh = workspace_or_404(&st, w.id.clone(), scope.0).await?;
