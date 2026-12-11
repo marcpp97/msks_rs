@@ -2157,3 +2157,31 @@ fn parity_api_create_records_egress_user_and_user_data() {
     );
     assert_eq!(c, 422);
 }
+
+/// The cmdline cloud-hypervisor was given at the workspace's last boot.
+fn booted_cmdline(d: &Daemon, id: &str) -> String {
+    let (c, _) = api(
+        d.dir.path(),
+        "POST",
+        &format!("/api/v1/workspaces/{id}/start"),
+        None,
+    );
+    assert_eq!(c, 200);
+    let p = d.dir.path().join("vms").join(id).join("vm-config.json");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+    v["payload"]["cmdline"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn boot_is_quiet_by_default_and_the_setting_reverts_it() {
+    let d = start();
+    let id = plain_workspace(d.dir.path(), "q1", false);
+    let cl = booted_cmdline(&d, &id);
+    assert!(cl.ends_with(" quiet loglevel=0"), "{cl}");
+    drop(d);
+    let d = start_env(&[("MSKSD_KERNEL_QUIET", "false".to_string())]);
+    let id = plain_workspace(d.dir.path(), "q2", false);
+    let cl = booted_cmdline(&d, &id);
+    assert!(!cl.contains("quiet") && !cl.contains("loglevel"), "{cl}");
+    assert!(cl.contains("root=/dev/vda"), "{cl}");
+}

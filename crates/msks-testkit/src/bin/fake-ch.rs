@@ -10,6 +10,8 @@ use tokio::net::{UnixListener, UnixStream};
 struct State {
     state: &'static str,
     ignore_power: bool,
+    /// Where vm.create's body is saved (`vm-config.json` beside the API socket).
+    dump: std::path::PathBuf,
 }
 
 #[tokio::main]
@@ -28,6 +30,7 @@ async fn main() {
     let st = Arc::new(Mutex::new(State {
         state: "Created",
         ignore_power,
+        dump: std::path::Path::new(&sock).with_file_name("vm-config.json"),
     }));
     loop {
         let Ok((conn, _)) = listener.accept().await else {
@@ -96,6 +99,7 @@ async fn serve(mut conn: UnixStream, st: Arc<Mutex<State>>) {
 fn route(method: &str, path: &str, body: &[u8], st: &Arc<Mutex<State>>) -> (u16, String) {
     match (method, path) {
         ("PUT", "/api/v1/vm.create") => {
+            let _ = std::fs::write(&st.lock().unwrap().dump, body);
             if let Ok(cfg) = serde_json::from_slice::<serde_json::Value>(body)
                 && cfg["serial"]["mode"] == "Socket"
                 && let Some(p) = cfg["serial"]["socket"].as_str()

@@ -65,7 +65,7 @@ if [ "${1:-}" != "--inner" ]; then
     [ "${REAL_VM_VIRTIOFS_SECCOMP:-0}" = 1 ] && extra+=(--security-opt seccomp=unconfined)
     echo "virtiofs opt-in: extra docker options: ${extra[*]}" >&2
   fi
-  exec docker run --rm --memory 4g ${extra[@]+"${extra[@]}"} -e REAL_VM_VIRTIOFS="${REAL_VM_VIRTIOFS:-0}" -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
+  exec docker run --rm --memory 4g ${extra[@]+"${extra[@]}"} -e REAL_VM_VIRTIOFS="${REAL_VM_VIRTIOFS:-0}" -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e MSKSD_KERNEL_QUIET="${MSKSD_KERNEL_QUIET:-false}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \

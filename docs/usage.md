@@ -68,6 +68,7 @@ is in `crates/msks-core/src/settings.rs`. Common ones:
 | `MSKSD_TLS_CERT`, `MSKSD_TLS_KEY` | HTTPS for the TCP listener |
 | `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD`, `MSKSD_QEMU_IMG` | tool paths |
 | `MSKSD_BALLOON` | `true` by default: the guest returns freed RAM to the host (set `false` to turn off) |
+| `MSKSD_KERNEL_QUIET` | `true` by default: `quiet loglevel=0` is appended to the kernel cmdline at every boot, image manifests included (unless it already has `quiet`, `debug` or `loglevel=`). `false` removes those tokens and shows the kernel log again; no re-create needed |
 | `MSKSD_ROOT_MIB`, `MSKSD_HOME_MIB` | default disk sizes |
 | `MSKSD_EGRESS_MODE`, `MSKSD_EGRESS_LEASE_S` | egress defaults |
 | `MSKSD_LLM_PORT`, `MSKSD_LLM_MODELS` | LLM proxy |
