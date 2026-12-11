@@ -16,7 +16,7 @@ if [ "${1:-}" != "--inner" ]; then
   cache=${REAL_VM_CACHE:-$repo/.cache/real-vm}
   mkdir -p "$cache"
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
-  exec docker run --rm --memory 3g -v "$repo":/src:ro -v "$cache":/cache \
+  exec docker run --rm --init --memory 3g -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable "$RUST_IMAGE" bash /src/scripts/container-helper-test.sh --inner
 fi
 
@@ -61,8 +61,18 @@ ls -l /usr/local/bin/virtiofsd-as
 launch() { # <fdmode> <helper args...>
   local mode=$1; shift
   rm -f /tmp/fake.out
-  setpriv --reuid=msksd --regid=msksd --init-groups python3 /tmp/launch.py "$mode" "$@"
+  python3 /tmp/runas.py msksd python3 /tmp/launch.py "$mode" "$@"
 }
+cat >/tmp/runas.py <<'PY'
+# runas.py <user> <cmd...>: drop to the user the way a plain login would
+# (groups, then all three gids, then all three uids), then exec.
+import os, pwd, sys
+pw = pwd.getpwnam(sys.argv[1])
+os.initgroups(pw.pw_name, pw.pw_gid)
+os.setresgid(pw.pw_gid, pw.pw_gid, pw.pw_gid)
+os.setresuid(pw.pw_uid, pw.pw_uid, pw.pw_uid)
+os.execvp(sys.argv[2], sys.argv[2:])
+PY
 cat >/tmp/launch.py <<'PY'
 import os, socket, sys
 mode = sys.argv[1]
@@ -77,7 +87,7 @@ elif mode == "file3":
     os.dup2(os.open("/dev/null", os.O_RDONLY), 3); os.set_inheritable(3, True)
 os.execv("/usr/local/bin/virtiofsd-as", ["virtiofsd-as"] + args)
 PY
-chmod 644 /tmp/launch.py
+chmod 644 /tmp/launch.py /tmp/runas.py
 
 echo "== a normal launch as uid 5000"
 launch sock3 5000 --fd 3 -- --socket-path=/tmp/x.sock --shared-dir=/home/alice --sandbox=none && rc=0 || rc=$?
@@ -99,7 +109,7 @@ echo "== refusals"
 refused() { # <label> <fdmode> <args...>
   local label=$1; shift
   launch "$@" >/tmp/ref.out 2>&1 && rc=0 || rc=$?
-  if [ "$rc" != 0 ] && [ ! -f /tmp/fake.out ]; then ok "refused: $label ($(head -n1 /tmp/ref.out | cut -c1-70))"; else bad "NOT refused: $label (rc=$rc)"; fi
+  if [ "$rc" != 0 ] && [ ! -f /tmp/fake.out ] && grep -q '^virtiofsd-as: ' /tmp/ref.out; then ok "refused: $label ($(head -n1 /tmp/ref.out | cut -c1-70))"; else bad "NOT refused: $label (rc=$rc)"; fi
 }
 refused "fd below 3" sock3 5000 --fd 2 -- --x
 refused "fd that is not a socket" file3 5000 --fd 3 -- --x
@@ -111,8 +121,12 @@ refused "fd that is not open" sock3 5000 --fd 9 -- --x
 
 echo "== not callable by an account outside the msksd group"
 rm -f /tmp/fake.out
-setpriv --reuid=alice --regid=alice --init-groups /usr/local/bin/virtiofsd-as 5000 --fd 3 -- --x >/tmp/ref.out 2>&1 && rc=0 || rc=$?
-if [ "$rc" != 0 ] && [ ! -f /tmp/fake.out ]; then ok "alice cannot run the helper ($(head -n1 /tmp/ref.out | cut -c1-60))"; else bad "alice could run the helper"; fi
+echo "binary: $(stat -c '%A %U:%G' /usr/local/bin/virtiofsd-as)"
+python3 /tmp/runas.py alice sh -c 'echo "alice: $(id)"; grep -E "^(Uid|Gid|Groups|CapEff):" /proc/self/status'
+[ "$(stat -c %a /usr/local/bin/virtiofsd-as)" = 4750 ] && ok "mode 4750" || bad "mode is not 4750"
+python3 /tmp/runas.py alice /usr/local/bin/virtiofsd-as 5000 --fd 3 -- --x >/tmp/ref.out 2>&1 && rc=0 || rc=$?
+cat /tmp/ref.out
+if [ "$rc" != 0 ] && [ ! -f /tmp/fake.out ] && grep -qi 'permission denied' /tmp/ref.out; then ok "alice cannot execute the helper (permission denied)"; else bad "alice was not refused by the file mode (rc=$rc)"; fi
 
 echo
 if [ "$fails" = 0 ]; then echo "PASS: virtiofsd-as as root in a container"; else echo "FAIL: $fails check(s)"; exit 1; fi
