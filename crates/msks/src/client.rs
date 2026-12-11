@@ -8,7 +8,7 @@ use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -19,6 +19,8 @@ pub struct Client {
     target: Target,
     token: Option<String>,
     cafile: Option<PathBuf>,
+    /// True when the socket was chosen by default (no MSKSC_URL).
+    auto_socket: bool,
 }
 
 enum Target {
@@ -52,16 +54,40 @@ fn parse_url(url: &str) -> Result<Target> {
     Ok(Target::Tcp { tls, host, port })
 }
 
-fn default_socket() -> PathBuf {
+fn candidate_sockets() -> (PathBuf, PathBuf) {
     let base = std::env::var("XDG_RUNTIME_DIR")
         .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc_uid() }));
-    let user = PathBuf::from(base).join("msks/msksd.sock");
-    let system = PathBuf::from("/run/msks/msksd.sock");
+    (
+        PathBuf::from(base).join("msks/msksd.sock"),
+        PathBuf::from("/run/msks/msksd.sock"),
+    )
+}
+
+fn pick_socket(user: &Path, system: &Path) -> PathBuf {
     if !user.exists() && system.exists() {
-        system
+        system.to_path_buf()
     } else {
-        user
+        user.to_path_buf()
     }
+}
+
+fn default_socket() -> PathBuf {
+    let (user, system) = candidate_sockets();
+    pick_socket(&user, &system)
+}
+
+/// Error text for a failed default-socket connection.
+fn socket_failure(user: &Path, system: &Path, err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return format!(
+            "permission denied connecting to the msksd socket ({err}); is this session missing the msks group? (log out and in again after `usermod -aG msks $USER`)"
+        );
+    }
+    format!(
+        "cannot connect to msksd: tried {} and {} ({err}); is the daemon starting? sudo systemctl status msksd",
+        user.display(),
+        system.display()
+    )
 }
 
 unsafe fn libc_uid() -> u32 {
@@ -73,12 +99,13 @@ unsafe fn libc_uid() -> u32 {
 
 impl Client {
     pub fn from_env() -> Result<Client> {
-        let target = match std::env::var("MSKSC_URL") {
-            Ok(u) if !u.is_empty() => parse_url(&u)?,
-            _ => Target::Unix(default_socket()),
+        let (target, auto_socket) = match std::env::var("MSKSC_URL") {
+            Ok(u) if !u.is_empty() => (parse_url(&u)?, false),
+            _ => (Target::Unix(default_socket()), true),
         };
         Ok(Client {
             target,
+            auto_socket,
             token: std::env::var("MSKSC_TOKEN").ok().filter(|t| !t.is_empty()),
             cafile: std::env::var("MSKSC_CAFILE")
                 .ok()
@@ -90,6 +117,29 @@ impl Client {
     /// Opens the transport: unix socket, plain TCP or TLS.
     async fn connect(&self) -> Result<(Box<dyn Io>, String)> {
         match &self.target {
+            Target::Unix(p) if self.auto_socket => {
+                // After a daemon restart the socket may not exist yet:
+                // retry ~3 s, re-picking between the user and system sockets.
+                let (user, system) = candidate_sockets();
+                let mut path = p.clone();
+                let mut delay = 100u64;
+                let mut waited = 0u64;
+                loop {
+                    match tokio::net::UnixStream::connect(&path).await {
+                        Ok(s) => return Ok((Box::new(s), "localhost".into())),
+                        Err(e) => {
+                            let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
+                            if denied || waited >= 3000 {
+                                bail!("{}", socket_failure(&user, &system, &e));
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    waited += delay;
+                    delay = (delay * 2).min(800);
+                    path = pick_socket(&user, &system);
+                }
+            }
             Target::Unix(p) => {
                 let s = tokio::net::UnixStream::connect(p)
                     .await
@@ -324,6 +374,19 @@ fn webpki_roots_fallback() -> Vec<rustls::pki_types::TrustAnchor<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_messages_and_pick() {
+        let u = Path::new("/nonexistent/u.sock");
+        let s = Path::new("/nonexistent/s.sock");
+        assert_eq!(pick_socket(u, s), u);
+        let e = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let m = socket_failure(u, s, &e);
+        assert!(m.contains("/nonexistent/u.sock") && m.contains("/nonexistent/s.sock"));
+        assert!(m.contains("systemctl status msksd"));
+        let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(socket_failure(u, s, &e).contains("msks group"));
+    }
 
     #[test]
     fn urls() {
