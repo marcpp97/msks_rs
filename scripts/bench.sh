@@ -5,6 +5,14 @@
 #   IMPLS       run order, default "rust python" x3 (three passes per daemon)
 #   CPUS, MEM   guest size (default 2 CPUs, 1024 MiB: enough for Debian + cloud-init)
 #   EGRESS      MSKSD_EGRESS_ENABLED (default true)
+#   IMPLS may also name "rust-nb": the Rust daemon with MSKSD_BALLOON=false (the
+#               free-page-reporting balloon is the one cloud-hypervisor setting
+#               the Python daemon never sends; "rust" keeps it on, as before).
+#   DIAG=1      per pass, save to /cache/diag/<impl>/pass<N>/: cloud-hypervisor's
+#               command line and live VM config (api vm.info), the seed's
+#               user-data/meta-data/network-config, the serial console, daemon
+#               and VMM logs, and over ssh systemd-analyze blame/critical-chain,
+#               cloud-init analyze blame, journalctl -b -o short-monotonic, dmesg.
 # Same flow for both: import -> create -> start -> ssh ready -> cloud-init done
 # (if the guest has it) -> idle -> stop. Memory is PSS of the daemon and its
 # children, cloud-hypervisor excluded and reported on its own (RSS).
@@ -68,16 +76,46 @@ CPUS=${CPUS:-2}; MEM=${MEM:-1024}
 ssh-keygen -q -t ed25519 -N '' -f /root/id
 export MSKSC_IDENTITY_FILE=/root/id HOME=/root
 
+PASSN=0
+# gssh <cmd...>: a command in the guest through the daemon's own ssh
+gssh() { timeout 120 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND "$@"; }
+diag_collect() {
+  local impl=$1 D=/cache/diag/$1/pass$2 CHPID f
+  mkdir -p "$D"
+  CHPID=$(pgrep -f "cloud-hypervisor.*$VMID" | head -n1)
+  [ -n "$CHPID" ] && tr '\0' ' ' <"/proc/$CHPID/cmdline" >"$D/ch-cmdline.txt"
+  curl -s --max-time 5 --unix-socket "$STATE/vms/$VMID/api.sock" http://localhost/api/v1/vm.info >"$D/vm-info.json" 2>&1
+  cp "$WORK/msksd.log" "$D/msksd.log" 2>/dev/null
+  cp "$STATE/vms/$VMID/ch.log" "$D/ch.log" 2>/dev/null
+  ls -l "$STATE/vms/$VMID/" >"$D/vm-dir.txt" 2>&1
+  for f in user-data meta-data network-config; do
+    { isoinfo -R -i "$STATE/vms/$VMID/seed.img" -x "/$f" 2>/dev/null || isoinfo -J -i "$STATE/vms/$VMID/seed.img" -x "/$f" 2>/dev/null || isoinfo -i "$STATE/vms/$VMID/seed.img" -x "/${f^^};1" 2>/dev/null; } >"$D/seed-$f.txt"
+  done
+  isoinfo -d -i "$STATE/vms/$VMID/seed.img" >"$D/seed-info.txt" 2>&1
+  cp "$WORK/console.txt" "$D/console-serial.txt" 2>/dev/null
+  gssh 'cat /proc/cmdline; uname -a; ip -br a; ip r; cat /etc/resolv.conf; systemd-analyze 2>&1; systemctl --failed --no-pager 2>&1' >"$D/guest-info.txt" 2>&1
+  gssh 'systemd-analyze blame --no-pager' >"$D/systemd-blame.txt" 2>&1
+  gssh 'systemd-analyze critical-chain --no-pager' >"$D/systemd-critical-chain.txt" 2>&1
+  gssh 'cloud-init analyze blame; cloud-init analyze show' >"$D/cloud-init-analyze.txt" 2>&1
+  gssh 'sudo -n journalctl -b -o short-monotonic --no-pager || journalctl -b -o short-monotonic --no-pager' >"$D/journal-monotonic.txt" 2>&1
+  gssh 'sudo -n dmesg || dmesg' >"$D/dmesg.txt" 2>&1
+  gssh 'sudo -n cat /var/log/cloud-init.log /var/log/cloud-init-output.log' >"$D/cloud-init-log.txt" 2>&1
+  gssh 'cat /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/network-config.json /var/lib/cloud/instance/datasource' >"$D/guest-seed-copy.txt" 2>&1
+  echo "diag saved: $D"
+}
+
 run_one() {
-  local impl=$1 BIN DP WORK STATE SOCK
+  local impl=$1 BIN DP WORK STATE SOCK kind=${1%%-*} BALLOON=true
+  [ "${1#*-}" = nb ] && BALLOON=false
+  PASSN=$((PASSN + 1))
   WORK=/tmp/run-$impl; rm -rf $WORK; mkdir -p $WORK; STATE=$WORK/state; SOCK=$WORK/msksd.sock
   step "[$impl] start daemon"
-  if [ "$impl" = rust ]; then BIN=$RBIN; SSHEND=; KEYARG=(--ssh-key "$(cat /root/id.pub)"); else BIN=$PBIN; SSHEND=--; KEYARG=(--pubkey /root/id.pub); fi
+  if [ "$kind" = rust ]; then BIN=$RBIN; SSHEND=; KEYARG=(--ssh-key "$(cat /root/id.pub)"); else BIN=$PBIN; SSHEND=--; KEYARG=(--pubkey /root/id.pub); fi
   rm -rf /root/.config/msks /root/.cache/msks; unset MSKSC_URL MSKSC_SOCKET
-  if [ "$impl" = rust ]; then export MSKSC_URL=unix://$SOCK; else export MSKSC_SOCKET=$SOCK; fi
+  if [ "$kind" = rust ]; then export MSKSC_URL=unix://$SOCK; else export MSKSC_SOCKET=$SOCK; fi
   T=$(now)
   MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
-    MSKSD_BALLOON=true MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=${EGRESS:-true} MSKSD_EGRESS_UPLINK=eth0 \
+    MSKSD_BALLOON=$BALLOON MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=${EGRESS:-true} MSKSD_EGRESS_UPLINK=eth0 \
     "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
   DP=$!
   for _ in $(seq 1 600); do [ -S "$SOCK" ] && break; sleep 0.1; done
@@ -102,6 +140,10 @@ run_one() {
   VMID=$(echo "$out" | grep -oE '(\(id |"id": ")[0-9a-f]{10}' | grep -oE '[0-9a-f]{10}' | head -n1)
   [ -n "$VMID" ] || { echo "FAIL[$impl] create: $out"; kill $DP; return 1; }
   cs=$(tree_cpu $DP)
+  if [ -n "${DIAG:-}" ]; then
+    # the serial socket exists only once the VMM is up: retry in the background
+    ( for _ in $(seq 1 400); do [ -S "$STATE/vms/$VMID/console.sock" ] && exec socat -u "UNIX-CONNECT:$STATE/vms/$VMID/console.sock" - >"$WORK/console.txt" 2>/dev/null; sleep 0.05; done ) &
+  fi
   T0=$(now); msks start bench >/dev/null 2>&1; T1=$(now)
   OK=0
   for _ in $(seq 1 600); do
@@ -118,6 +160,7 @@ run_one() {
   else
     echo "RESULT $impl cloud-init-done-s=n/a"
   fi
+  [ -n "${DIAG:-}" ] && diag_collect "$impl" "$PASSN"
   sleep 10
   CH=$(pgrep -f "cloud-hypervisor.*$VMID" | head -n1)
   c0=$(tree_cpu $DP); sleep 20; c1=$(tree_cpu $DP)

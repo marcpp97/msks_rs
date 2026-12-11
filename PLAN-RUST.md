@@ -471,3 +471,27 @@ Qué le falta a la nuestra respecto a lo que usan los tests `real_guest` de Pyth
 `scripts/build-python-image.sh` construye con Docker (`nixos/nix`, red necesaria, volumen `msks-nix-store` como caché) la imagen Debian del original: `nix-build nix/guest.nix -A guest-x86_64` con el nixpkgs de `devenv.lock`. Deja `workspace-debian-<v>.tar.zst`, `image-archive-name`, `guest-manifest.json` y `SHA256SUMS`. `scripts/run.sh` + `scripts/bench.sh` (del usuario) la importan en ambos demonios y miden. **Sin ejecutar por mí** (no tengo Docker ni KVM).
 
 Qué le falta a msksd para arrancarla (leído, no probado): el contrato coincide — archivo schema 2 con `capabilities.provisioner: cloud-init` (el importador lo acepta), cmdline del manifiesto (`console=ttyS0 root=/dev/vda rootfstype=ext4 rw`), `kernel_format: bzImage`, initrd y rootfs, semilla iso9660 `cidata` con user-data multipart, DHCP/DNS del host. No he encontrado nada que falte en el demonio; los riesgos son de ejecución real: cloud-hypervisor cargando el bzImage, el kernel del original con `isofs` para la semilla, y el tamaño del rootfs (el import lo copia entero; el banco necesita ≈15 GiB libres). Si falla algo, mirar primero el arranque con la consola serie.
+
+**Resultado del banco con la imagen Debian** (`ec73055`, 3 pasadas por demonio, medianas Rust / Python; medido por el usuario):
+
+| Medida | Rust | Python |
+|---|---|---|
+| socket listo | 0,11 s | 1,32 s |
+| PSS en reposo | 12 MiB | 149 MiB |
+| PSS con VM | 14 MiB | 178 MiB |
+| import de la imagen | 4,89 s | 10,78 s |
+| create | 0,05 s | 0,66 s |
+| start | 0,21 s | 0,96 s |
+| stop | 1,08 s | 1,92 s |
+| CPU total del demonio | 4,2 s | 12,5 s |
+| **ssh listo** | **25,97 s** | **9,81 s** |
+| **cloud-init terminado** | **26,76 s** | **12,98 s** |
+
+**El demonio Rust es mejor en todo salvo en lo que más se nota: con la misma imagen el guest tarda 2,6 veces más en tener ssh** (23,8–27,7 s en todas las pasadas frente a 9,8–9,9 s). Es un fallo abierto, causa sin determinar.
+
+Diferencias entre lo que cada demonio da a la VM (código leído; ningún guest observado):
+- Igual: payload (kernel, initramfs, cmdline), cpus, memoria, discos y orden (overlay qcow2 con backing, volumen home raw con el mismo `mkfs.ext4 -i 8192 -L`, seed iso9660 `cidata` de solo lectura), consola serie por socket, `console` apagada, NIC tap+MAC, `qemu-img create` idéntico, DHCP (mismas opciones, lease 3600 s), DNS (timeout 3 s, silencio al expirar), espera del montaje de `/home` en el seed. No hay vsock ni rng en ninguno.
+- Distinto: **el balloon con `free_page_reporting`** (Rust, activado por defecto y por `bench.sh`; Python no lo envía): es el único parámetro de cloud-hypervisor que difiere y la primera sospecha. Además el DNS de Python tiene caché de respuestas y el de Rust no.
+- Por comprobar: orden de arranque DHCP/tap frente al primer DISCOVER del guest (reintentos exponenciales de networkd), contenido exacto del user-data/meta-data (no hay network-config en ninguno, comprobado en el código).
+
+Para localizarlo: `IMPLS="rust rust-nb python" DIAG=1 scripts/run.sh` — `rust-nb` es Rust con `MSKSD_BALLOON=false`, y `DIAG=1` guarda en `/cache/diag/<impl>/pass<N>/` la línea de cloud-hypervisor, `vm.info`, el seed, la consola serie y, por ssh, `systemd-analyze blame`/`critical-chain`, `cloud-init analyze blame` y `journalctl -b -o short-monotonic`.
