@@ -12,6 +12,7 @@ mod gui;
 mod guiterm;
 mod secret;
 mod ssh;
+mod sshpace;
 mod sshsessions;
 mod tabular;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -816,7 +817,15 @@ async fn run(cli: Cli) -> Result<()> {
         let guard = ssh::command_start(args).is_none().then(|| {
             sshsessions::Session::open(&sshsessions::state_dir(), &id.id, sshsessions::HEARTBEAT)
         });
-        let code = ssh::exec(&argv);
+        let stamp = sshpace::Stamp::new(&ssh::cache_root(), &id.id);
+        let code = sshpace::run_paced(
+            &stamp,
+            sshpace::retries_from_env(),
+            || sshpace::exec_capture(&argv),
+            std::thread::sleep,
+            sshpace::now_ms,
+            |m| eprintln!("{m}"),
+        );
         drop(guard);
         std::process::exit(code?);
     }

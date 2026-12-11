@@ -37,6 +37,22 @@ msks gui                        # native window (build with --features gui)
 
 Run `msks --help` and `msks <command> --help` for every flag.
 
+### `msks ssh` right after `start` (differs from the original)
+
+A new guest answers on port 22 a few seconds before its key is planted. sshd's
+`PerSourcePenalties` charges 5 s per failed authentication and drops the source
+after 15 s, and this client starts fast enough to hit that. So `msks ssh`:
+
+- waits until 3 s have passed since the last authentication failure for that
+  workspace, also between separate runs (a stamp in the cache dir), so running
+  it by hand several times in a row is safe;
+- retries a refused key up to 3 times, 3 s apart, printing `key refused … retrying`.
+  A key that is really wrong ends after about 9 s with ssh's error plus a message
+  saying so; it does not hang. `MSKSC_SSH_RETRIES=0` restores a single attempt.
+
+Only "Permission denied" counts: a refused connection, a timeout or a remote
+command's own failure is never retried. `msks rsync` is not paced.
+
 ## Configuration
 
 Precedence: environment (`MSKSD_*`) > `/etc/msks/msksd.yaml` (or

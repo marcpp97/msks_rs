@@ -518,3 +518,7 @@ Diagnóstico opcional: `IMPLS="rust rust-nb python" DIAG=1 scripts/run.sh` guard
 | RSS del hipervisor | 998 MiB | 996 MiB |
 
 El guest arranca igual bajo los dos demonios (empate dentro del ruido). La cifra de Python dentro del guest está recalculada a mano con las 3 muestras válidas: la salida llevaba una línea basura por el aviso «Permanently added…» del cliente (corregido en `bench.sh` con `2>/dev/null`).
+
+### `msks ssh` espaciado tras un fallo de autenticación (divergencia respecto al original)
+
+Hecho (`crates/msks/src/sshpace.rs`, documentado en `docs/usage.md`): tras un fallo de autenticación, el siguiente intento espera hasta que pasen 3 s (también entre ejecuciones distintas, con una marca por workspace en la caché del cliente), y dentro de una ejecución se reintenta una clave rechazada hasta 3 veces con 3 s de separación (`MSKSC_SSH_RETRIES`, 0 lo desactiva). Una clave realmente mala acaba a los ≈9 s con el error de ssh y un mensaje claro; no se cuelga. Solo cuenta «Permission denied» con salida 255; `rsync` no se espacia. El original no hace nada de esto. Probado: 8 tests unitarios (reintento que acaba entrando, clave mala acotada, 0 reintentos, espera entre ejecuciones, otros fallos sin reintento, captura del stderr de un hijo real). Sin comprobar en una VM real (ver la orden en el aviso).
