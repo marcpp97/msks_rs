@@ -483,7 +483,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(Step::Remove(MODULES_FILE.into()));
         v.push(Step::Remove(HELPER_PATH.into()));
         v.push(Step::Remove(FEDORA_PATH_FILE.into()));
-        v.push(argv(&["systemctl", "daemon-reload"]));
+        v.push(sh("command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true"));
         v.push(Step::Note(
             format!("kept: {DAEMON_HOME} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the binaries"),
         ));
@@ -620,8 +620,11 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             mode: 0o644,
             keep_existing: false,
         });
-        v.push(argv(&["systemctl", "daemon-reload"]));
-        v.push(argv(&["systemctl", "enable", "--now", "msksd.service"]));
+        // No systemd (a container, a chroot): the unit is written but nothing starts.
+        v.push(sh(
+            "if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload && systemctl enable --now msksd.service; \
+             else echo 'no systemctl: msksd.service was written but not started; run `msksd serve` yourself' >&2; fi",
+        ));
     }
     v.push(Step::Note(
         "log out and back in so the new group membership applies, then run `msksd doctor`".into(),

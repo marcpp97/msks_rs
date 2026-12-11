@@ -13,6 +13,17 @@ sudo target/release/msksd setup      # user, group, directories, systemd unit, v
 (`mkisofs`/`genisoimage`) on the host, plus KVM. `virtiofsd >= 1.13` is needed
 only for shared folders. These binaries are not part of this repository.
 
+Package dependencies (the `.deb` and rpm): `curl` and `ca-certificates` (setup
+downloads cloud-hypervisor with curl, checked against a pinned sha256),
+`openssh-client`, `rsync`, `nftables`, `iproute2`, an ISO tool and `qemu-utils`.
+`qemu-utils` is the heavy one (apt pulls the qemu block drivers with it): it is
+kept on purpose, because the daemon uses `qemu-img` for qcow2 overlays with a
+backing image, resizing and conversion, and a native qcow2 writer is not worth
+the risk now. To keep the install small, install the `.deb` with
+`apt install ./msks_*.deb --no-install-recommends` (the Recommends are
+`virtiofsd` and `zstd`). Without systemd (a container) the postinst writes the
+unit but starts nothing and says so; run `msksd serve` by hand.
+
 ## Client
 
 The client talks to the unix socket by default (`/run/msks/msksd.sock`). For

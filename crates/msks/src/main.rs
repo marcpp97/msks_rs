@@ -789,7 +789,11 @@ async fn run(mut cli: Cli) -> Result<()> {
         let _ = OWNER.set(o);
     }
     if let Cmd::Completion { shell } = cli.cmd {
-        clap_complete::generate(shell, &mut Cli::command(), "msks", &mut std::io::stdout());
+        let mut buf = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), "msks", &mut buf);
+        use std::io::Write;
+        // A closed pipe is not an error here (`msks completion bash | head`).
+        let _ = std::io::stdout().write_all(&buf);
         return Ok(());
     }
     let c = Client::from_env()?;
@@ -1291,6 +1295,22 @@ async fn events(c: &Client, count: Option<usize>) -> Result<()> {
 }
 
 fn main() {
+    // A closed stdout (`msks ls | head`) ends the process quietly, as with any
+    // Unix tool, instead of a panic message. SIGPIPE stays ignored: a daemon
+    // socket closing mid-request must stay an error, not a silent death.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        if text.contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        default_hook(info);
+    }));
     let cli = Cli::parse();
     if let Err(e) = config::apply(cli.daemon.as_deref(), cli.config.as_deref()) {
         eprintln!("msks: {e:#}");

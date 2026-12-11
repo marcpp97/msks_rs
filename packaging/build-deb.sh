@@ -22,7 +22,7 @@ Version: $VERSION
 Section: admin
 Priority: optional
 Architecture: $ARCH
-Depends: openssh-client, rsync, qemu-utils, nftables, iproute2, genisoimage | xorriso | mkisofs
+Depends: openssh-client, rsync, qemu-utils, nftables, iproute2, curl, ca-certificates, genisoimage | xorriso | mkisofs
 Recommends: virtiofsd, zstd
 Maintainer: msks-rs contributors <noreply@example.invalid>
 Description: AI workspaces as cloud-hypervisor microVMs (Rust rewrite of msks)
@@ -36,7 +36,7 @@ set -e
 if [ "$1" = configure ]; then
   # Accounts, groups, sysctl, systemd unit, cloud-hypervisor. Packages are the
   # package manager's job here, hence --no-packages.
-  /usr/bin/msksd setup --no-packages || echo "msks: run 'sudo msksd setup' to finish" >&2
+  /usr/bin/msksd setup --no-packages || echo "msks: setup did NOT finish (see the error above). Fix it and run 'sudo msksd setup --no-packages' again; check with 'msks doctor'." >&2
 fi
 SH
 cat > "$P/DEBIAN/prerm" <<'SH'
