@@ -1,7 +1,6 @@
 //! Measured listings and framed tables (original: `client/tabular.py`).
 //! Cells are data, never markup. `render` turns an API answer into text for
 //! the commands; `--json` prints the answer as JSON instead.
-#![allow(dead_code)]
 
 use serde_json::Value;
 
@@ -197,6 +196,7 @@ pub fn print(v: &Value, json: bool) -> anyhow::Result<()> {
 
 /// Rich's heavy-head box: a rule around and between columns, the header
 /// inside the top rule.
+#[cfg(test)]
 pub fn framed_text(headers: &[&str], rows: &[Vec<String>], width: Option<usize>) -> String {
     if rows.is_empty() {
         return String::new();
