@@ -272,6 +272,10 @@ enum Cmd {
         /// KEY=VALUE for the agent's environment; repeatable.
         #[arg(short = 'e', long = "env")]
         env: Vec<String>,
+        /// Work on a private git clone: the directory is mounted read-only at
+        /// /run/sandbox/source and cloned into ~/workspace (sbx --clone).
+        #[arg(long)]
+        clone: bool,
         /// Start the workspace and print its name without opening a session.
         #[arg(short, long)]
         detach: bool,

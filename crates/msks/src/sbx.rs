@@ -118,6 +118,71 @@ pub fn sandbox_name(agent: &str, dir: &str) -> String {
     if t.len() < 2 { format!("{agent}-sandbox") } else { t }
 }
 
+/// Where `run --clone` mounts the host repository and where it clones it.
+pub const CLONE_SOURCE: &str = "/run/sandbox/source";
+pub const CLONE_DIR: &str = "$HOME/workspace";
+
+/// Clone the read-only source once; later runs keep the clone and its commits.
+pub fn clone_line() -> String {
+    format!("[ -d {CLONE_DIR}/.git ] || git clone -q {CLONE_SOURCE} {CLONE_DIR} || exit 1; ")
+}
+
+const SERVICES: &[&str] = &["anthropic", "openai", "github", "google"];
+
+fn cache_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let base = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));
+    std::path::PathBuf::from(base).join("msks/sentinels.json")
+}
+
+/// For each well-known service whose key is set on the host, mint a
+/// placeholder scoped to this workspace (once; the sentinel prints only at
+/// mint time, so it is kept in a 0600 client cache) and return the
+/// `export VAR=sentinel; ` prefix. The real value never enters the guest.
+async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
+    let path = cache_path();
+    let mut cache: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut out = String::new();
+    let mut dirty = false;
+    for svc in SERVICES {
+        let (dests, var) = crate::secret::preset(svc)?;
+        let Some(val) = std::env::var(var).ok().filter(|v| !v.trim().is_empty()) else {
+            continue;
+        };
+        let key = format!("{ws_id}/{svc}");
+        let mut sentinel = cache[&key].as_str().map(str::to_string);
+        if sentinel.is_none() {
+            let body = json!({"name": svc, "dests": dests, "value": val.trim(), "workspaces": [ws_id]});
+            match call(c, Method::POST, "/api/v1/secrets", Some(body)).await {
+                Ok(row) => {
+                    sentinel = row["sentinel"].as_str().map(str::to_string);
+                    cache[&key] = json!(sentinel);
+                    dirty = true;
+                }
+                Err(e) => eprintln!("warning: no placeholder for {svc}: {e}"),
+            }
+        }
+        if let Some(sn) = sentinel {
+            out.push_str(&format!("export {var}={}; ", quote(&sn)));
+        }
+    }
+    if dirty {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&cache)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(out)
+}
+
 /// The command `run` sends: install the agent when missing, go to the
 /// workspace directory and start it.
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
@@ -129,7 +194,8 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
             p = p
         ));
     }
-    s.push_str(&format!("cd {} && exec {}", quote(dir), a.command));
+    let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
+    s.push_str(&format!("cd {target} && exec {}", a.command));
     for e in extra {
         s.push(' ');
         s.push_str(&quote(e));
@@ -140,6 +206,14 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_mode_line() {
+        let a = agent("shell").unwrap();
+        let l = format!("{}{}", clone_line(), run_line(a, CLONE_DIR, &[]));
+        assert!(l.contains("git clone -q /run/sandbox/source $HOME/workspace"), "{l}");
+        assert!(l.contains("cd \"$HOME/workspace\" && exec"), "{l}");
+    }
 
     #[test]
     fn quoting() {
@@ -279,7 +353,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             }
             finish(&json!({"removed": removed}));
         }
-        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, detach, agent_args } => {
+        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, clone, detach, agent_args } => {
             let ag = agent(&a)?;
             let dir = std::fs::canonicalize(path.as_deref().unwrap_or("."))?
                 .to_string_lossy()
@@ -294,7 +368,8 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 eprintln!("== creating {name} from {image}, {dir} mounted at the same path");
                 let mut args = vec![
                     "create".to_string(), name.clone(), "--image".into(), image,
-                    "--share".into(), format!("{dir}:{dir}:rw"),
+                    "--share".into(),
+                    if clone { format!("{dir}:{CLONE_SOURCE}:ro") } else { format!("{dir}:{dir}:rw") },
                 ];
                 for (flag, v) in [("--cpus", cpus), ("--mem-mib", mem_mib)] {
                     if let Some(v) = v {
@@ -317,14 +392,26 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 eprintln!("== starting {name}");
                 call(c, Method::POST, &format!("/api/v1/workspaces/{name}/start"), None).await?;
             }
+            let id = call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None)
+                .await?["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let exports = sentinel_exports(c, &id).await?;
             if detach {
                 finish(&json!({"name": name, "status": "running"}));
             }
-            let mut line = String::new();
+            let mut line = exports;
             for (k, v) in env_from_args(&[], &env)? {
                 line.push_str(&format!("export {k}={}; ", quote(&v)));
             }
-            line.push_str(&run_line(ag, &dir, &agent_args));
+            let wd = if clone {
+                line.push_str(&clone_line());
+                CLONE_DIR.to_string()
+            } else {
+                dir
+            };
+            line.push_str(&run_line(ag, &wd, &agent_args));
             Ok(Cmd::Ssh { workspace: name, args: vec!["-t".into(), line] })
         }
         other => Ok(other),

@@ -25,17 +25,17 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `policy init` / `refresh` | `MSKSD_EGRESS_*`; `kill -HUP msksd` recarga las reglas de entorno | hecho |
 | Política de red por dominio (allow/deny de hosts) | modos de egress por workspace (`allow`, `static`, `interactive`) + lista blanca + reglas HTTP | hecho |
 | Inyección de credenciales por proxy (el agente solo ve un valor ficticio) | `msks secret mint/ls/revoke/renew/unlock/audit/probe`; centinelas `mskssec1_…`; cifrado age; el valor real nunca entra en el guest | hecho |
-| `secret set/ls/rm/import` | `msks secret set <servicio>` (ver abajo) y `mint/ls/revoke` | ver tabla de servicios |
+| `secret set/ls/rm/import` | `msks secret set <servicio>` (ver abajo) y `mint/ls/revoke` | hecho: anthropic, openai, github, google (valor por `-t`, variable del host o stdin) |
 | Credenciales de proveedores LLM | proxy LLM propio (Anthropic y compatibles OpenAI, traduce entre ambos), límite `rpm` | hecho (mejora) |
 | Plantillas / imágenes (`template ls/load/rm/inspect/save`) | `msks image ls/import/info/rm/rename/default/check`; import por URL con `--sha256`; formato del original | hecho; `save` = `workspace export` + `image import` |
 | Volúmenes persistentes (`volume`) | el `home` de cada workspace persiste; `msks home/root export/import` | hecho |
 | Workspace montado del host en la misma ruta | virtiofs (`--share`, `msks mount`), mismas rutas con `run` | hecho (probado en KVM sobre `dfc0cee`) |
-| `--clone` (copia privada del repo, original en solo lectura) | `msks run --clone` | diferido (ver «Pendiente») |
+| `--clone` (copia privada del repo, original en solo lectura) | `msks run --clone` | hecho (sin probar en un guest real): `--share dir:/run/sandbox/source:ro` y `git clone` a `~/workspace` |
 | `--cpus` / `--memory` | `--cpus` / `--mem-mib` | hecho (MiB, no `8g`) |
 | `-e/--env`, `--env-file` | en `run` y `exec` | hecho |
 | `tui` | `msks tui` | hecho |
 | GUI | `msks gui` (iced, feature `gui`) | hecho; sin `screenshot`/dictado |
-| `completion` | `msks completion bash\|zsh\|fish` | ver «Pendiente» |
+| `completion` | `msks completion bash\|zsh\|fish` | hecho |
 | `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
 | `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |
 | `mcp`, `skills`, `kit`, `env` (experimentales) | — | diferido |
