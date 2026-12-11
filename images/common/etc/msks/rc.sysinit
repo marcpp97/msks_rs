@@ -21,6 +21,8 @@ grep -v '^#' /etc/msks/modules | while read -r m; do
   [ -n "$m" ] && modprobe -q "$m" 2>/dev/null
 done
 
+/etc/msks/zram-swap &
+
 # /home by label (the daemon formats the volume `msks-home`); nofail semantics.
 h=$(findfs LABEL=msks-home 2>/dev/null) && mount -o noatime "$h" /home 2>/dev/null
 

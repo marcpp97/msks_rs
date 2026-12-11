@@ -33,6 +33,19 @@ Node and the JVM in small guests. With it `claude`, `gcc` and `dockerd` pass at
 daemon's default workspace memory is 8192 MiB (range 64–32768, as in the
 original), far above this.
 
+**Heavy loads in 256 MiB (to confirm).** Measured at 4a92fa2: three parallel
+`gcc -O2` in a 256 MiB guest: one gcc exited 1, MemAvailable bottomed at 17 MiB
+of 217. The balloon is not the cause by construction: msksd creates it with
+`size: 0` (it never inflates), `free_page_reporting` only hands *free* pages to
+the host, and `deflate_on_oom` gives pages back under pressure. The guest simply
+ran out of memory: with `overcommit_memory=1` and no swap the kernel grants
+everything and then OOM-kills. Confirm with `dmesg | grep -i "out of memory"`
+in the guest. Fix in the images: `/etc/msks/zram-swap` (started in the
+background by `rc.sysinit`) makes a zram swap of half of RAM (compressed in
+RAM, free until used); `msks.zram=0` on the cmdline turns it off. Host test:
+`scripts/zram-swap-test.sh`; whether Alpine's `linux-virt` ships the `zram`
+module and what it does to the 3-gcc load is **not measured** yet.
+
 After `dockerd` starts, the RSS of cloud-hypervisor grows to about the whole
 guest memory. Measured (a75a7c0): it is mostly page cache. At 512 MiB: 518 MiB
 RSS with `dockerd` up (guest used 68, buff/cache 358), 186 after stopping it
