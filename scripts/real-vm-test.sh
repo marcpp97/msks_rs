@@ -407,11 +407,10 @@ if ! virtiofsd --version 2>/dev/null | grep -Eq "$VFS_RE"; then
 fi
 if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
   mkdir -p "$WORK/share"; echo shared-from-host >"$WORK/share/hello"; chmod -R a+rX "$WORK/share"
-  # msksd runs as root here, so virtiofsd gets --sandbox namespace (as in the original;
-  # there is no option to choose another). That needs unshare(2) of mount/pid
+  # virtiofsd gets --sandbox $REAL_VM_VIRTIOFS_SANDBOX (chroot by default; namespace as in the original).
+  # namespace needs unshare(2) of mount/pid
   # namespaces and mounts inside them, which Docker's default profile denies
-  # without CAP_SYS_ADMIN. The container only gets that when the run was started
-  # with REAL_VM_VIRTIOFS=1; otherwise the share is skipped.
+  # without CAP_SYS_ADMIN (given when REAL_VM_VIRTIOFS_SANDBOX=namespace).
   mkdir -p "$WORK/nsprobe"
   # Stages mirror what virtiofsd's namespace sandbox does: unshare, mount, pivot_root.
   # AppArmor blocks the mount stage; Docker's seccomp profile blocks pivot_root.
@@ -424,7 +423,7 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
     fi
   elif unshare -m -p -f --mount-proc sh -c "echo stage=mount >&2; mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe && mkdir -p $WORK/nsprobe/old && cd $WORK/nsprobe && echo stage=pivot_root >&2 && pivot_root . old" 2>"$WORK/nsprobe.err"; then
     SHARE_OK=1
-  elif [ "${REAL_VM_VIRTIOFS:-0}" = 1 ]; then
+  elif [ "${REAL_VM_VIRTIOFS:-0}" = 1 ] || [ "${REAL_VM_VIRTIOFS_SANDBOX:-chroot}" = namespace ]; then
     case $(grep -o 'stage=[a-z_]*' "$WORK/nsprobe.err" | tail -n1) in
       stage=pivot_root) hint="the mounts work but pivot_root is denied (Docker seccomp profile): add REAL_VM_VIRTIOFS_SECCOMP=1" ;;
       *) hint="unshare/mount is denied (AppArmor): add REAL_VM_VIRTIOFS_APPARMOR=1 (then REAL_VM_VIRTIOFS_SECCOMP=1 for pivot_root)" ;;
@@ -510,8 +509,9 @@ fi
 if [ "$SHARE_OK" = 1 ]; then
   gexec share "mkdir -p /mnt/share; t=\$(cat /sys/fs/virtiofs/*/tag 2>/dev/null | head -n1); echo tag=\$t; mount -t virtiofs \"\$t\" /mnt/share && cat /mnt/share/hello"
   echo "$OUT" | grep -q shared-from-host || fail "virtiofs: the share did not mount or read (kernel without virtiofs?): $OUT"
-  pgrep -af virtiofsd | grep -q -- '--sandbox namespace' || fail "virtiofs: virtiofsd was not running with --sandbox namespace: $(pgrep -af virtiofsd)"
-  echo "ok: virtiofs share mounted in the guest and read the host file (virtiofsd --sandbox namespace)"
+  VFS_SB=${REAL_VM_VIRTIOFS_SANDBOX:-chroot}
+  pgrep -af virtiofsd | grep -q -- "--sandbox $VFS_SB" || fail "virtiofs: virtiofsd was not running with --sandbox $VFS_SB: $(pgrep -af virtiofsd)"
+  echo "ok: virtiofs share mounted in the guest and read the host file (virtiofsd --sandbox $VFS_SB)"
 fi
 msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
