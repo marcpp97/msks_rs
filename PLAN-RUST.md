@@ -484,14 +484,18 @@ Qué le falta a msksd para arrancarla (leído, no probado): el contrato coincide
 | start | 0,21 s | 0,96 s |
 | stop | 1,08 s | 1,92 s |
 | CPU total del demonio | 4,2 s | 12,5 s |
-| **ssh listo** | **25,97 s** | **9,81 s** |
+| ssh listo (medido desde el host, con el sondeo viejo) | 25,97 s (artefacto, ver abajo) | 9,81 s |
 | **cloud-init terminado** | **26,76 s** | **12,98 s** |
 
-**El demonio Rust es mejor en todo salvo en lo que más se nota: con la misma imagen el guest tarda 2,6 veces más en tener ssh** (23,8–27,7 s en todas las pasadas frente a 9,8–9,9 s). Es un fallo abierto, causa sin determinar.
+**Corrección: la frase «ssh listo es peor en Rust» era falsa; era un artefacto del banco.** El bucle reintentaba `ssh` cada 0,2 s antes de que la VM tuviera la clave. El cliente Rust (10 ms de arranque) sumaba 3 fallos de autenticación y sshd lo bloqueaba (`PerSourcePenalties`: «drop connection … penalty: failed authentication», 8 veces en el journal); el cliente Python (0,5 s de arranque) se quedaba en 2 y no se bloqueaba. El balloon no influye (`rust-nb` igual). Dentro del guest, cloud-init acabó a Up 9,92 s (Rust) / 8,52 s (Rust sin balloon) / 7,78 s (Python), una pasada. Con un `sleep 12` antes del primer intento: ssh listo 12,45 s (Rust) / 14,48 s (Python), cloud-init 13,25 / 17,58 s. Es decir, el guest arranca igual de rápido bajo los dos demonios.
+
+**Efecto para un usuario:** quien reintente `msks ssh` a mucha velocidad (un bucle, un script, un editor remoto) justo tras `msks start` puede acabar bloqueado unos segundos por sshd; el cliente Rust, por arrancar más rápido, llega antes a ese límite. Propuesta, **sin implementar**: que `msks ssh` espere a que el guest tenga la clave (por ejemplo, tras un `start` reciente, comprobar el puerto 22 y espaciar los reintentos ≥3 s tras un fallo de autenticación), o que `msks start --wait` devuelva cuando la clave esté plantada; hoy el demonio no sabe cuándo ocurre eso (no hay canal del guest al host).
+
+**Banco corregido** (`bench.sh`): el sondeo espera 3 s tras cada fallo de autenticación (igual para los dos clientes; ≤2 penalizaciones vivas a la vez; resolución de «ssh listo» ≈3 s, anotado en el script) y reintenta a 0,5 s si no hubo autenticación. Métrica principal: las medidas dentro del guest (`guest-key-planted-uptime-s`, `guest-cloud-init-finished-uptime-s`, `guest-systemd-total`), más `probe-auth-fails` y `sshd-penalty-lines` (debe ser 0).
 
 Diferencias entre lo que cada demonio da a la VM (código leído; ningún guest observado):
 - Igual: payload (kernel, initramfs, cmdline), cpus, memoria, discos y orden (overlay qcow2 con backing, volumen home raw con el mismo `mkfs.ext4 -i 8192 -L`, seed iso9660 `cidata` de solo lectura), consola serie por socket, `console` apagada, NIC tap+MAC, `qemu-img create` idéntico, DHCP (mismas opciones, lease 3600 s), DNS (timeout 3 s, silencio al expirar), espera del montaje de `/home` en el seed. No hay vsock ni rng en ninguno.
-- Distinto: **el balloon con `free_page_reporting`** (Rust, activado por defecto y por `bench.sh`; Python no lo envía): es el único parámetro de cloud-hypervisor que difiere y la primera sospecha. Además el DNS de Python tiene caché de respuestas y el de Rust no.
-- Por comprobar: orden de arranque DHCP/tap frente al primer DISCOVER del guest (reintentos exponenciales de networkd), contenido exacto del user-data/meta-data (no hay network-config en ninguno, comprobado en el código).
+- Distinto: **el balloon con `free_page_reporting`** (Rust, activado por defecto y por `bench.sh`; Python no lo envía): descartado como causa. Además el DNS de Python tiene caché de respuestas y el de Rust no.
+- Sin diferencias de contenido observadas en el seed (no hay network-config en ninguno).
 
-Para localizarlo: `IMPLS="rust rust-nb python" DIAG=1 scripts/run.sh` — `rust-nb` es Rust con `MSKSD_BALLOON=false`, y `DIAG=1` guarda en `/cache/diag/<impl>/pass<N>/` la línea de cloud-hypervisor, `vm.info`, el seed, la consola serie y, por ssh, `systemd-analyze blame`/`critical-chain`, `cloud-init analyze blame` y `journalctl -b -o short-monotonic`.
+Diagnóstico opcional: `IMPLS="rust rust-nb python" DIAG=1 scripts/run.sh` guarda en `/cache/diag/<impl>/pass<N>/` la línea de cloud-hypervisor, `vm.info`, el seed, la consola serie y, por ssh, `systemd-analyze blame`/`critical-chain`, `cloud-init analyze blame` y `journalctl -b -o short-monotonic`.

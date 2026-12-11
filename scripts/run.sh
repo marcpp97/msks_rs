@@ -17,7 +17,7 @@ cache=${CACHE_DIR:-/tmp/msksbench/cache}; mkdir -p "$cache"
 exec docker run --rm --name msksbench --memory "${CONTAINER_MEM:-6g}" \
   --device /dev/kvm --device /dev/net/tun \
   --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
-  -e IMPLS="${IMPLS:-rust python rust python rust python}" -e EGRESS="${EGRESS:-true}" \
+  -e DIAG="${DIAG:-}" -e IMPLS="${IMPLS:-rust python rust python rust python}" -e EGRESS="${EGRESS:-true}" \
   -e CPUS="${CPUS:-2}" -e MEM="${MEM:-1024}" -e IMAGE_FILE="$(basename "$IMAGE")" \
   -v "$here:/src:ro" \
   -v "$here/reference/msks-python:/ref:ro" \

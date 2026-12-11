@@ -145,14 +145,23 @@ run_one() {
     ( for _ in $(seq 1 400); do [ -S "$STATE/vms/$VMID/console.sock" ] && exec socat -u "UNIX-CONNECT:$STATE/vms/$VMID/console.sock" - >"$WORK/console.txt" 2>/dev/null; sleep 0.05; done ) &
   fi
   T0=$(now); msks start bench >/dev/null 2>&1; T1=$(now)
-  OK=0
-  for _ in $(seq 1 600); do
+  # The host-side "ssh ready" probe. A failed authentication costs a penalty in
+  # sshd (PerSourcePenalties: authfail 5 s each, the source is dropped past 15 s),
+  # and a fast client (the Rust one starts in ~10 ms) would rack up 3 failures
+  # before the guest has planted the key. So after any authentication failure the
+  # probe waits 3 s, the same for both clients: at most 2 failures are ever
+  # outstanding inside the 5 s a penalty lasts. Refused connections and timeouts
+  # (sshd not up yet; no authentication involved) retry after 0.5 s. The
+  # resolution of "ssh ready" is therefore ~3 s; the guest-side figures below
+  # are the ones to compare.
+  OK=0; AUTHFAILS=0
+  for _ in $(seq 1 300); do
     if timeout 8 "$BIN/msks" ssh bench -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -v $SSHEND true >/dev/null 2>$WORK/ssh.err; then OK=1; break; fi
-    sleep 0.2
+    if grep -qE "Permission denied|Authentications that can continue" $WORK/ssh.err; then AUTHFAILS=$((AUTHFAILS + 1)); sleep 3; else sleep 0.5; fi
   done
   T2=$(now)
   [ $OK = 1 ] || { echo "FAIL[$impl] ssh never ready"; grep -vE "^debug1: (Reading|Connecting|identity|Local|Remote|kex|SSH2|Host|Will|Server|expecting|Authentic|Offering)" $WORK/ssh.err | tail -25; find $STATE/vms/$VMID -maxdepth 2 | head -20; for f in $STATE/vms/$VMID/*.log $STATE/vms/$VMID/console*; do [ -f "$f" ] && { echo "--- $f"; tail -c 3000 "$f" | tr -d "\r"; }; done; kill $DP; return 1; }
-  echo "RESULT $impl start-call-s=$(el $T1 $T0) ssh-ready-s=$(el $T2 $T0) cpu-ms-start-to-ssh=$(( ($(tree_cpu $DP) - cs) * 10 ))"
+  echo "RESULT $impl start-call-s=$(el $T1 $T0) ssh-ready-s=$(el $T2 $T0) probe-auth-fails=$AUTHFAILS cpu-ms-start-to-ssh=$(( ($(tree_cpu $DP) - cs) * 10 ))"
   # Guests with cloud-init (the Debian/Fedora/NixOS images): wait for it to finish.
   if timeout 20 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND command -v cloud-init >/dev/null 2>&1; then
     timeout 900 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND cloud-init status --wait >"$WORK/ci.txt" 2>&1
@@ -160,6 +169,20 @@ run_one() {
   else
     echo "RESULT $impl cloud-init-done-s=n/a"
   fi
+  # Guest-side figures (the main metric): uptime when the key was planted, when
+  # cloud-init finished, and systemd's own total; plus how many sshd penalties
+  # the probe caused (must be 0).
+  gssh 'sh -c '"'"'
+    up=$(cut -d" " -f1 /proc/uptime)
+    k=$(stat -c %Y "$HOME/.ssh/authorized_keys" 2>/dev/null || echo 0)
+    ci=$(grep -h "finished at" /var/log/cloud-init-output.log 2>/dev/null | sed -n "s/.* Up \([0-9.]*\) seconds.*/\1/p" | tail -n1)
+    sa=$(systemd-analyze 2>/dev/null | head -n1 | sed -n "s/.*= *\(.*\)$/\1/p")
+    j=$(sudo -n journalctl -b --no-pager 2>/dev/null) || j=$(journalctl -b --no-pager 2>/dev/null)
+    if [ -n "$j" ]; then pen=$(printf "%s\n" "$j" | grep -c "penalty:"); else pen=na; fi
+    echo "$up $(date +%s) $k ${ci:-na} ${pen:-na} [$sa]"
+  '"'"'' >"$WORK/guest.txt" 2>&1
+  awk -v impl="$impl" '{ ku="na"; if ($3>0) ku=sprintf("%.1f", $1-($2-$3)); sa=$0; sub(/^[^[]*\[/,"",sa); sub(/\]$/,"",sa);
+    printf "RESULT %s guest-key-planted-uptime-s=%s guest-cloud-init-finished-uptime-s=%s sshd-penalty-lines=%s guest-systemd-total=\"%s\"\n", impl, ku, $4, $5, sa }' "$WORK/guest.txt"
   [ -n "${DIAG:-}" ] && diag_collect "$impl" "$PASSN"
   sleep 10
   CH=$(pgrep -f "cloud-hypervisor.*$VMID" | head -n1)
