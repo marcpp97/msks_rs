@@ -22,7 +22,7 @@ mod term;
 mod tui;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use client::Client;
 use hyper::Method;
 use serde_json::{Value, json};
@@ -241,6 +241,10 @@ enum Cmd {
         /// Follow symbolic links in the source.
         #[arg(short = 'L', long)]
         follow_link: bool,
+    },
+    /// Print a shell completion script (bash, zsh, fish, elvish, powershell).
+    Completion {
+        shell: clap_complete::Shell,
     },
     /// Remove every stopped workspace (sbx prune).
     Prune {
@@ -777,6 +781,10 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Some(o) = cli.owner.clone() {
         let _ = OWNER.set(o);
     }
+    if let Cmd::Completion { shell } = cli.cmd {
+        clap_complete::generate(shell, &mut Cli::command(), "msks", &mut std::io::stdout());
+        return Ok(());
+    }
     let c = Client::from_env()?;
     let ws = |w: &str, tail: &str| format!("/api/v1/workspaces/{w}{tail}");
     // The sbx-shaped verbs become the ssh/rsync ones.
@@ -945,6 +953,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Cp { .. }
         | Cmd::Run { .. }
         | Cmd::Prune { .. }
+        | Cmd::Completion { .. }
         | Cmd::Secret(_)
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }
