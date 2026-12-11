@@ -34,7 +34,18 @@ daemon's default workspace memory is 8192 MiB (range 64–32768, as in the
 original), far above this.
 
 After `dockerd` starts, the RSS of cloud-hypervisor grows to about the whole
-guest memory (263/391/519 MiB) and does not come back. Probably page cache
-from reading dockerd and containerd, which free page reporting does not give
-back; this is not yet shown (the test now prints `free` in the guest and the
-RSS after stopping docker and dropping the caches).
+guest memory. Measured (a75a7c0): it is mostly page cache. At 512 MiB: 518 MiB
+RSS with `dockerd` up (guest used 68, buff/cache 358), 186 after stopping it
+and dropping the caches. At 256 MiB: 263, then only 237 (cause unknown, maybe
+granularity of free page reporting). The balloon gives memory back once the
+guest frees it; the kernel keeps clean page cache until it needs the memory.
+
+Compile load (300 C files, two passes of sequential `gcc -O1`, 1 vCPU): 14 s,
+RSS 187 MiB at 512 MiB and 237 at 256, settled the same, guest used ≈30 MiB.
+Sequential gcc asks for very little memory, so this does **not** exercise the
+balloon; a parallel build or a linker-heavy project would.
+
+An idea, not enabled: a guest job that drops clean page cache when the guest
+is idle (`echo 1 > /proc/sys/vm/drop_caches`). It would return the cache to the
+host at the price of re-reading files. Changing what the guest does by default
+needs the owner's approval.
