@@ -141,6 +141,29 @@ for t in $tools; do
   if sh_ "command -v $t" >/dev/null 2>&1; then echo "tool ok: $t"; else echo "tool MISSING: $t"; fi
 done
 
+# Does it work, not only exist? (dev image only.)
+if [ "$recipe" = dev ]; then
+  step "dev image: tools run, docker daemon starts"
+  echo "node: $(sh_ 'node --version 2>&1')"
+  echo "claude: $(sh_ 'claude --version 2>&1 | head -n1')"
+  echo "gcc build: $(sh_ 'cd /tmp && printf "int main(){return 0;}" > t.c && gcc t.c -o t && ./t && echo ok || echo FAILED')"
+  sh_ 'sudo sh -c "dockerd >/tmp/dockerd.log 2>&1 &"' || true
+  DOK=0
+  for _ in $(seq 1 30); do
+    if sh_ 'sudo docker info >/dev/null 2>&1'; then DOK=1; break; fi
+    sleep 1
+  done
+  if [ "$DOK" = 1 ]; then
+    echo "docker: daemon up: $(sh_ "sudo docker info 2>/dev/null | grep -E 'Storage Driver|Cgroup Version' | paste -sd' '")"
+  else
+    echo "docker: daemon did NOT come up"; sh_ 'tail -n 25 /tmp/dockerd.log; ls /sys/fs/cgroup | head -n 3; lsmod | grep -E "overlay|veth|br_netfilter"' || true
+  fi
+  echo "PERF image-rss-cloud-hypervisor-after-docker-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+fi
+# Idle RSS after the balloon has had time to give back the boot's page cache.
+sleep 20
+echo "PERF image-rss-cloud-hypervisor-settled-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
+
 step "graceful stop"
 TS=$(now)
 if ! msks stop imgtest 2>"$WORK/stop.err" | grep -q stopped; then

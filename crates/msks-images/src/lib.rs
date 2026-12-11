@@ -483,12 +483,52 @@ fn decoded<'a, R: Read + 'a>(r: R) -> Result<Box<dyn Read + 'a>, ImageError> {
     })
 }
 
+/// The `zstd` tool's output as a reader (several times faster than the pure
+/// Rust decoder on large archives); killed and reaped when dropped.
+struct ZstdTool(std::process::Child, std::process::ChildStdout);
+
+impl Read for ZstdTool {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.1.read(buf)
+    }
+}
+
+impl Drop for ZstdTool {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Like `decoded` for a file: zstd archives go through the `zstd` binary when
+/// it is installed, else through the built-in decoder.
+fn decoded_file<'a>(path: &Path) -> Result<Box<dyn Read + 'a>, ImageError> {
+    let mut f = fs::File::open(path)?;
+    let mut magic = [0u8; 4];
+    let n = f.read(&mut magic)?;
+    if n == 4 && magic == [0x28, 0xb5, 0x2f, 0xfd] {
+        let child = std::process::Command::new("zstd")
+            .args(["-dc", "-q", "--"])
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Ok(mut c) = child
+            && let Some(out) = c.stdout.take()
+        {
+            return Ok(Box::new(ZstdTool(c, out)));
+        }
+    }
+    decoded(fs::File::open(path)?)
+}
+
 fn tar_err(what: &str, e: std::io::Error) -> ImageError {
     ImageError::Invalid(format!("{what}: {e}"))
 }
 
 fn layer_name(archive_path: &Path) -> Result<String, ImageError> {
-    let mut ar = tar::Archive::new(decoded(fs::File::open(archive_path)?)?);
+    let mut ar = tar::Archive::new(decoded_file(archive_path)?);
     for entry in ar.entries().map_err(|e| tar_err("not a tar archive", e))? {
         let mut entry = entry.map_err(|e| tar_err("not a tar archive", e))?;
         if entry
@@ -524,7 +564,7 @@ const CACHE_FILES: [(&str, &str); 4] = [
 ];
 
 fn extract_layer(archive_path: &Path, layer: &str, staging: &Path) -> Result<Value, ImageError> {
-    let mut ar = tar::Archive::new(decoded(fs::File::open(archive_path)?)?);
+    let mut ar = tar::Archive::new(decoded_file(archive_path)?);
     let mut seen = std::collections::HashSet::new();
     let mut found = false;
     for entry in ar.entries().map_err(|e| tar_err("not a tar archive", e))? {
