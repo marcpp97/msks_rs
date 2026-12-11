@@ -69,7 +69,7 @@ in
         virtiofsd_as = "${config.security.wrapperDir}/msks-virtiofsd-as";
       } // cfg.settings
     );
-    environment.systemPackages = [ pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs pkgs.cdrkit ];
+    environment.systemPackages = [ cfg.package pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs pkgs.cdrkit ];
 
     systemd.services.msksd = {
       description = "msks daemon (workspaces as cloud-hypervisor microvms)";
