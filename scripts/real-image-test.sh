@@ -54,7 +54,7 @@ rss_mib() { echo $(( $(awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null 
 
 step "tools and downloads"
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync procps >/dev/null
+apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync zstd procps >/dev/null
 mkdir -p /cache/dl
 if ! { [ -f /cache/dl/cloud-hypervisor ] && echo "$CH_SHA256  /cache/dl/cloud-hypervisor" | sha256sum -c --status; }; then
   curl -fsSL --retry 3 -o /cache/dl/cloud-hypervisor "$CH_URL"
@@ -145,7 +145,9 @@ done
 if [ "$recipe" = dev ]; then
   step "dev image: tools run, docker daemon starts"
   echo "node: $(sh_ 'node --version 2>&1')"
-  echo "claude: $(sh_ 'claude --version 2>&1 | head -n1')"
+  cl=$(sh_ 'USE_BUILTIN_RIPGREP=0 claude --version 2>&1; echo "exit=$?"') || true
+  echo "claude --version: $cl"
+  echo "$cl" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' && echo "$cl" | grep -q 'exit=0' || fail "claude --version did not print a version"
   echo "gcc build: $(sh_ 'cd /tmp && printf "int main(){return 0;}" > t.c && gcc t.c -o t && ./t && echo ok || echo FAILED')"
   sh_ 'sudo sh -c "dockerd >/tmp/dockerd.log 2>&1 &"' || true
   DOK=0

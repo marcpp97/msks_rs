@@ -26,3 +26,5 @@ build-base
 docker
 docker-cli-compose
 iptables
+libgcc
+libstdc++
