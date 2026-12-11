@@ -376,6 +376,8 @@ SHARE_OK=0
 # (apt checks the archive signatures; VIRTIOFSD_SHA256 additionally pins the
 # installed binary when set). Done here, after the build, because it upgrades libc6.
 VFS_RE='virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'
+# Debian installs it in /usr/libexec, which is not in PATH.
+export PATH="$PATH:/usr/libexec"
 if ! virtiofsd --version 2>/dev/null | grep -Eq "$VFS_RE"; then
   echo 'deb http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/trixie.list
   printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' >/etc/apt/preferences.d/trixie

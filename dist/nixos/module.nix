@@ -42,13 +42,14 @@ in
   config = lib.mkIf cfg.enable {
     users.groups.msks = { };
     users.groups.msksd = { };
-    users.users.msksd = {
-      isSystemUser = true;
-      group = "msksd";
-      extraGroups = [ "kvm" "msks" ];
-      home = "/var/lib/msksd";
-    };
-    users.users = lib.genAttrs cfg.users (_: { extraGroups = [ "msks" ]; });
+    users.users = {
+      msksd = {
+        isSystemUser = true;
+        group = "msksd";
+        extraGroups = [ "kvm" "msks" ];
+        home = "/var/lib/msksd";
+      };
+    } // lib.genAttrs cfg.users (_: { extraGroups = [ "msks" ]; });
 
     boot.kernelModules = [ "tun" "nf_tables" "nfnetlink_queue" "nft_queue" "vhost_net" ];
     boot.kernel.sysctl = {

@@ -61,7 +61,9 @@ ls -l /usr/local/bin/virtiofsd-as
 launch() { # <fdmode> <helper args...>
   local mode=$1; shift
   rm -f /tmp/fake.out
-  su msksd -s /bin/sh -c "python3 - $mode \"\$@\"" _ "$@" <<'PY'
+  setpriv --reuid=msksd --regid=msksd --init-groups python3 /tmp/launch.py "$mode" "$@"
+}
+cat >/tmp/launch.py <<'PY'
 import os, socket, sys
 mode = sys.argv[1]
 args = sys.argv[2:]
@@ -75,7 +77,7 @@ elif mode == "file3":
     os.dup2(os.open("/dev/null", os.O_RDONLY), 3); os.set_inheritable(3, True)
 os.execv("/usr/local/bin/virtiofsd-as", ["virtiofsd-as"] + args)
 PY
-}
+chmod 644 /tmp/launch.py
 
 echo "== a normal launch as uid 5000"
 launch sock3 5000 --fd 3 -- --socket-path=/tmp/x.sock --shared-dir=/home/alice --sandbox=none && rc=0 || rc=$?
@@ -109,7 +111,7 @@ refused "fd that is not open" sock3 5000 --fd 9 -- --x
 
 echo "== not callable by an account outside the msksd group"
 rm -f /tmp/fake.out
-su alice -s /bin/sh -c '/usr/local/bin/virtiofsd-as 5000 --fd 3 -- --x' >/tmp/ref.out 2>&1 && rc=0 || rc=$?
+setpriv --reuid=alice --regid=alice --init-groups /usr/local/bin/virtiofsd-as 5000 --fd 3 -- --x >/tmp/ref.out 2>&1 && rc=0 || rc=$?
 if [ "$rc" != 0 ] && [ ! -f /tmp/fake.out ]; then ok "alice cannot run the helper ($(head -n1 /tmp/ref.out | cut -c1-60))"; else bad "alice could run the helper"; fi
 
 echo
