@@ -28,6 +28,28 @@ Not done yet:
 - Human-readable output: only `ls` is a table (`--json` gives JSON); the other commands print JSON
 - Config keys `expected_image`, `cache_dir`, `pubkey_file` are accepted but unused.
 
+## The original's test files, by area
+
+A map by file name (`reference/msks-python/src/msks/tests/`, 162 files); the
+Python tests were not run and their cases were not compared one by one.
+Status is "ported" (there is Rust code for the area), "partly", "no".
+
+| Area (test file prefixes) | Status |
+|---|---|
+| `api`, `clone_api`, `rename_api`, `proxy_api`, `forward_api`, `console_api`, `egress_api`, `home_volume_api`, `root_stream_api`, `events_watcher`, `owner_*`, `storage`, `mounts`, `reload` | ported (`msksd`, e2e tests in `crates/*/tests`) |
+| `agecrypto`, `identity`, `secretstore`, `secretcache`, `agefixtures` | ported (`msks-age`, `msksd`) |
+| `net_*`, `dns_gate`, `dnsmsg`, `egress_consent`, `consent_*`, `deciders`, `decide_app` | ported (`msks-net`, `msks-core::egress`); the consent TUI and web page are partly ported |
+| `interceptor_*`, `llm`, `tls`, `probe`, `lines_gate` | ported (own proxy instead of mitmproxy) |
+| `imagestore`, `conformance`, `guestassets`, `ext4tools`, `layering` | ported; `conformance` only the archive layout (no boot pass) |
+| `persist`, `model`, `migration_template`, `settings`, `config` | ported (`msks-store`, `msks-core`) |
+| `local_driver`, `fake_ch`, `smoke*`, `virtiofsd_as`, `hostshares`, `fsdaemons` | ported (`msks-vmm`, `msks-testkit`, `virtiofsd-as`) |
+| `client_*` (cli, config, ssh, rsync, proxies, forward, console, sshsessions, transfer, unlock, tabular) | mostly ported; `client_bridge`, `client_dictate`, `client_screenshot`, `client_tabular` no |
+| `bridge`, `bridge_api`, `gui_bridge` | no, on purpose (see above) |
+| `gui_*` (≈45 files), `tui_*`, `main_tui` | partly: the GUI has the main views (workspaces, images, secrets, egress, terminal, console); dictation, shortcuts and many panels are not ported |
+| `hostsetup`, `hostsetup_fedora`, `doctor` | ported as `msksd setup` and `msksd doctor`; Fedora not tested |
+| `hostsetup_macos*` | no, out of scope |
+| `release_scripts`, `cut_release`, `pkg_mirror`, `ty_gate`, `render_docs_screens`, `devenv.lock` | no, packaging and repo tooling of the original |
+
 ## Additions (not in the original)
 
 Upstream proxy, image import by URL, bidirectional LLM translation
