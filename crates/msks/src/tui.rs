@@ -14,7 +14,7 @@ use ratatui::{
     style::{Modifier, Style},
     widgets::{Block, Borders, Paragraph, Row, Table, TableState, Tabs},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub const TABS: [&str; 4] = ["Workspaces", "Secrets", "Images", "Egress"];
@@ -26,6 +26,8 @@ pub enum Action {
     Refresh,
     Start(String),
     Stop(String),
+    /// workspace id, request id, decision, duration
+    Decide(String, String, &'static str, &'static str),
 }
 
 #[derive(Default)]
@@ -87,7 +89,13 @@ pub fn rows_from_json(tab: usize, v: &Value) -> Vec<Vec<String>> {
                 if w["default"] == true { "default" } else { "" }.into(),
                 s(w, "hash").chars().take(12).collect(),
             ],
-            _ => vec![s(w, "name")],
+            // Egress: the request trail, held ones first answerable with a/d/o/f.
+            _ => vec![
+                s(w, "id"),
+                format!("{}:{}", s(w, "dest_host"), s(w, "dest_port")),
+                s(w, "decision"),
+                s(w, "duration"),
+            ],
         })
         .collect()
 }
@@ -133,6 +141,20 @@ impl App {
             KeyCode::Char('s') if self.tab == 0 => self
                 .current()
                 .map_or(Action::None, |r| Action::Start(r[2].clone())),
+            KeyCode::Char(c @ ('a' | 'd' | 'o' | 'f')) if self.tab == 3 => {
+                let (dec, dur) = match c {
+                    'a' => ("allow", "5m"),
+                    'o' => ("allow", "once"),
+                    'f' => ("allow", "forever"),
+                    _ => ("deny", "tilrestart"),
+                };
+                match (self.rows[0].get(self.sel[0]), self.current()) {
+                    (Some(w), Some(r)) if r[2] == "pending" => {
+                        Action::Decide(w[2].clone(), r[0].clone(), dec, dur)
+                    }
+                    _ => Action::None,
+                }
+            }
             KeyCode::Char('x') if self.tab == 0 => self
                 .current()
                 .map_or(Action::None, |r| Action::Stop(r[2].clone())),
@@ -167,7 +189,11 @@ impl App {
             st.select(Some(self.sel[self.tab].min(self.len() - 1)));
         }
         f.render_stateful_widget(table, body, &mut st);
-        let help = "←/→ tab  ↑/↓ select  r refresh  s start  x stop  q quit";
+        let help = if self.tab == 3 {
+            "←/→ tab  ↑/↓ select  a allow 5m  o once  f forever  d deny  q quit"
+        } else {
+            "←/→ tab  ↑/↓ select  r refresh  s start  x stop  q quit"
+        };
         let line = if self.status.is_empty() {
             help.to_string()
         } else {
@@ -191,7 +217,7 @@ async fn refresh(c: &Client, app: &mut App) {
         1 => "/api/v1/secrets".to_string(),
         2 => "/api/v1/images".to_string(),
         _ => match app.rows[0].get(app.sel[0]) {
-            Some(r) => format!("/api/v1/workspaces/{}/egress", r[2]),
+            Some(r) => format!("/api/v1/workspaces/{}/egress/requests?limit=50", r[2]),
             None => {
                 app.rows[3].clear();
                 return;
@@ -199,14 +225,6 @@ async fn refresh(c: &Client, app: &mut App) {
         },
     };
     match get(c, &path).await {
-        Ok(v) if app.tab == 3 => {
-            app.rows[3] = serde_json::to_string_pretty(&v)
-                .unwrap_or_default()
-                .lines()
-                .map(|l| vec![l.to_string()])
-                .collect();
-            app.status.clear();
-        }
         Ok(v) => {
             app.rows[app.tab] = rows_from_json(app.tab, &v);
             app.status.clear();
@@ -242,6 +260,16 @@ async fn event_loop(c: &Client, term: &mut ratatui::DefaultTerminal) -> Result<(
             let act = app.key(k);
             let is_start = matches!(act, Action::Start(_));
             let post = match act {
+                Action::Decide(ws, rid, decision, duration) => {
+                    let p = format!("/api/v1/workspaces/{ws}/egress/requests/{rid}");
+                    let body = json!({"decision": decision, "duration": duration});
+                    app.status = match c.request(Method::POST, &p, Some(body)).await {
+                        Ok((st, _)) if st < 400 => format!("{decision} {duration}"),
+                        Ok((st, v)) => format!("decide: {st} {}", s(&v, "detail")),
+                        Err(e) => e.to_string(),
+                    };
+                    true
+                }
                 Action::Quit => return Ok(()),
                 Action::None => false,
                 Action::Refresh => true,
@@ -285,6 +313,27 @@ mod tests {
             &json!([{"name":"a","status":"running","id":"1"},{"name":"b","status":"stopped","id":"2"}]),
         );
         a
+    }
+
+    #[test]
+    fn egress_keys_decide_only_pending_requests() {
+        let mut a = app();
+        a.tab = 3;
+        a.rows[3] = rows_from_json(
+            3,
+            &json!([{"id":"r1","dest_host":"x.com","dest_port":443,"decision":"pending","duration":"-"},
+                    {"id":"r2","dest_host":"y.com","dest_port":80,"decision":"allowed","duration":"5m"}]),
+        );
+        assert_eq!(
+            a.key(key(KeyCode::Char('a'))),
+            Action::Decide("1".into(), "r1".into(), "allow", "5m")
+        );
+        assert_eq!(
+            a.key(key(KeyCode::Char('d'))),
+            Action::Decide("1".into(), "r1".into(), "deny", "tilrestart")
+        );
+        a.sel[3] = 1;
+        assert_eq!(a.key(key(KeyCode::Char('a'))), Action::None);
     }
 
     #[test]
