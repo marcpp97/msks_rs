@@ -7,7 +7,7 @@ Recipes for workspace images (see `docs/images.md`). Build with
 | recipe | contents |
 | --- | --- |
 | `base` | Alpine, busybox init, sshd, rsync, sudo, acpid. Smallest image that meets the guest contract. |
-| `dev` | `base` plus git, GNU grep, ripgrep, curl, jq, bash, Node, Python, build tools, Docker and Claude Code. |
+| `dev` | `base` plus git, gh, GNU grep, ripgrep, curl, jq, bash, tmux, Node, Python (pip, uv), build tools, Docker and Claude Code. |
 
 `common/` is copied over every rootfs: the init (`/etc/inittab`,
 `/etc/msks/rc.sysinit`), DHCP script, ACPI power button handler and a small

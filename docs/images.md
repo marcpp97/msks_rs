@@ -21,8 +21,8 @@ msks create <name> --image <hash>       # pin the exact content
 ## Building the shipped recipes
 
 `images/base` is the smallest image that meets the guest contract (Alpine,
-busybox init, sshd, rsync, sudo). `images/dev` adds git, GNU grep, ripgrep,
-curl, jq, bash, Node, Python, build tools, Docker and Claude Code.
+busybox init, sshd, rsync, sudo). `images/dev` adds git, gh, GNU grep, ripgrep, tmux,
+curl, jq, bash, Node, Python (pip, uv), build tools, Docker and Claude Code.
 
 ```
 scripts/build-image.sh base     # needs Docker and network, not KVM

@@ -29,3 +29,10 @@ iptables
 libgcc
 libstdc++
 strace
+py3-pip
+uv
+github-cli
+tmux
+unzip
+file
+procps-ng
