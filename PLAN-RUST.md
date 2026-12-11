@@ -407,6 +407,13 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 **Diferido:** snapshot/restore de cloud-hypervisor (necesita spike en KVM; el disco no puede cambiar entre snapshot y restauración); `template save`/`port` como alias; `mcp`/`skills`/`kit`/`env`.
 **Sin probar:** `install.sh`, `.deb` (postinst/prerm), rpm, Nix, perfil `dist`, `msks run` en un guest real, adaptador de Python, build de `dev`.
 
+## Resultados medidos por coordinación sobre 77fd666 (12/2026)
+
+- Adaptador py-api (suite del original contra msksd+fake-ch): 124 ok / 154 fallos (test_api 62/114, clone 8/16, proxy 10/7, egress 12/17, forward 20/0, console 12/0). Los 154 están clasificados N/A (estado interno de Python) salvo la decisión del proxy `-L` (`failed` vs `listening`); la única divergencia real hallada (allowlist inválida en create) está arreglada.
+- zram: ssh-ready 1,41/1,43/1,47 s; 3 `gcc -O2` en 256 MiB rc=0, 0 OOM, `/dev/zram0` 111500 KiB, 54,6 s.
+- `.deb` (release, 6,3 MiB) en debian:12-slim: instala, `sysctl` presente; `setup` sin privilegios falla en `sysctl --load` con mensaje claro (esperado); remove/postrm limpio. Sin probar: systemd real.
+- Spike de snapshot (CH v54, KVM, Alpine 256 MiB, 1 vCPU): PASS. cold-boot 0,60 s, snapshot 0,07 s, dir 257 MiB (≈ RAM), restore-to-running 0,09 s, restore-to-tick 2,03 s (limitado por el sleep 1 del guest); uptime continuó. Restore ≈ 7x más rápido. El script tenía 4 fallos (redirección awk, `image_type=raw`, grep casando la cmdline, init con comillas): corregidos.
+
 ## Pendiente
 
 **Logs:** `.cache/` (incluido `.cache/real-vm/<script>-<hash>.log`) se borró a petición del usuario. Las cifras de las pruebas reales están copiadas arriba; los logs ya no están en el repo.
