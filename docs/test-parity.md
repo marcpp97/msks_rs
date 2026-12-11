@@ -21,6 +21,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 - `test_proxy_api::test_create_forward_on_stopped_workspace`: el original responde `listening` para un `-L` en un workspace parado; `msksd` responde `failed` con motivo («no running network»), porque marca el destino por la dirección del guest y no por un holder ssh. El test Rust `parity_proxy_api_create_forward_on_a_stopped_workspace` afirma la conducta de Rust, no la de Python.
 - `msks proxy add`: antes aceptaba menos formas que el original (sin IPv6 entre corchetes, sin rango de puertos, enviaba siempre `target_host`). Ahora sigue su gramática y sus mensajes; un destino `localhost`/`127.0.0.1` no viaja en el cuerpo.
 - `create` valida kernel/rootfs en el orden del original: un kernel sin imagen da 400 «…required» tras resolver el par. `user_data` en blanco da 400 «user_data is empty» y más de 65536 caracteres, 422. `ssh_pubkey` se valida como en el original (etiqueta, base64, nombre de algoritmo del blob) con sus mismos mensajes.
+- `test_tls`: `msksd` no tiene tests unitarios de `tls.rs`; solo lo cubre el e2e `tls_with_bearer_tokens` (TLS + Bearer). TOFU y material de certificados no están probados caso a caso.
 - No portado (sigue en «falta»): `agent-card` (describe la CLI de Python; sería funcionalidad nueva). `client_tabular` está cubierto a nivel de módulo, pero la tabla no está conectada a ningún comando (espera decisión).
 
 ## Por fichero
@@ -35,7 +36,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 | test_bridge.py | 21 | fuera de alcance | bridge websocket, omitido a proposito | — |
 | test_bridge_api.py | 9 | fuera de alcance | bridge websocket, omitido a proposito | — |
 | test_client_bridge.py | 35 | fuera de alcance | bridge websocket, omitido a proposito | — |
-| test_client_cli.py | 303 | aplicable | CLI: superficie de ordenes | `msks:e2e:`, `msks:bins:main::` |
+| test_client_cli.py | 303 | aplicable | CLI: superficie de ordenes | `msks:e2e:`, `msks:bins:` |
 | test_client_config.py | 111 | aplicable | config YAML del cliente | `msks:bins:config::` |
 | test_client_console.py | 44 | aplicable | cliente de consola | `msks:bins:term::` |
 | test_client_deps.py | 3 | interno, N/A | pins de dependencias Python | — |
@@ -121,7 +122,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 | test_hermetic_resolution.py | 6 | interno, N/A | guardas de sockets de la suite Python | — |
 | test_home_volume_api.py | 23 | aplicable | export/import del home por API | `msks:e2e:bundle` |
 | test_hostsetup.py | 155 | aplicable | msksd setup (Debian) | `msksd:bins:host::` |
-| test_hostsetup_fedora.py | 10 | aplicable | msksd setup (Fedora) | `msksd:bins:host::fedora` |
+| test_hostsetup_fedora.py | 10 | aplicable | msksd setup (Fedora) | `msksd:bins:fedora_setup` |
 | test_hostsetup_macos.py | 150 | fuera de alcance | macOS fuera de alcance | — |
 | test_hostsetup_macos_acceptance.py | 9 | fuera de alcance | macOS fuera de alcance | — |
 | test_hostshares.py | 25 | aplicable | puertas de shares del host | `msks-core:lib:mounts::` |
@@ -131,7 +132,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 | test_interceptor_ca.py | 6 | aplicable | CA del interceptor | `msksd:bins:interceptor::` |
 | test_interceptor_egress.py | 26 | aplicable | puerta de egress web | `msksd:bins:interceptor::` |
 | test_interceptor_engine.py | 47 | aplicable | decisiones del interceptor | `msksd:bins:interceptor::` |
-| test_interceptor_live.py | 4 | aplicable | interceptor en loopback | `msksd:bins:interceptor::https` |
+| test_interceptor_live.py | 4 | aplicable | interceptor en loopback | `msksd:bins:https_probe` |
 | test_interceptor_manager.py | 28 | aplicable | manager del interceptor | `msksd:bins:interceptor::` |
 | test_layering.py | 4 | interno, N/A | contrato de capas del paquete Python | — |
 | test_lines_gate.py | 12 | interno, N/A | gate de longitud de modulos Python | — |
@@ -158,7 +159,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 | test_owner_secrets.py | 9 | aplicable | secretos por dueño | `msks:e2e:secrets` |
 | test_persist.py | 46 | aplicable | overlay y home | `msks-testkit:lifecycle:` |
 | test_pkg_mirror.py | 11 | interno, N/A | espejo nix del wheel Python | — |
-| test_probe.py | 16 | aplicable | servicio probe | `msksd:bins:interceptor::https_probe` |
+| test_probe.py | 16 | aplicable | servicio probe | `msksd:bins:https_probe` |
 | test_proxies.py | 26 | aplicable | proxies -L/-R | `msksd:bins:proxies::` |
 | test_proxy_api.py | 17 | aplicable | API de proxies | `msks:e2e:parity_proxy_api` |
 | test_pytest_timeout_config.py | 5 | interno, N/A | config de pytest | — |
@@ -174,7 +175,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 | test_smoke_lane_triggers.py | 3 | interno, N/A | triggers CI de Python | — |
 | test_storage.py | 16 | aplicable | capacidad del disco de estado | `msks-images:lib:storage::` |
 | test_term_popup.py | 44 | fuera de alcance | lanzador tmux de consentimiento, no portado | — |
-| test_tls.py | 17 | aplicable | material TLS y TOFU | `msksd:bins:tls::` |
+| test_tls.py | 17 | aplicable | material TLS y TOFU | `msks:e2e:tls_with_bearer` |
 | test_tui_proxies.py | 41 | fuera de alcance | TUI Textual de Python | — |
 | test_tui_secrets.py | 71 | fuera de alcance | TUI Textual de Python | — |
 | test_ty_gate.py | 12 | interno, N/A | gate de tipos de Python | — |

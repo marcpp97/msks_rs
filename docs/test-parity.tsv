@@ -7,7 +7,7 @@ test_boundary.py	3	N	frontera de imports Python cliente/servidor
 test_bridge.py	21	O	bridge websocket, omitido a proposito	
 test_bridge_api.py	9	O	bridge websocket, omitido a proposito	
 test_client_bridge.py	35	O	bridge websocket, omitido a proposito	
-test_client_cli.py	303	A	CLI: superficie de ordenes	msks:e2e:;msks:bins:main::
+test_client_cli.py	303	A	CLI: superficie de ordenes	msks:e2e:;msks:bins:
 test_client_config.py	111	A	config YAML del cliente	msks:bins:config::
 test_client_console.py	44	A	cliente de consola	msks:bins:term::
 test_client_deps.py	3	N	pins de dependencias Python	
@@ -93,7 +93,7 @@ test_gui_zoom.py	12	O	GUI Qt/PySide; la GUI Rust usa iced (tests propios en gui.
 test_hermetic_resolution.py	6	N	guardas de sockets de la suite Python	
 test_home_volume_api.py	23	A	export/import del home por API	msks:e2e:bundle
 test_hostsetup.py	155	A	msksd setup (Debian)	msksd:bins:host::
-test_hostsetup_fedora.py	10	A	msksd setup (Fedora)	msksd:bins:host::fedora
+test_hostsetup_fedora.py	10	A	msksd setup (Fedora)	msksd:bins:fedora_setup
 test_hostsetup_macos.py	150	O	macOS fuera de alcance	
 test_hostsetup_macos_acceptance.py	9	O	macOS fuera de alcance	
 test_hostshares.py	25	A	puertas de shares del host	msks-core:lib:mounts::
@@ -103,7 +103,7 @@ test_import_graph.py	6	N	grafo de imports Python
 test_interceptor_ca.py	6	A	CA del interceptor	msksd:bins:interceptor::
 test_interceptor_egress.py	26	A	puerta de egress web	msksd:bins:interceptor::
 test_interceptor_engine.py	47	A	decisiones del interceptor	msksd:bins:interceptor::
-test_interceptor_live.py	4	A	interceptor en loopback	msksd:bins:interceptor::https
+test_interceptor_live.py	4	A	interceptor en loopback	msksd:bins:https_probe
 test_interceptor_manager.py	28	A	manager del interceptor	msksd:bins:interceptor::
 test_layering.py	4	N	contrato de capas del paquete Python	
 test_lines_gate.py	12	N	gate de longitud de modulos Python	
@@ -130,7 +130,7 @@ test_owner_filter.py	26	A	filtro por dueño	msks-store:lib:owner_filter
 test_owner_secrets.py	9	A	secretos por dueño	msks:e2e:secrets
 test_persist.py	46	A	overlay y home	msks-testkit:lifecycle:
 test_pkg_mirror.py	11	N	espejo nix del wheel Python	
-test_probe.py	16	A	servicio probe	msksd:bins:interceptor::https_probe
+test_probe.py	16	A	servicio probe	msksd:bins:https_probe
 test_proxies.py	26	A	proxies -L/-R	msksd:bins:proxies::
 test_proxy_api.py	17	A	API de proxies	msks:e2e:parity_proxy_api
 test_pytest_timeout_config.py	5	N	config de pytest	
@@ -146,7 +146,7 @@ test_smoke_harness.py	4	N	arnes smoke de Python
 test_smoke_lane_triggers.py	3	N	triggers CI de Python	
 test_storage.py	16	A	capacidad del disco de estado	msks-images:lib:storage::
 test_term_popup.py	44	O	lanzador tmux de consentimiento, no portado	
-test_tls.py	17	A	material TLS y TOFU	msksd:bins:tls::
+test_tls.py	17	A	material TLS y TOFU	msks:e2e:tls_with_bearer
 test_tui_proxies.py	41	O	TUI Textual de Python	
 test_tui_secrets.py	71	O	TUI Textual de Python	
 test_ty_gate.py	12	N	gate de tipos de Python	
