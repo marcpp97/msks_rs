@@ -414,6 +414,9 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 - `.deb` (release, 6,3 MiB) en debian:12-slim: instala, `sysctl` presente; `setup` sin privilegios falla en `sysctl --load` con mensaje claro (esperado); remove/postrm limpio. Sin probar: systemd real.
 - Spike de snapshot (CH v54, KVM, Alpine 256 MiB, 1 vCPU): PASS. cold-boot 0,60 s, snapshot 0,07 s, dir 257 MiB (≈ RAM), restore-to-running 0,09 s, restore-to-tick 2,03 s (limitado por el sleep 1 del guest); uptime continuó. Restore ≈ 7x más rápido. El script tenía 4 fallos (redirección awk, `image_type=raw`, grep casando la cmdline, init con comillas): corregidos.
 
+- Suspend/resume (403c06d): implementado (`msks suspend`, `start` reanuda, `--cold`), probado solo con fake-ch. Primera pasada real (coordinación): `cold-ssh-ready-s=1.10`; la fase real6 falló por un bug del test (el `sleep` en segundo plano retenía el stdio de ssh), arreglado en 5957546, a relanzar. Pendiente de medir: suspend-s, resume-ssh-ready-s, tamaño del snapshot, desfase del reloj del guest.
+- Instalación: `install.sh`, `.deb`, rpm y el módulo NixOS instalan cliente `msks` + `msksd` + `virtiofsd-as`; `msksd setup` (postinst/%post) crea la unidad systemd y la arranca. El módulo NixOS ahora pone el paquete en el PATH (4c80115).
+
 ## Pendiente
 
 **Logs:** `.cache/` (incluido `.cache/real-vm/<script>-<hash>.log`) se borró a petición del usuario. Las cifras de las pruebas reales están copiadas arriba; los logs ya no están en el repo.
