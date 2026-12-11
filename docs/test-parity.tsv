@@ -1,6 +1,6 @@
 pyfile	pytests	class	note	rust
 test_agecrypto.py	63	A	cifrado age	msks-age:lib:
-test_agent_card.py	8	A	CLI `agent-card` (tarjeta para agentes); no portado	
+test_agent_card.py	8	O	CLI `agent-card`: su texto describe la CLI de Python (codigos de salida de --json 3-6); portarlo seria funcionalidad nueva, pendiente de decision	
 test_api.py	173	A	API HTTP workspaces/tokens/imagenes	msks:e2e:;msks-store:lib:store::
 test_bootstrap_wrappers.py	13	N	scripts de arranque del repo Python	
 test_boundary.py	3	N	frontera de imports Python cliente/servidor	
@@ -91,7 +91,7 @@ test_gui_workspace.py	55	O	GUI Qt/PySide; la GUI Rust usa iced (tests propios en
 test_gui_workspaces.py	61	O	GUI Qt/PySide; la GUI Rust usa iced (tests propios en gui.rs)	
 test_gui_zoom.py	12	O	GUI Qt/PySide; la GUI Rust usa iced (tests propios en gui.rs)	
 test_hermetic_resolution.py	6	N	guardas de sockets de la suite Python	
-test_home_volume_api.py	23	A	export/import del home por API	msks:e2e:bundle
+test_home_volume_api.py	23	A	export/import del home por API	msks:e2e:bundle;msks:bins:bundle::
 test_hostsetup.py	155	A	msksd setup (Debian)	msksd:bins:host::
 test_hostsetup_fedora.py	10	A	msksd setup (Fedora)	msksd:bins:fedora_setup
 test_hostsetup_macos.py	150	O	macOS fuera de alcance	

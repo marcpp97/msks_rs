@@ -4,17 +4,17 @@ Inventario de los 153 ficheros `test_*.py` de `reference/msks-python/src/msks/te
 
 Fuente de verdad: [`test-parity.tsv`](test-parity.tsv) (columnas `pyfile pytests class note rust`). `scripts/parity-run.sh` la lee, ejecuta los tests Rust mapeados y da pasa/falla/falta por fichero.
 
-**Cómo leerlo.** «Cubierto» significa que hay tests Rust mapeados a ese fichero, no que tengan los mismos casos: el original tiene ≈2919 tests en los ficheros aplicables y Rust bastantes menos. No se ejecutó la suite de Python contra el demonio Rust; los resultados de Python están en `PLAN-RUST.md` (sección «Comparación con Python»). El mapa se hizo leyendo los nombres y las cabeceras de los ficheros, no caso por caso.
+**Cómo leerlo.** «Cubierto» significa que hay tests Rust mapeados a ese fichero, no que tengan los mismos casos: el original tiene ≈2911 tests en los ficheros aplicables y Rust bastantes menos. No se ejecutó la suite de Python contra el demonio Rust; los resultados de Python están en `PLAN-RUST.md` (sección «Comparación con Python»). El mapa se hizo leyendo los nombres y las cabeceras de los ficheros, no caso por caso.
 
 ## Resumen
 
 | clase | ficheros | tests Python |
 |---|---|---|
-| aplicable | 70 | 2919 |
+| aplicable | 69 | 2911 |
 | interno, N/A | 22 | 229 |
-| fuera de alcance | 61 | 2235 |
+| fuera de alcance | 62 | 2243 |
 
-Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**.
+Aplicables con tests Rust mapeados: **69 de 69**; sin ninguno («falta»): **0**.
 
 ## Divergencias conocidas (descubiertas al escribir los tests)
 
@@ -22,14 +22,15 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 - `msks proxy add`: antes aceptaba menos formas que el original (sin IPv6 entre corchetes, sin rango de puertos, enviaba siempre `target_host`). Ahora sigue su gramática y sus mensajes; un destino `localhost`/`127.0.0.1` no viaja en el cuerpo.
 - `create` valida kernel/rootfs en el orden del original: un kernel sin imagen da 400 «…required» tras resolver el par. `user_data` en blanco da 400 «user_data is empty» y más de 65536 caracteres, 422. `ssh_pubkey` se valida como en el original (etiqueta, base64, nombre de algoritmo del blob) con sus mismos mensajes.
 - `test_tls`: `msksd` no tiene tests unitarios de `tls.rs`; solo lo cubre el e2e `tls_with_bearer_tokens` (TLS + Bearer). TOFU y material de certificados no están probados caso a caso.
-- No portado (sigue en «falta»): `agent-card` (describe la CLI de Python; sería funcionalidad nueva). `client_tabular` está cubierto a nivel de módulo, pero la tabla no está conectada a ningún comando (espera decisión).
+- `test_home_volume_api`: el e2e de export/import del home por API (`workspace_bundle_and_client_config`) está `#[ignore]` porque el suelo del home es 2 GiB; el área solo se ejercita con los tests unitarios de `bundle`. Cobertura parcial hasta tener un suelo configurable.
+- `agent-card` pasa a «fuera de alcance»: su texto describe la CLI de Python (códigos de salida 3–6 de `--json`) y portarlo sería funcionalidad nueva, pendiente de decisión. `client_tabular` está cubierto a nivel de módulo, pero la tabla no está conectada a ningún comando (espera decisión).
 
 ## Por fichero
 
 | fichero Python | tests | clase | qué prueba / motivo | tests Rust (`paquete:destino:filtro`) |
 |---|---|---|---|---|
 | test_agecrypto.py | 63 | aplicable | cifrado age | `msks-age:lib:` |
-| test_agent_card.py | 8 | aplicable | CLI `agent-card` (tarjeta para agentes); no portado | **falta** |
+| test_agent_card.py | 8 | fuera de alcance | CLI `agent-card`: su texto describe la CLI de Python (codigos de salida de --json 3-6); portarlo seria funcionalidad nueva, pendiente de decision | — |
 | test_api.py | 173 | aplicable | API HTTP workspaces/tokens/imagenes | `msks:e2e:`, `msks-store:lib:store::` |
 | test_bootstrap_wrappers.py | 13 | interno, N/A | scripts de arranque del repo Python | — |
 | test_boundary.py | 3 | interno, N/A | frontera de imports Python cliente/servidor | — |
@@ -120,7 +121,7 @@ Aplicables con tests Rust mapeados: **69 de 70**; sin ninguno («falta»): **1**
 | test_gui_workspaces.py | 61 | fuera de alcance | GUI Qt/PySide; la GUI Rust usa iced (tests propios en gui.rs) | — |
 | test_gui_zoom.py | 12 | fuera de alcance | GUI Qt/PySide; la GUI Rust usa iced (tests propios en gui.rs) | — |
 | test_hermetic_resolution.py | 6 | interno, N/A | guardas de sockets de la suite Python | — |
-| test_home_volume_api.py | 23 | aplicable | export/import del home por API | `msks:e2e:bundle` |
+| test_home_volume_api.py | 23 | aplicable | export/import del home por API | `msks:e2e:bundle`, `msks:bins:bundle::` |
 | test_hostsetup.py | 155 | aplicable | msksd setup (Debian) | `msksd:bins:host::` |
 | test_hostsetup_fedora.py | 10 | aplicable | msksd setup (Fedora) | `msksd:bins:fedora_setup` |
 | test_hostsetup_macos.py | 150 | fuera de alcance | macOS fuera de alcance | — |
