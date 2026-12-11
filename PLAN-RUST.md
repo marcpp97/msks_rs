@@ -413,3 +413,55 @@ Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación
 2. `default_cmdline()` del demonio a `quiet loglevel=0`: arranque ≈0,4 s más rápido, pero se pierde el log del kernel en la consola.
 3. `drop_caches` en reposo dentro del guest, para devolver page cache al host.
 4. Salida en tabla en vez de JSON en los comandos del cliente (salvo `ls`, que ya lo es), con `--json` para el JSON.
+
+## Comparación con Python
+
+Banco medido por el usuario/coordinación con Docker + KVM, mismo host, mismas imágenes de 51 MiB (la nuestra) y la de Python. Memoria = PSS del demonio y sus hijos, sin el hipervisor. **Datos pasados por el usuario; no medidos por esta mesa.** Los scripts del banco (`/tmp/msksbench/bench.sh`, `run.sh`) no están en el entorno de esta mesa, así que **no están copiados a `scripts/`**: pendiente de que el usuario los deje en una carpeta visible (o los pegue) para limpiarlos y guardarlos.
+
+**Memoria**
+
+| | Rust | Python |
+|---|---|---|
+| demonio en reposo | 12 MiB | 150 MiB |
+| demonio con una VM | 14 MiB | 177 MiB |
+| CPU en reposo | 0 ms/s | 4 ms/s |
+| CPU por sesión (ssh) | 0,3 s | 2,4 s |
+| hipervisor (cloud-hypervisor) | 106–110 MiB | 112 MiB |
+
+**Tiempos (Rust → Python)**
+
+| operación | Rust | Python |
+|---|---|---|
+| demonio listo | 0,11 s | 1,0–1,2 s |
+| importar imagen de 51 MiB | 0,28–0,35 s | 1,0–1,1 s |
+| `start` | 0,19–0,25 s | 0,84 s |
+| ssh listo | 1,4–1,5 s | 2,4 s (el cliente Python tarda 0,4 s solo en arrancar) |
+| parar | 0,16 s | 0,83 s |
+
+**Suite Python sobre Python** (`python:3.14-slim`, `pytest src/msks/tests -n 8 -m "not real_guest" --no-cov`): 4483 pasan, 55 fallan, 359 errores, 81 saltados (GUI, macOS, `virtiofsd-as`; sin analizar la causa). La suite **no se ha ejecutado contra el demonio Rust**; el mapa de ficheros y la ejecución de los tests Rust equivalentes están en `docs/test-parity.md` y `scripts/parity-run.sh`.
+
+**Diferencias de interfaz del cliente** (los dos clientes no son intercambiables hoy):
+- La clave pública: Rust lee un fichero (`--ssh-key`/`MSKSC_PUBKEY_FILE`; también acepta el texto con `-` por stdin), Python pasa el texto.
+- `msks ssh`: el `--` antes del comando.
+- `create` imprime texto en Python y JSON en Rust.
+- `msks.yaml` no se comparte tal cual entre ambos.
+- Socket: `MSKSC_SOCKET` (Python) frente a `MSKSC_URL` (Rust, `unix://…`).
+- La imagen propia declara `provisioner: script`, que el importador Python rechaza (solo `cloud-init`; `PROVISIONERS = ("cloud-init",)` en `imagestore/catalog.py`). Al revés, el importador Rust acepta `cloud-init` y `script`.
+
+**Imágenes: mismo contrato, distinto contenido.** Las dos son un archivo contenedor (`manifest.json`, `layer.tar` con `boot/vmlinuz`, `boot/initrd.img`, `disk/rootfs.ext4`, `disk/image.json` schema 2). Comparado leyendo `reference/msks-python/nix/` y `docs/images.md`:
+
+| | Python (Nix: Debian, Fedora, NixOS) | msks-rs (Docker + Alpine) |
+|---|---|---|
+| tamaño | Debian 381 MiB (zst) | `base` 51 MiB, `dev` 334 MiB |
+| init | systemd (networkd en Debian, NetworkManager en Fedora) | busybox propio, sin systemd |
+| semilla de primer arranque | cloud-init (user-data cloud-config o script) | `seed.sh`: solo user-data `#!` |
+| herramientas del agente | `pi`, Claude Code y `herdr` por usuario en `/etc/skel` y `/root`, Node oficial | `base`: nada; `dev`: Claude Code, Node, Docker, gcc, git |
+| sshd, sudo, cuenta `msks` | sí (sudoers del usuario, postura de sshd para el plano TCP) | sí (cuenta `msks` uid 1000, sudo) |
+| módulos KVM anidado y pila de egress interna (msksd dentro del guest) | sí | no |
+| consola serie con autologin | sí | login normal de busybox |
+| `/home` por fstab con reintento de montaje | sí | lo monta `rc.sysinit` |
+| arranque a ssh | ≈2,4 s | ≈1,4 s |
+
+Qué le falta a la nuestra respecto a lo que usan los tests `real_guest` de Python (`tests/test_smoke/`, que no se pueden ejecutar aquí): `pi` y `herdr` (`test_toolchain`, `test_dev_workspace`), unidades systemd (`test_system_unit`, `test_daemon_e2e`, los tests `nixos_*`), cloud-init y el user-data en formato cloud-config (`test_user_data`), msksd corriendo dentro del guest, y el autologin de consola. No se ha comprobado cuáles pasarían con nuestra imagen; por lo anterior, es de esperar que fallen todos los que dependen de systemd, cloud-init o la toolchain.
+
+**¿Aceptar o emitir `cloud-init`?** El importador Rust ya acepta `cloud-init` y el demonio Rust ya escribe la misma semilla (cidata con user-data multipart) que el original. Falta la mitad del guest: nuestra imagen no entiende cloud-config. Recomendación (decisión del usuario, sin implementar): (a) mantener `script` para nuestras imágenes y documentar que solo sirven al demonio Rust; (b) si se quiere que el demonio Python las importe, declarar `cloud-init` solo si `seed.sh` interpreta las partes cloud-config que genera la semilla (usuarios, claves ssh, `write_files`, `runcmd`), lo que es trabajo en `images/common/etc/msks/seed.sh`, o llevar cloud-init a la imagen (más peso y arranque más lento). No emitir `cloud-init` sin eso: Python la importaría y el guest no aplicaría la identidad.
