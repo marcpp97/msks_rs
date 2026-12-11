@@ -404,11 +404,12 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 **Logs:** `.cache/` (incluido `.cache/real-vm/<script>-<hash>.log`) se borró a petición del usuario. Las cifras de las pruebas reales están copiadas arriba; los logs ya no están en el repo.
 
 **Falta por programar** (diferido, sin fecha):
-- GUI: `screenshot` (necesita pantalla), dictado y atajos globales.
+- GUI: `screenshot` (necesita pantalla), dictado (audio) y atajos globales: no se pueden probar sin pantalla/audio; fuera hasta que alguien con escritorio los pruebe.
 - `kernel-16k` (Asahi).
-- `bridge`: falta a propósito.
-- Consola de consentimiento de TUI/web (`msks egress` cubre decidir).
-- Fijar `VIRTIOFSD_SHA256` por defecto en `real-vm-test.sh` (hoy opcional).
+- `bridge`: falta a propósito (el puente -L ya lo da `msks proxy`/`forward`).
+- Snapshot/restore: diseño en `docs/snapshot-design.md`, código en `chapi` y `scripts/snapshot-spike.sh` (sin ejecutar; necesita KVM).
+- Consola de consentimiento: **hecha en la TUI** (pestaña Egress: a/o/f/d sobre solicitudes pendientes; 21c6fbd, probada con teclas, no en un terminal real). Web: no existe interfaz web.
+- Fijar `VIRTIOFSD_SHA256` por defecto en `real-vm-test.sh` (hoy opcional): falta el hash de virtiofsd 1.13.2 que imprime el script (`virtiofsd from trixie: … sha256=`); no se inventa.
 
 **Falta por probar:**
 - Virtiofs: probado en KVM (dfc0cee, ver decisión 1); falta repetirlo en otros hosts sin AppArmor/seccomp sueltos.
