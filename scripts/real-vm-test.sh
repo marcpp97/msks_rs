@@ -528,7 +528,7 @@ if [ "$SSH_GUEST" = 1 ]; then
   gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK || fail "real6: ssh never answered"
   echo "PERF cold-ssh-ready-s=$(echo "$(now) $TC0" | awk '{printf "%.2f", $1-$2}')"
   # State that only lives in memory: a tmpfs file and a running process.
-  gssh 'echo snap-marker >/run/snapmark; (sleep 3600 & echo $! >/run/sleeppid); cut -d" " -f1 /proc/uptime' >"$WORK/up1" || fail "real6: cannot write the marker"
+  gssh 'echo snap-marker >/run/snapmark; (sleep 3600 >/dev/null 2>&1 </dev/null & echo $! >/run/sleeppid); cut -d" " -f1 /proc/uptime' >"$WORK/up1" 2>"$WORK/ssh6.err" || { cat "$WORK/ssh6.err"; fail "real6: cannot write the marker"; }
   TS=$(now)
   SUSP=$(msks suspend real6) || fail "suspend real6"
   echo "$SUSP" | grep -q '"suspended": true' || fail "suspend did not report suspended: $SUSP"
@@ -543,7 +543,7 @@ if [ "$SSH_GUEST" = 1 ]; then
   for _ in $(seq 1 60); do gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK && break; sleep 0.2; done
   gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK || fail "real6: ssh does not answer after resume"
   echo "PERF resume-ssh-ready-s=$(echo "$(now) $TR" | awk '{printf "%.2f", $1-$2}') (cold-ssh-ready-s above)"
-  gssh 'cat /run/snapmark; kill -0 $(cat /run/sleeppid) && echo SLEEP-ALIVE; cut -d" " -f1 /proc/uptime; date +%s' >"$WORK/after" || fail "real6: cannot read the state after resume"
+  gssh 'cat /run/snapmark; kill -0 $(cat /run/sleeppid) && echo SLEEP-ALIVE; cut -d" " -f1 /proc/uptime; date +%s' >"$WORK/after" 2>"$WORK/ssh6.err" || { cat "$WORK/ssh6.err"; fail "real6: cannot read the state after resume"; }
   grep -q snap-marker "$WORK/after" || fail "resume lost the tmpfs file"
   grep -q SLEEP-ALIVE "$WORK/after" || fail "resume lost the running process"
   awk -v a="$(cat "$WORK/up1")" -v b="$(sed -n 3p "$WORK/after")" 'BEGIN{exit !(b>a)}' || fail "guest uptime restarted: $(cat "$WORK/up1") -> $(sed -n 3p "$WORK/after")"
