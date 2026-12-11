@@ -472,7 +472,7 @@ Qué le falta a la nuestra respecto a lo que usan los tests `real_guest` de Pyth
 
 Qué le falta a msksd para arrancarla (leído, no probado): el contrato coincide — archivo schema 2 con `capabilities.provisioner: cloud-init` (el importador lo acepta), cmdline del manifiesto (`console=ttyS0 root=/dev/vda rootfstype=ext4 rw`), `kernel_format: bzImage`, initrd y rootfs, semilla iso9660 `cidata` con user-data multipart, DHCP/DNS del host. No he encontrado nada que falte en el demonio; los riesgos son de ejecución real: cloud-hypervisor cargando el bzImage, el kernel del original con `isofs` para la semilla, y el tamaño del rootfs (el import lo copia entero; el banco necesita ≈15 GiB libres). Si falla algo, mirar primero el arranque con la consola serie.
 
-**Resultado del banco con la imagen Debian** (`ec73055`, 3 pasadas por demonio, medianas Rust / Python; medido por el usuario):
+**Primer resultado del banco con la imagen Debian** (`ec73055`, sondeo antiguo; sustituido por la tabla final de más abajo):
 
 | Medida | Rust | Python |
 |---|---|---|
@@ -499,3 +499,22 @@ Diferencias entre lo que cada demonio da a la VM (código leído; ningún guest 
 - Sin diferencias de contenido observadas en el seed (no hay network-config en ninguno).
 
 Diagnóstico opcional: `IMPLS="rust rust-nb python" DIAG=1 scripts/run.sh` guarda en `/cache/diag/<impl>/pass<N>/` la línea de cloud-hypervisor, `vm.info`, el seed, la consola serie y, por ssh, `systemd-analyze blame`/`critical-chain`, `cloud-init analyze blame` y `journalctl -b -o short-monotonic`.
+
+**Tabla final** (`1fd9816`, imagen Debian del original, 3 pasadas por demonio, medianas Rust / Python; medido por el usuario; 0 líneas `penalty:` y 1 fallo de autenticación por pasada en ambos):
+
+| Medida | Rust | Python |
+|---|---|---|
+| demonio listo | 0,11 s | 1,22 s |
+| PSS en reposo | 12 MiB | 150 MiB |
+| PSS con VM | 14 MiB | 178 MiB |
+| CPU total del demonio | 4,1 s | 11,7 s |
+| import de la imagen | 4,83 s | 9,97 s |
+| create | 0,06 s | 0,66 s |
+| start | 0,20 s | 0,91 s |
+| stop | 1,17 s | 1,85 s |
+| ssh listo desde el host (resolución ≈3 s; incluye el cliente) | 7,63 s | 10,76 s |
+| dentro del guest: clave instalada (uptime) | 7,2 s | 6,8 s |
+| dentro del guest: cloud-init terminado (uptime) | 7,50 s | 7,60 s |
+| RSS del hipervisor | 998 MiB | 996 MiB |
+
+El guest arranca igual bajo los dos demonios (empate dentro del ruido). La cifra de Python dentro del guest está recalculada a mano con las 3 muestras válidas: la salida llevaba una línea basura por el aviso «Permanently added…» del cliente (corregido en `bench.sh` con `2>/dev/null`).

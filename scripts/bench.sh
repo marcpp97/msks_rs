@@ -180,7 +180,7 @@ run_one() {
     j=$(sudo -n journalctl -b --no-pager 2>/dev/null) || j=$(journalctl -b --no-pager 2>/dev/null)
     if [ -n "$j" ]; then pen=$(printf "%s\n" "$j" | grep -c "penalty:"); else pen=na; fi
     echo "$up $(date +%s) $k ${ci:-na} ${pen:-na} [$sa]"
-  '"'"'' >"$WORK/guest.txt" 2>&1
+  '"'"'' >"$WORK/guest.txt" 2>/dev/null
   awk -v impl="$impl" '{ ku="na"; if ($3>0) ku=sprintf("%.1f", $1-($2-$3)); sa=$0; sub(/^[^[]*\[/,"",sa); sub(/\]$/,"",sa);
     printf "RESULT %s guest-key-planted-uptime-s=%s guest-cloud-init-finished-uptime-s=%s sshd-penalty-lines=%s guest-systemd-total=\"%s\"\n", impl, ku, $4, $5, sa }' "$WORK/guest.txt"
   [ -n "${DIAG:-}" ] && diag_collect "$impl" "$PASSN"
