@@ -36,7 +36,7 @@ only=${PARITY_ONLY:-}
 tmo=${PARITY_TIMEOUT:-2400}
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends qemu-utils e2fsprogs genisoimage openssh-client \
+apt-get install -y -qq --no-install-recommends qemu-utils e2fsprogs genisoimage openssh-client bsdextrautils \
   rsync iproute2 nftables procps curl ca-certificates git >/dev/null
 export CARGO_HOME=/cache/cargo-parity CARGO_TARGET_DIR=/cache/target-parity
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-1} CARGO_INCREMENTAL=0

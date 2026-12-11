@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Builds the Debian workspace image of the Python msks, byte for byte as its own
+# `msks-build-guest` does, inside a nixos/nix container (Docker, network needed).
+#
+#   IMAGE_OUT=/tmp/pyimage scripts/build-python-image.sh
+#
+# Result in $IMAGE_OUT: workspace-<name>-<version>.tar.zst (the archive both
+# daemons import), image-archive-name, guest-manifest.json, SHA256SUMS.
+#
+# How the original builds it (reference/msks-python/nix/guest.nix, attr
+# guest-x86_64, nixpkgs pinned to the rev in devenv.lock): fetch-and-pack.
+# It downloads Debian 13's official genericcloud image and the matching generic
+# kernel deb by URL+hash, builds the minimal initramfs, stages pi, herdr, Claude
+# Code and Node, adds the msks overlay (systemd units, cloud-init config), packs
+# an ext4 with mke2fs -d under fakeroot and wraps boot/ + disk/ in the
+# containerDisk archive (zstd -12). There is no debootstrap shortcut with the
+# same contract: the rootfs is the cloud image itself plus that overlay.
+#
+# Env (all optional):
+#   IMAGE_OUT   output dir (default ./.cache/python-image)
+#   PY_SRC      the original's tree (default reference/msks-python)
+#   NIX_IMAGE   container image (default nixos/nix:latest)
+#   ARCH        x86_64 (default) or aarch64
+#   NIXPKGS_REV override the pinned nixpkgs rev
+#   NIX_VOLUME  docker volume that caches /nix (default msks-nix-store)
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+PY_SRC=${PY_SRC:-$here/reference/msks-python}
+IMAGE_OUT=${IMAGE_OUT:-$here/.cache/python-image}
+NIX_IMAGE=${NIX_IMAGE:-nixos/nix:latest}
+ARCH=${ARCH:-x86_64}
+NIX_VOLUME=${NIX_VOLUME:-msks-nix-store}
+[ -f "$PY_SRC/nix/guest.nix" ] || { echo "missing $PY_SRC/nix/guest.nix (git clone https://github.com/mcdonc/msks reference/msks-python)" >&2; exit 1; }
+if [ -z "${NIXPKGS_REV:-}" ]; then
+  NIXPKGS_REV=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["nixpkgs"]["locked"]["rev"])' "$PY_SRC/devenv.lock")
+fi
+[ -n "$NIXPKGS_REV" ] || { echo "no nixpkgs rev" >&2; exit 1; }
+case "$ARCH" in x86_64|aarch64) ;; *) echo "ARCH must be x86_64 or aarch64" >&2; exit 2 ;; esac
+mkdir -p "$IMAGE_OUT"
+echo "nixpkgs $NIXPKGS_REV, guest-$ARCH, output $IMAGE_OUT"
+echo "original at: $(git -C "$PY_SRC" rev-parse HEAD 2>/dev/null || echo unknown)"
+
+docker run --rm --name msks-build-pyimage \
+  -v "$PY_SRC:/src:ro" \
+  -v "$NIX_VOLUME:/nix" \
+  -v "$(realpath "$IMAGE_OUT"):/out" \
+  -e NIXPKGS_REV="$NIXPKGS_REV" -e ARCH="$ARCH" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+  "$NIX_IMAGE" sh -euc '
+    # The container has no nix sandbox (no privileges); the derivations are
+    # fixed-output fetches plus pure packing, so this is how the original builds
+    # on hosts without one too.
+    out=$(nix-build --no-out-link --option sandbox false \
+      -I "nixpkgs=https://github.com/NixOS/nixpkgs/archive/${NIXPKGS_REV}.tar.gz" \
+      /src/nix/guest.nix -A "guest-${ARCH}")
+    echo "built: $out"
+    name=$(cat "$out/image-archive-name")
+    cp -L "$out/$name" "$out/image-archive-name" "$out/guest-manifest.json" /out/
+    cd /out && sha256sum "$name" >SHA256SUMS && chown "$HOST_UID:$HOST_GID" "$name" image-archive-name guest-manifest.json SHA256SUMS
+    ls -l /out
+  '
+echo
+echo "done: $(cat "$IMAGE_OUT/image-archive-name")"
+echo "next: IMAGE=$IMAGE_OUT/$(cat "$IMAGE_OUT/image-archive-name") scripts/run.sh"
