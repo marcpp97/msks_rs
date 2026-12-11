@@ -1287,7 +1287,7 @@ fn image_check_is_offline_layout() {
 }
 
 #[test]
-fn create_without_any_key_refuses_before_the_network() {
+fn create_without_any_key_generates_one_and_prefers_the_users() {
     let home = tempfile::tempdir().unwrap();
     let run = |extra: &[(&str, &str)], args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_msks"));
@@ -1307,8 +1307,25 @@ fn create_without_any_key_refuses_before_the_network() {
             String::from_utf8_lossy(&o.stderr).to_string(),
         )
     };
+    // No key anywhere: msks makes its own, says so, and goes on (the daemon is
+    // unreachable here, so the create then fails on the network).
     let (ok, err) = run(&[], &["create", "w"]);
-    assert!(!ok && err.contains("no identity configured"), "{err}");
+    assert!(!ok && err.contains("generated"), "{err}");
+    let own = home.path().join("cfg/msks/id_ed25519");
+    assert!(own.is_file() && home.path().join("cfg/msks/id_ed25519.pub").is_file());
+    let (_, err) = run(&[], &["create", "w"]);
+    assert!(!err.contains("generated"), "second run reuses it: {err}");
+    // The user's own ~/.ssh key is preferred to the dedicated one.
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    let st = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(ssh.join("id_ed25519"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let (_, err) = run(&[], &["create", "w"]);
+    assert!(!err.contains("generated") && !err.contains("passphrase"), "{err}");
     // A named public key file that is missing is its own named error.
     let (ok, err) = run(
         &[("MSKSC_PUBKEY_FILE", "/nonexistent/k.pub")],

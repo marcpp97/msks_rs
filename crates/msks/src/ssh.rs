@@ -144,9 +144,7 @@ pub fn base_options(id: &Identity, exe: &str, owner: Option<&str>) -> Result<Vec
         "-o".into(),
         "StrictHostKeyChecking=accept-new".into(),
     ];
-    if let Ok(f) = std::env::var("MSKSC_IDENTITY_FILE")
-        && !f.is_empty()
-    {
+    if let Some(f) = crate::identity::identity_file() {
         o.extend(["-i".into(), f]);
     }
     Ok(o)

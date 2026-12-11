@@ -641,7 +641,14 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         });
         // No systemd (a container, a chroot): the unit is written but nothing starts.
         v.push(sh(
-            "if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload && systemctl enable --now msksd.service; \
+            "if command -v systemctl >/dev/null 2>&1; then \
+             WAS=$(systemctl is-active msksd.service 2>/dev/null || true); \
+             systemctl daemon-reload && systemctl enable --now msksd.service; \
+             if [ \"$WAS\" = active ]; then \
+               if pgrep -x cloud-hypervisor >/dev/null 2>&1; then \
+                 echo 'msks: msksd was already running with microVMs up, so it was NOT restarted (a restart stops them hard). The new binaries load after you stop them (msks stop <workspace>) and run: sudo systemctl restart msksd' >&2; \
+               else systemctl restart msksd.service; fi; \
+             fi; \
              else echo 'no systemctl: msksd.service was written but not started; run `msksd serve` yourself' >&2; fi",
         ));
     }

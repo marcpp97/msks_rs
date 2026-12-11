@@ -10,6 +10,7 @@ mod forward;
 mod gui;
 #[cfg(feature = "gui")]
 mod guiterm;
+mod identity;
 mod policy;
 mod sbx;
 mod secret;
@@ -1128,12 +1129,14 @@ async fn run(mut cli: Cli) -> Result<()> {
             } else if let Some(line) = configured_pubkey()? {
                 m.insert("ssh_pubkey".into(), line.into());
             } else {
-                bail!(
-                    "no identity configured: msks never generates a key.\n\
-                     Point identity_file (the client config, ~/.config/msks/msks.yaml) or MSKSC_IDENTITY_FILE \
-                     at your private key file, point pubkey_file or MSKSC_PUBKEY_FILE at your key's public half, \
-                     or pass --pubkey at create"
+                // Nothing configured and no ~/.ssh key: make msks' own key.
+                let k = identity::generate_dedicated()?;
+                eprintln!(
+                    "msks: no ssh key found; generated {k} (ed25519, no passphrase) for your workspaces.\n      \
+                     To use another key: identity_file in ~/.config/msks/msks.yaml or MSKSC_IDENTITY_FILE."
                 );
+                let text = std::fs::read_to_string(format!("{k}.pub"))?;
+                m.insert("ssh_pubkey".into(), one_pubkey_line(&text)?.into());
             }
             opt(&mut m, "user", user);
             opt(&mut m, "image", image);
@@ -1312,14 +1315,20 @@ async fn run(mut cli: Cli) -> Result<()> {
                         } else {
                             format!("/api/v1/images/upload?{}", qs.join("&"))
                         };
-                        let (status, v) = c.upload_as(Method::POST, &path, f, meta.len()).await?;
-                        if status < 400 {
-                            tabular::print(&v, as_json())?;
-                            return Ok(());
-                        }
-                        // An older daemon has no upload route: use the path.
-                        if status != 404 && status != 405 {
-                            bail!("{status}: {}", v["detail"].as_str().unwrap_or("no detail"));
+                        match c.upload_as(Method::POST, &path, f, meta.len()).await {
+                            Ok((status, v)) if status < 400 => {
+                                tabular::print(&v, as_json())?;
+                                return Ok(());
+                            }
+                            // An older daemon has no upload route (it answers 404/405 and may
+                            // cut the connection mid-body): use the path.
+                            Ok((404 | 405, _)) | Err(_) => eprintln!(
+                                "msks: the running daemon does not accept uploads (it is older than this client); \
+                                 trying by path. After installing, restart it: sudo systemctl restart msksd"
+                            ),
+                            Ok((status, v)) => {
+                                bail!("{status}: {}", v["detail"].as_str().unwrap_or("no detail"))
+                            }
                         }
                     }
                 }
@@ -1537,12 +1546,18 @@ fn configured_pubkey() -> Result<Option<String>> {
         })?;
         return one_pubkey_line(&text).map(Some);
     }
-    if let Some(f) = env("MSKSC_IDENTITY_FILE") {
+    if let Some(f) = identity::identity_file() {
+        if env("MSKSC_IDENTITY_FILE").is_none() && identity::has_passphrase(&f) {
+            eprintln!(
+                "msks: using {f}, which has a passphrase: ssh will ask for it, or load it once with `ssh-add {f}`.\n      \
+                 For no prompts, let msks make its own key (move this one aside) or set identity_file to another key."
+            );
+        }
         if let Ok(text) = std::fs::read_to_string(format!("{f}.pub")) {
             return one_pubkey_line(&text).map(Some);
         }
         let out = std::process::Command::new("ssh-keygen")
-            .args(["-y", "-P", "", "-f", &f])
+            .args(["-y", "-P", "", "-f", f.as_str()])
             .stdin(std::process::Stdio::null())
             .output();
         if let Ok(o) = out

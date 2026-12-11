@@ -28,7 +28,18 @@ unit but starts nothing and says so; run `msksd serve` by hand.
 
 The client talks to the unix socket by default (`/run/msks/msksd.sock`). For
 TCP set `MSKSC_URL`, `MSKSC_TOKEN` and optionally `MSKSC_CAFILE`.
-`MSKSC_IDENTITY_FILE` is your SSH/age private key (secrets, ssh).
+`MSKSC_IDENTITY_FILE` (or `identity_file` in `~/.config/msks/msks.yaml`) is your SSH/age
+private key (secrets, ssh). With nothing configured the client uses, in order,
+`~/.ssh/id_ed25519`, `id_ecdsa`, `id_rsa` (each needs its `.pub`), then msks' own
+`~/.config/msks/id_ed25519`. If none exists, the first `create` / `run` generates that
+last one (ed25519, no passphrase, mode 0600) and says so. If the key picked has a
+passphrase, ssh asks for it; load it once with `ssh-add <key>` or point `identity_file`
+at a key without one.
+
+After upgrading, `install.sh` / the packages restart `msksd` only when no microVM is
+running (a restart stops them hard, `KillMode=mixed`); otherwise they say so and you run
+`sudo systemctl restart msksd` yourself after stopping them. A client newer than the
+daemon falls back to path imports and tells you to restart it.
 
 ```
 msks image import <archive>     # or a URL with --sha256

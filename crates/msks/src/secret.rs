@@ -173,10 +173,9 @@ async fn find(c: &Client, refs: &[String], name: &str) -> Result<Value> {
 }
 
 pub fn identity_path() -> Result<String> {
-    match std::env::var("MSKSC_IDENTITY_FILE") {
-        Ok(f) if !f.is_empty() => Ok(f),
-        _ => bail!("no identity file: set MSKSC_IDENTITY_FILE to the workspace key's private half"),
-    }
+    crate::identity::identity_file().ok_or_else(|| {
+        anyhow::anyhow!("no identity file: set MSKSC_IDENTITY_FILE to the workspace key's private half (or have ~/.ssh/id_ed25519 / id_rsa)")
+    })
 }
 
 /// Passphrase: `MSKSC_IDENTITY_PASSPHRASE`, else one line from stdin.
