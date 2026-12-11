@@ -2,8 +2,8 @@
 # Compressed swap in RAM for small guests (msks-rs). With vm.overcommit_memory=1
 # and no swap, a 256 MiB guest running a few compilers gets an OOM kill instead
 # of slowing down. zram keeps cold pages compressed (about 2:1 on build
-# trees); it costs nothing until the guest is under pressure. Run in the
-# background by rc.sysinit so it never delays boot. Off with `msks.zram=0` on
+# trees); it costs nothing until the guest is under pressure. Started 10 s after boot (so it does not compete with DHCP and sshd on one vCPU) in the
+# background by rc.sysinit. Off with `msks.zram=0` on
 # the kernel cmdline. Missing module, device or tools: do nothing.
 ROOT=${MSKS_ZRAM_ROOT:-}
 case " $(cat "$ROOT/proc/cmdline" 2>/dev/null) " in *" msks.zram=0 "*) exit 0 ;; esac

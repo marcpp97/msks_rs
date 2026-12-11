@@ -40,7 +40,7 @@ of 217. The balloon is not the cause by construction: msksd creates it with
 the host, and `deflate_on_oom` gives pages back under pressure. The guest simply
 ran out of memory: with `overcommit_memory=1` and no swap the kernel grants
 everything and then OOM-kills. Confirm with `dmesg | grep -i "out of memory"`
-in the guest. Fix in the images: `/etc/msks/zram-swap` (started in the
+in the guest. Fix in the images: `/etc/msks/zram-swap` (started 10 s after boot, in the
 background by `rc.sysinit`) makes a zram swap of half of RAM (compressed in
 RAM, free until used); `msks.zram=0` on the cmdline turns it off. Host test:
 `scripts/zram-swap-test.sh`; whether Alpine's `linux-virt` ships the `zram`

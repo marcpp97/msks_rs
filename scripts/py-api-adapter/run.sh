@@ -9,7 +9,8 @@
 # output in <cache>/py-api-adapter-<hash>.log. Failures are expected for tests
 # that look inside Python (stub microvm calls, app.state): class them N/A in
 # docs/test-parity.tsv; the rest are real divergences to fix.
-# Needs reference/msks-python (git clone https://github.com/mcdonc/msks reference/msks-python).
+# Needs reference/msks-python (git clone https://github.com/mcdonc/msks reference/msks-python);
+# it is git-ignored, so a `git archive` copy must have it copied in by hand.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 if [ "${1:-}" != "--inner" ]; then
@@ -35,9 +36,15 @@ timeout "${ADAPTER_TIMEOUT:-2400}" cargo build -q -p msksd -p msks-testkit
 export MSKSD_BIN=$CARGO_TARGET_DIR/debug/msksd FAKE_CH_BIN=$CARGO_TARGET_DIR/debug/fake-ch
 
 cp -a /src/reference/msks-python /tmp/py
-python3 -m venv /tmp/venv && . /tmp/venv/bin/activate
-pip install -q -e /tmp/py pytest pytest-asyncio pytest-timeout >/dev/null 2>&1 \
-  || { echo "FAIL: pip could not install the original's dependencies" >&2; exit 3; }
+# The original needs Python >= 3.14 (pyproject.toml): uv fetches it and
+# installs the locked dependencies, so the Debian python is not used at all.
+python3 -m venv /tmp/uvenv && /tmp/uvenv/bin/pip install -q uv \
+  || { echo "FAIL: could not install uv" >&2; exit 3; }
+export PATH=/tmp/uvenv/bin:$PATH UV_PROJECT_ENVIRONMENT=/tmp/venv UV_PYTHON_PREFERENCE=only-managed
+( cd /tmp/py && uv python install 3.14 && uv sync --frozen --no-dev && \
+  uv pip install --python /tmp/venv/bin/python pytest pytest-asyncio pytest-timeout ) >/tmp/uv.log 2>&1 \
+  || { echo "FAIL: could not set up the original's environment with uv:" >&2; tail -n 25 /tmp/uv.log >&2; exit 3; }
+. /tmp/venv/bin/activate
 export PYTHONPATH=/src/scripts/py-api-adapter:/tmp/py/src/msks/tests
 files=${ADAPTER_FILES:-test_api.py test_clone_api.py test_proxy_api.py test_egress_api.py test_forward_api.py test_console_api.py}
 log=/cache/py-api-adapter-$hash.log

@@ -201,18 +201,20 @@ BEGIN {
   print "#include <string.h>"
   for (j = 0; j < n; j++)
     printf "int h%d_%d(int x){int a[16];memset(a,x,sizeof a);for(int q=0;q<16;q++)a[q]+=x*%d;return a[x&15]+%d;}\n", k, j, j % 7 + 1, j
-  print "int main(void){return 0;}"
+  if (k == 1) print "int main(void){return 0;}"
 }
 AWK
   sh_ "cd /tmp/hv && for i in 1 2 3; do awk -v n=$((GMEM * 12)) -v k=\$i -f gen.awk > big\$i.c; done; ls -l big*.c | awk '{s+=\$5} END{print \"generated \" s/1048576 \" MiB of C\"}'"
   ( while :; do sh_ "awk '/MemTotal|MemAvailable/ {printf \"%s \", \$2} END{print \"\"}' /proc/meminfo" 2>/dev/null; sleep 2; done ) >"$WORK/hv-mem.log" &
   SAMP=$!
+  echo "swaps before the load: $(sh_ 'cat /proc/swaps' 2>&1 | tr '\n' ';')"
   TH=$(now)
   sh_ 'cd /tmp/hv && for i in 1 2 3; do (gcc -O2 -c big$i.c -o big$i.o 2>gcc$i.err; echo "gcc$i rc=$?") & done; wait; if [ -f big1.o ] && [ -f big2.o ] && [ -f big3.o ]; then gcc big1.o big2.o big3.o -o hv >link.err 2>&1; echo "link rc=$?"; head -n3 link.err; else echo "link skipped: an object is missing (a compile was killed)"; fi; ls -l hv | awk "{print \"binary \" \$5/1048576 \" MiB\"}"; grep -il "out of memory\|killed\|cc1.*internal" gcc*.err' || echo "memory-hungry load: a step FAILED (OOM?)"
   kill "$SAMP" 2>/dev/null || true; wait "$SAMP" 2>/dev/null || true
   echo "PERF hungry-load-s=$(elapsed "$(now)" "$TH") (3 parallel gcc -O2 on ${GMEM} MiB guest, 1 vCPU)"
   echo "PERF hungry-min-MemAvailable-MiB=$(awk 'NF>=2 {m=$2; if (min==""||m<min) min=m} END{print int(min/1024)}' "$WORK/hv-mem.log") (of MemTotal $(awk 'NF>=2{print int($1/1024); exit}' "$WORK/hv-mem.log"))"
-  sh_ 'dmesg | grep -ci "out of memory"' || true
+  echo "oom-kills in dmesg: $(sh_ 'dmesg | grep -ci "out of memory"' || true)"
+  echo "swaps: $(sh_ 'cat /proc/swaps' 2>&1 | tr '\n' ';')"
   echo "PERF image-rss-cloud-hypervisor-after-hungry-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
   sh_ 'rm -rf /tmp/hv; sync' || true
   sleep 20
