@@ -5,6 +5,7 @@ mod bundle;
 mod client;
 mod config;
 mod egress;
+mod policy;
 mod forward;
 #[cfg(feature = "gui")]
 mod gui;
@@ -243,6 +244,9 @@ enum Cmd {
     /// Egress consent: rules, posture, request trail, decider.
     #[command(subcommand)]
     Egress(egress::EgressCmd),
+    /// Runtime HTTP allow/deny rules, request check and decision log.
+    #[command(subcommand)]
+    Policy(policy::PolicyCmd),
     /// Stream the daemon's event frames, one JSON line each.
     Events {
         /// Stop after this many frames.
@@ -747,6 +751,9 @@ async fn run(cli: Cli) -> Result<()> {
     if let Cmd::Egress(ec) = cli.cmd {
         return egress::run(&c, ec).await;
     }
+    if let Cmd::Policy(pc) = cli.cmd {
+        return policy::run(&c, pc).await;
+    }
     if let Cmd::Events { count } = cli.cmd {
         return events(&c, count).await;
     }
@@ -863,6 +870,7 @@ async fn run(cli: Cli) -> Result<()> {
     let out = match cli.cmd {
         Cmd::Events { .. }
         | Cmd::Egress(_)
+        | Cmd::Policy(_)
         | Cmd::Secret(_)
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }

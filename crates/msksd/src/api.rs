@@ -116,6 +116,15 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/workspaces/{id}/forward/{port}",
             get(crate::forward::forward_ws),
         )
+        .route(
+            "/api/v1/policy",
+            get(crate::policy::list)
+                .post(crate::policy::add)
+                .delete(crate::policy::reset),
+        )
+        .route("/api/v1/policy/{id}", delete(crate::policy::remove))
+        .route("/api/v1/policy/check", post(crate::policy::check))
+        .route("/api/v1/policy/log", get(crate::policy::log))
         .route("/api/v1/tokens", post(create_token).get(list_tokens))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
         .route("/api/v1/create-defaults", get(create_defaults))

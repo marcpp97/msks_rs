@@ -2303,3 +2303,68 @@ fn answers_are_tables_by_default_and_json_with_the_flag() {
         "{out}"
     );
 }
+
+// ---- sbx-style policy: stored rules, check, log, persistence across restarts.
+#[test]
+fn policy_rules_check_and_persist() {
+    let d = start();
+    let ca = d.dir.path().join("msks-ca.pem");
+    let url = format!("https://127.0.0.1:{}", d.port);
+    let run = |args: &[&str]| msks(&url, Some("boot-token"), Some(&ca), args);
+
+    // Nothing stored: everything passes.
+    let (ok, out, err) = run(&["policy", "check", "api.example"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["verdict"], "allow");
+
+    // A deny rule wins; a method-scoped one leaves other methods alone.
+    let (ok, _, err) = run(&["policy", "deny", "evil.example"]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = run(&["policy", "allow", "GET api.example/v1/*"]);
+    assert!(ok, "{err}");
+    let id = serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let verdict = |args: &[&str]| {
+        let (ok, out, err) = run(args);
+        assert!(ok, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        (
+            v["verdict"].as_str().unwrap().to_string(),
+            v["rule"].as_str().unwrap().to_string(),
+        )
+    };
+    let (v, r) = verdict(&["policy", "check", "evil.example"]);
+    assert_eq!((v.as_str(), r.as_str()), ("deny", "http-deny: evil.example"));
+    assert_eq!(verdict(&["policy", "check", "api.example", "-p", "/v1/x"]).0, "allow");
+    let (v, r) = verdict(&["policy", "check", "api.example", "-m", "POST", "-p", "/v1/x"]);
+    assert_eq!((v.as_str(), r.as_str()), ("deny", "http-allow: no rule matches"));
+    assert_eq!(verdict(&["policy", "check", "other.example"]).0, "allow");
+
+    // Bad input is a 422, an unknown workspace a 404.
+    let (ok, _, err) = run(&["policy", "allow", ""]);
+    assert!(!ok && err.contains("422"), "{err}");
+    let (ok, _, err) = run(&["policy", "deny", "x.example", "-w", "nope"]);
+    assert!(!ok && err.contains("404"), "{err}");
+
+    // Listing, removing, and an empty log.
+    let (_, out, _) = run(&["policy", "ls"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["rules"].as_array().unwrap().len(), 2);
+    let (ok, _, err) = run(&["policy", "rm", &id.to_string()]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&["policy", "rm", &id.to_string()]);
+    assert!(!ok && err.contains("404"), "{err}");
+    assert_eq!(verdict(&["policy", "check", "api.example", "-m", "POST"]).0, "allow");
+    let (ok, out, err) = run(&["policy", "log"]);
+    assert!(ok, "{err}");
+    assert!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["decisions"].is_array());
+
+    // The file is what survives a restart.
+    let stored = std::fs::read_to_string(d.dir.path().join("policy.json")).unwrap();
+    assert!(stored.contains("evil.example") && !stored.contains("api.example"), "{stored}");
+    let (ok, _, err) = run(&["policy", "reset"]);
+    assert!(ok, "{err}");
+    assert_eq!(verdict(&["policy", "check", "evil.example"]).0, "allow");
+}

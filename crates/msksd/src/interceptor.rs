@@ -95,6 +95,9 @@ pub struct Interceptor {
     http_deny: RwLock<Vec<(Option<String>, HttpRule)>>,
     http_allow: RwLock<Vec<(Option<String>, HttpRule)>>,
     http_headers: RwLock<Vec<HeaderInject>>,
+    /// Raw deny/allow rules from the environment; the stored policy adds to them.
+    env_rules: RwLock<(Vec<String>, Vec<String>)>,
+    policy: crate::policy::PolicyBook,
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -323,6 +326,61 @@ fn scoped_rule(raw: &str) -> Option<(Option<String>, HttpRule)> {
     Some((None, HttpRule::parse(raw)?))
 }
 
+/// The rules' verdict on one request.
+pub enum RuleVerdict {
+    Deny(String),
+    Allow(String),
+    NoAllowMatch,
+    Default,
+}
+
+impl RuleVerdict {
+    pub fn allow(&self) -> bool {
+        matches!(self, Self::Allow(_) | Self::Default)
+    }
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Deny(r) => format!("http-deny: {r}"),
+            Self::Allow(r) => format!("http-allow: {r}"),
+            Self::NoAllowMatch => "http-allow: no rule matches".into(),
+            Self::Default => "default".into(),
+        }
+    }
+}
+
+type Scoped = Vec<(Option<String>, HttpRule)>;
+
+/// Deny rules win; if any allow rule talks about the host, one must match.
+fn evaluate(
+    deny: &Scoped,
+    allow: &Scoped,
+    ws: &str,
+    m: &str,
+    host: &str,
+    path: &str,
+    q: &str,
+) -> RuleVerdict {
+    let in_scope = |s: &Option<String>| s.as_deref().is_none_or(|w| w == ws);
+    if let Some((_, r)) = deny
+        .iter()
+        .find(|(s, r)| in_scope(s) && r.matches(m, host, path, q))
+    {
+        return RuleVerdict::Deny(r.raw.clone());
+    }
+    let relevant: Vec<&HttpRule> = allow
+        .iter()
+        .filter(|(s, r)| in_scope(s) && r.covers_host(host))
+        .map(|(_, r)| r)
+        .collect();
+    if relevant.is_empty() {
+        return RuleVerdict::Default;
+    }
+    match relevant.iter().find(|r| r.matches(m, host, path, q)) {
+        Some(r) => RuleVerdict::Allow(r.raw.clone()),
+        None => RuleVerdict::NoAllowMatch,
+    }
+}
+
 /// One sbx-style HTTP deny rule: `[METHOD ]host[/path][?query]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HttpRule {
@@ -520,7 +578,7 @@ impl Interceptor {
         settings: NetSettings,
         state_dir: &Path,
     ) -> anyhow::Result<Arc<Self>> {
-        Ok(Arc::new(Self {
+        let me = Arc::new(Self {
             store,
             hub,
             consent,
@@ -532,11 +590,15 @@ impl Interceptor {
             armed: Default::default(),
             kick: Default::default(),
             upstream: RwLock::new(mitm_client_config(&[])),
-            http_deny: RwLock::new(parse_rules(&settings.http_deny)),
-            http_allow: RwLock::new(parse_rules(&settings.http_allow)),
+            http_deny: RwLock::new(Vec::new()),
+            http_allow: RwLock::new(Vec::new()),
+            env_rules: RwLock::new((settings.http_deny.clone(), settings.http_allow.clone())),
+            policy: crate::policy::PolicyBook::load(state_dir),
             http_headers: RwLock::new(parse_injects(&settings.http_headers)),
             settings,
-        }))
+        });
+        me.apply_rules();
+        Ok(me)
     }
 
     /// Whether any HTTP rule applies to this workspace and host (an empty
@@ -563,10 +625,39 @@ impl Interceptor {
     /// finish under the rules they started with.
     pub fn set_http_rules(&self, deny: &[String], allow: &[String], headers: &[String]) {
         *self.http_headers.write().unwrap() = parse_injects(headers);
-        *self.http_deny.write().unwrap() = parse_rules(deny);
-        *self.http_allow.write().unwrap() = parse_rules(allow);
+        *self.env_rules.write().unwrap() = (deny.to_vec(), allow.to_vec());
+        self.apply_rules();
+    }
+
+    /// Rebuild the live rule lists: environment rules plus the stored policy.
+    pub(crate) fn apply_rules(&self) {
+        let (denv, aenv) = self.env_rules.read().unwrap().clone();
+        let join = |mut a: Vec<String>, b: Vec<String>| {
+            a.extend(b);
+            parse_rules(&a)
+        };
+        *self.http_deny.write().unwrap() = join(denv, self.policy.raw("deny"));
+        *self.http_allow.write().unwrap() = join(aenv, self.policy.raw("allow"));
         // A workspace may now need (or no longer need) its listener.
         self.kick();
+    }
+
+    pub fn policy(&self) -> &crate::policy::PolicyBook {
+        &self.policy
+    }
+
+    /// What the HTTP rules say about a request, as the proxy would decide it.
+    pub fn check(&self, ws: &str, m: &str, host: &str, path: &str, q: &str) -> (bool, String) {
+        let v = evaluate(
+            &self.http_deny.read().unwrap(),
+            &self.http_allow.read().unwrap(),
+            ws,
+            m,
+            host,
+            path,
+            q,
+        );
+        (v.allow(), v.reason())
     }
 
     /// The CA certificate the guest must trust (PEM). Tests only: the seed
@@ -1000,54 +1091,51 @@ impl Interceptor {
                 path = %parts.uri.path(), verdict, rule,
                 "http decision"
             );
+            self.policy.record(crate::policy::Decision {
+                ts: crate::policy::now(),
+                workspace: ctx.ws.to_string(),
+                host: host.to_string(),
+                port,
+                method: parts.method.to_string(),
+                path: parts.uri.path().to_string(),
+                verdict: verdict.to_string(),
+                rule: rule.to_string(),
+            });
         };
         if !allowed {
             decision("deny", "egress-policy");
             return text(403, MSG_DENIED);
         }
-        let in_scope = |s: &Option<String>| s.as_deref().is_none_or(|w| w == ctx.ws);
         let (m, pth, q) = (
             parts.method.as_str(),
             parts.uri.path(),
             parts.uri.query().unwrap_or(""),
         );
         // The guards drop before any await below.
-        let blocked: Option<Response<Body>> = 'rules: {
-            let deny = self.http_deny.read().unwrap();
-            let allow = self.http_allow.read().unwrap();
-            if let Some((_, r)) = deny
-                .iter()
-                .find(|(s, r)| in_scope(s) && r.matches(m, &host, pth, q))
-            {
-                decision("deny", &format!("http-deny: {}", r.raw));
-                break 'rules Some(text(
+        let blocked: Option<Response<Body>> = {
+            let v = evaluate(
+                &self.http_deny.read().unwrap(),
+                &self.http_allow.read().unwrap(),
+                &ctx.ws,
+                m,
+                &host,
+                pth,
+                q,
+            );
+            decision(if v.allow() { "allow" } else { "deny" }, &v.reason());
+            match &v {
+                RuleVerdict::Deny(raw) => Some(text(
                     403,
                     &format!(
-                        "msks: blocked by HTTP rule `{}`; the request was not forwarded.\n",
-                        r.raw
+                        "msks: blocked by HTTP rule `{raw}`; the request was not forwarded.\n"
                     ),
-                ));
+                )),
+                RuleVerdict::NoAllowMatch => Some(text(
+                    403,
+                    "msks: blocked, no HTTP allow rule matches this request; the request was not forwarded.\n",
+                )),
+                _ => None,
             }
-            let relevant: Vec<&HttpRule> = allow
-                .iter()
-                .filter(|(s, r)| in_scope(s) && r.covers_host(&host))
-                .map(|(_, r)| r)
-                .collect();
-            if !relevant.is_empty() {
-                match relevant.iter().find(|r| r.matches(m, &host, pth, q)) {
-                    Some(r) => decision("allow", &format!("http-allow: {}", r.raw)),
-                    None => {
-                        decision("deny", "http-allow: no rule matches");
-                        break 'rules Some(text(
-                            403,
-                            "msks: blocked, no HTTP allow rule matches this request; the request was not forwarded.\n",
-                        ));
-                    }
-                }
-            } else {
-                decision("allow", "default");
-            }
-            None
         };
         if let Some(r) = blocked {
             return r;
