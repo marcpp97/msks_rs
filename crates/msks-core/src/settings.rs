@@ -64,6 +64,10 @@ pub struct VmmSettings {
     pub balloon_grace_s: f64,
     pub virtiofsd: String,
     pub virtiofsd_as: String,
+    /// virtiofsd's `--sandbox`: `namespace` (needs CAP_SYS_ADMIN), `chroot` (only
+    /// CAP_SYS_CHROOT) or `none`. Empty picks `namespace` for root, else `none`
+    /// (`MSKSD_VIRTIOFSD_SANDBOX`).
+    pub virtiofsd_sandbox: String,
     /// Host trees a workspace may share (`MSKSD_MOUNT_HOST_ROOTS`, a
     /// JSON list). Empty: no mounts.
     pub mount_host_roots: Vec<String>,
@@ -103,6 +107,7 @@ impl Default for VmmSettings {
             balloon_grace_s: 60.0,
             virtiofsd: "virtiofsd".into(),
             virtiofsd_as: "virtiofsd-as".into(),
+            virtiofsd_sandbox: String::new(),
             mount_host_roots: Vec::new(),
             state_dir: default_state_dir(),
             socket_wait_timeout_s: 10.0,
@@ -140,6 +145,7 @@ impl VmmSettings {
             balloon_grace_s: get_f64(env, "MSKSD_BALLOON_GRACE_S", d.balloon_grace_s)?,
             virtiofsd: resolve_virtiofsd(&get(env, "MSKSD_VIRTIOFSD", &d.virtiofsd)),
             virtiofsd_as: get(env, "MSKSD_VIRTIOFSD_AS", &d.virtiofsd_as),
+            virtiofsd_sandbox: get(env, "MSKSD_VIRTIOFSD_SANDBOX", &d.virtiofsd_sandbox),
             mount_host_roots: match env.get("MSKSD_MOUNT_HOST_ROOTS") {
                 Some(v) if !v.trim().is_empty() => {
                     serde_json::from_str::<Vec<String>>(v).map_err(|e| {

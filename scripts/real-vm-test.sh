@@ -22,15 +22,12 @@
 # when a usable virtiofsd (>= 1.13) is installed. Parts that cannot run here
 # are reported as SKIP in the final line, never silently passed.
 #
-# virtiofs with the real `--sandbox namespace` is opt-in, because it needs more
-# privileges for the container than everything else here:
-#     REAL_VM_VIRTIOFS=1 scripts/real-vm-test.sh
-# adds exactly `--cap-add SYS_ADMIN` (never --privileged; the repo stays mounted
-# read-only) so virtiofsd can unshare mount/pid namespaces. Only if the in-
-# container probe still fails (AppArmor's docker-default profile denies mount(2)
-# on some hosts), add REAL_VM_VIRTIOFS_APPARMOR=1 (`--security-opt
-# apparmor=unconfined`); REAL_VM_VIRTIOFS_SECCOMP=1 adds `seccomp=unconfined`
-# and is the last resort. Without REAL_VM_VIRTIOFS the share part is SKIPped.
+# virtiofs runs with `--sandbox chroot` (MSKSD_VIRTIOFSD_SANDBOX), which needs only
+# CAP_SYS_CHROOT: a default Docker container has it, so there is no extra privilege
+# (no CAP_SYS_ADMIN, no AppArmor or seccomp changes). The original's `namespace`
+# sandbox is still testable: REAL_VM_VIRTIOFS_SANDBOX=namespace adds
+# `--cap-add SYS_ADMIN` (plus REAL_VM_VIRTIOFS_APPARMOR=1 / REAL_VM_VIRTIOFS_SECCOMP=1
+# if the probe says so), as before.
 #
 # Original msks (https://github.com/mcdonc/msks, MIT, Chris McDonough) is the
 # behavioural reference; nothing here is copied from it.
@@ -59,13 +56,13 @@ if [ "${1:-}" != "--inner" ]; then
   mkdir -p "$cache"
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
   extra=()
-  if [ "${REAL_VM_VIRTIOFS:-0}" = 1 ]; then
+  if [ "${REAL_VM_VIRTIOFS_SANDBOX:-chroot}" = namespace ]; then
     extra+=(--cap-add SYS_ADMIN)
     [ "${REAL_VM_VIRTIOFS_APPARMOR:-0}" = 1 ] && extra+=(--security-opt apparmor=unconfined)
     [ "${REAL_VM_VIRTIOFS_SECCOMP:-0}" = 1 ] && extra+=(--security-opt seccomp=unconfined)
     echo "virtiofs opt-in: extra docker options: ${extra[*]}" >&2
   fi
-  exec docker run --rm --memory 4g ${extra[@]+"${extra[@]}"} -e REAL_VM_VIRTIOFS="${REAL_VM_VIRTIOFS:-0}" -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
+  exec docker run --rm --memory 4g ${extra[@]+"${extra[@]}"} -e REAL_VM_VIRTIOFS="${REAL_VM_VIRTIOFS:-0}" -e REAL_VM_VIRTIOFS_SANDBOX="${REAL_VM_VIRTIOFS_SANDBOX:-chroot}" -e CARGO_BUILD_JOBS=2 -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e REAL_VM_CMDLINE="${REAL_VM_CMDLINE:-}" -e REAL_VM_FASTOFF="${REAL_VM_FASTOFF:-0}" -e VIRTIOFSD_SHA256="${VIRTIOFSD_SHA256:-}" --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache \
     -e RUSTUP_TOOLCHAIN=stable \
@@ -253,7 +250,7 @@ python3 "$WORK/fake_llm.py" >/dev/null 2>&1 &
 
 step "start msksd (unix socket only)"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
-MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor MSKSD_VIRTIOFSD=/usr/libexec/virtiofsd MSKSD_MOUNT_HOST_ROOTS="[\"$WORK\"]" \
+MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor MSKSD_VIRTIOFSD=/usr/libexec/virtiofsd MSKSD_VIRTIOFSD_SANDBOX=${REAL_VM_VIRTIOFS_SANDBOX:-chroot} MSKSD_MOUNT_HOST_ROOTS="[\"$WORK\"]" \
 MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
 MSKSD_LLM_MODELS='openai/fakegpt:http://127.0.0.1:9777/v1:sk-realkey-123' \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
@@ -418,7 +415,14 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
   mkdir -p "$WORK/nsprobe"
   # Stages mirror what virtiofsd's namespace sandbox does: unshare, mount, pivot_root.
   # AppArmor blocks the mount stage; Docker's seccomp profile blocks pivot_root.
-  if unshare -m -p -f --mount-proc sh -c "echo stage=mount >&2; mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe && mkdir -p $WORK/nsprobe/old && cd $WORK/nsprobe && echo stage=pivot_root >&2 && pivot_root . old" 2>"$WORK/nsprobe.err"; then
+  if [ "${REAL_VM_VIRTIOFS_SANDBOX:-chroot}" = chroot ]; then
+    # chroot(2) of an empty directory: only EPERM means the capability is missing.
+    if chroot "$WORK/nsprobe" /nonexistent 2>&1 | grep -qi 'not permitted'; then
+      fail "virtiofsd --sandbox chroot needs CAP_SYS_CHROOT and this container lacks it"
+    else
+      SHARE_OK=1
+    fi
+  elif unshare -m -p -f --mount-proc sh -c "echo stage=mount >&2; mount -t tmpfs none $WORK/nsprobe && mount --bind $WORK/share $WORK/nsprobe && mkdir -p $WORK/nsprobe/old && cd $WORK/nsprobe && echo stage=pivot_root >&2 && pivot_root . old" 2>"$WORK/nsprobe.err"; then
     SHARE_OK=1
   elif [ "${REAL_VM_VIRTIOFS:-0}" = 1 ]; then
     case $(grep -o 'stage=[a-z_]*' "$WORK/nsprobe.err" | tail -n1) in
@@ -427,7 +431,7 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
     esac
     fail "REAL_VM_VIRTIOFS=1 but virtiofsd's namespace sandbox cannot work in this container: $hint. Probe output: $(tr '\n' ' ' <"$WORK/nsprobe.err")"
   else
-    skip virtiofs "virtiofsd $(virtiofsd --version 2>&1 | head -n1) is installed, but this container cannot unshare namespaces (run with REAL_VM_VIRTIOFS=1 to give it CAP_SYS_ADMIN); its namespace sandbox stays untested"
+    skip virtiofs "virtiofsd $(virtiofsd --version 2>&1 | head -n1) is installed, but this container cannot unshare namespaces (REAL_VM_VIRTIOFS_SANDBOX=namespace gives it CAP_SYS_ADMIN); its namespace sandbox stays untested"
   fi
 else
   skip virtiofs "no virtiofsd >= 1.13 in this container ($(virtiofsd --version 2>&1 | head -n1))"

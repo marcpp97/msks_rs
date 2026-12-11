@@ -76,6 +76,19 @@ pub async fn check_version(settings: &VmmSettings) -> Result<()> {
     }
 }
 
+/// The `--sandbox` mode: the configured one when valid, else the original's
+/// rule (namespace for root, none otherwise). `chroot` needs only
+/// CAP_SYS_CHROOT, which containers usually keep, unlike `namespace`.
+pub fn sandbox_for(configured: &str, root: bool) -> &'static str {
+    match configured {
+        "namespace" => "namespace",
+        "chroot" => "chroot",
+        "none" => "none",
+        _ if root => "namespace",
+        _ => "none",
+    }
+}
+
 /// The virtiofsd argv (without the binary and `--fd`).
 pub fn share_args(
     shared_dir: &Path,
@@ -84,7 +97,7 @@ pub fn share_args(
     uid: u32,
     gid: u32,
     guest_uid: u32,
-    root: bool,
+    sandbox: &str,
 ) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "--shared-dir".into(),
@@ -92,7 +105,7 @@ pub fn share_args(
         "--tag".into(),
         tag.into(),
         "--sandbox".into(),
-        if root { "namespace" } else { "none" }.into(),
+        sandbox.into(),
         "--cache".into(),
         "never".into(),
     ];
@@ -231,7 +244,8 @@ pub async fn start_share(
     } else {
         (euid, egid)
     };
-    let args = share_args(&real, &tag, mount.readonly(), uid, gid, guest_uid, uid == 0);
+    let sandbox = sandbox_for(&settings.virtiofsd_sandbox, uid == 0);
+    let args = share_args(&real, &tag, mount.readonly(), uid, gid, guest_uid, sandbox);
     let mut cmd;
     if let Some(h) = &helper {
         cmd = Command::new(h);
@@ -342,7 +356,7 @@ mod tests {
 
     #[test]
     fn args_squash_both_ways() {
-        let a = share_args(Path::new("/srv/a"), "hs-1", true, 1000, 100, 1001, false);
+        let a = share_args(Path::new("/srv/a"), "hs-1", true, 1000, 100, 1001, "none");
         let line = a.join(" ");
         assert!(line.contains("--sandbox none"));
         assert!(line.contains("--translate-uid squash-guest:0:1000:4294967295"));
@@ -350,9 +364,19 @@ mod tests {
         assert!(line.contains("--translate-gid squash-guest:0:100:4294967295"));
         assert!(line.contains("--cache never"));
         assert!(a.contains(&"--readonly".to_string()));
-        let rw = share_args(Path::new("/srv/a"), "hs-1", false, 0, 0, 1000, true);
+        let rw = share_args(Path::new("/srv/a"), "hs-1", false, 0, 0, 1000, "namespace");
         assert!(!rw.contains(&"--readonly".to_string()));
         assert!(rw.join(" ").contains("--sandbox namespace"));
+        let ch = share_args(Path::new("/srv/a"), "hs-1", false, 0, 0, 1000, "chroot");
+        assert!(ch.join(" ").contains("--sandbox chroot"));
+    }
+
+    #[test]
+    fn sandbox_choice() {
+        assert_eq!(sandbox_for("", true), "namespace");
+        assert_eq!(sandbox_for("", false), "none");
+        assert_eq!(sandbox_for("chroot", true), "chroot");
+        assert_eq!(sandbox_for("bogus", false), "none");
     }
 
     #[tokio::test]
