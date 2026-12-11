@@ -37,6 +37,17 @@ msks gui                        # native window (build with --features gui)
 
 Run `msks --help` and `msks <command> --help` for every flag.
 
+### Output: tables, or JSON with `--json`
+
+Commands print the daemon's answer as text: a list of records is a table
+(`NAME`, `ID` and `STATUS` first, then the other fields), a single record is
+`key  value` lines, an empty list prints nothing. `msks ls` keeps its plain
+`name status id` lines. `--json` (global, anywhere before the subcommand) prints
+the answer as JSON instead, the form for scripts: `msks --json create …`,
+`msks --json image import …`, `msks --json egress show w1`. `secret mint`/`ls`
+also keep their own `--json`. `events` streams JSON lines either way. Set
+`COLUMNS` on a terminal to wrap long cells to that width.
+
 ### `msks ssh` right after `start` (differs from the original)
 
 A new guest answers on port 22 a few seconds before its key is planted. sshd's

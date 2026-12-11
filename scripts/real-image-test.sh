@@ -84,7 +84,7 @@ DAEMON_PID=$!
 for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 [ -S "$SOCK" ] || fail "msksd did not open its socket"
 export MSKSC_URL=unix://$SOCK
-msks() { "$BIN/msks" "$@"; }
+msks() { "$BIN/msks" --json "$@"; }  # scripts read the answers as JSON
 if [ "$recipe" = archive ]; then ARCHIVE=/images/$IMAGE_ARCHIVE_NAME; else ARCHIVE=$(ls /images/workspace-"$NAME"-"$VERSION".tar* | head -n1); fi
 TI=$(now); msks image import "$ARCHIVE" >"$WORK/import.json" || fail "image import"
 if [ "$recipe" = archive ]; then

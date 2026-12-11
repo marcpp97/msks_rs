@@ -182,7 +182,7 @@ pub async fn run(c: &Client, cmd: SecretCmd) -> Result<()> {
                 body["ttl_s"] = json!(t);
             }
             let row = call(c, Method::POST, "/api/v1/secrets", Some(body)).await?;
-            if json {
+            if json || crate::as_json() {
                 println!("{}", serde_json::to_string_pretty(&row)?);
             } else {
                 let d: Vec<&str> = row["dests"]
@@ -195,7 +195,7 @@ pub async fn run(c: &Client, cmd: SecretCmd) -> Result<()> {
         }
         SecretCmd::Ls { json } => {
             let rows = call(c, Method::GET, "/api/v1/secrets", None).await?;
-            if json {
+            if json || crate::as_json() {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
                 for r in rows.as_array().into_iter().flatten() {
@@ -268,11 +268,11 @@ pub async fn run(c: &Client, cmd: SecretCmd) -> Result<()> {
         }
         SecretCmd::Audit => {
             let rows = call(c, Method::GET, "/api/v1/secrets/audit", None).await?;
-            println!("{}", serde_json::to_string_pretty(&rows)?);
+            crate::tabular::print(&rows, crate::as_json())?;
         }
         SecretCmd::Probe => {
             let r = call(c, Method::GET, "/api/v1/probe", None).await?;
-            println!("{}", serde_json::to_string_pretty(&r)?);
+            crate::tabular::print(&r, crate::as_json())?;
         }
         SecretCmd::Unlock { json } => unlock(c, json).await?,
     }

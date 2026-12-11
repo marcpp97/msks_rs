@@ -261,7 +261,7 @@ DAEMON_PID=$!
 for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 [ -S "$SOCK" ] || fail "msksd did not open its socket"
 export MSKSC_URL=unix://$SOCK
-msks() { "$BIN/msks" "$@"; }
+msks() { "$BIN/msks" --json "$@"; }  # the checks below read the answers as JSON
 msks health | grep -q '"status": "ok"' || fail "health"
 
 step "create and start a real VM"

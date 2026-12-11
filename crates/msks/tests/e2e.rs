@@ -75,7 +75,20 @@ fn test_pubkey() -> std::path::PathBuf {
     p
 }
 
+/// The client with `--json`, so tests read the daemon's answers as data.
 fn msks(
+    url: &str,
+    token: Option<&str>,
+    ca: Option<&Path>,
+    args: &[&str],
+) -> (bool, String, String) {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    msks_text(url, token, ca, &a)
+}
+
+/// The client as a person runs it: tables, no `--json` unless the args have it.
+fn msks_text(
     url: &str,
     token: Option<&str>,
     ca: Option<&Path>,
@@ -862,7 +875,7 @@ fn secrets_mint_unlock_revoke() {
         .output()
         .unwrap();
     assert!(o.status.success());
-    let run = |a: &[&str]| msks(&url, None, None, a);
+    let run = |a: &[&str]| msks_text(&url, None, None, a);
     let (ok, _, err) = run(&[
         "create",
         "w1",
@@ -949,6 +962,13 @@ fn secrets_mint_unlock_revoke() {
     ]);
     assert!(ok && out.contains("renewed"), "{out}{err}");
     let (ok, out, err) = run(&["secret", "audit"]);
+    assert!(
+        ok && out.lines().next().unwrap().contains("KIND")
+            && out.contains("mint")
+            && !out.contains('{'),
+        "table form: {out}{err}"
+    );
+    let (ok, out, err) = run(&["--json", "secret", "audit"]);
     assert!(ok && out.contains("\"mint\""), "{out}{err}");
     let (ok, out, err) = run(&["secret", "coverage", "w1", "scoped"]);
     assert!(ok && out.contains("scoped"), "{out}{err}");
@@ -986,7 +1006,7 @@ fn secrets_unlock_after_window() {
         .arg(&key)
         .output()
         .unwrap();
-    let run = |a: &[&str]| msks(&url, None, None, a);
+    let run = |a: &[&str]| msks_text(&url, None, None, a);
     let (ok, _, err) = run(&[
         "create",
         "w1",
@@ -1051,7 +1071,7 @@ fn image_import_by_url() {
     let d = start();
     let dir = d.dir.path();
     let url = format!("unix://{}", dir.join("s.sock").display());
-    let run = |a: &[&str]| msks(&url, None, None, a);
+    let run = |a: &[&str]| msks_text(&url, None, None, a);
     let img = make_image(dir, "web", "2.0");
     let body = std::fs::read(&img).unwrap();
     let sum =
@@ -2184,4 +2204,38 @@ fn boot_is_quiet_by_default_and_the_setting_reverts_it() {
     let cl = booted_cmdline(&d, &id);
     assert!(!cl.contains("quiet") && !cl.contains("loglevel"), "{cl}");
     assert!(cl.contains("root=/dev/vda"), "{cl}");
+}
+
+#[test]
+fn answers_are_tables_by_default_and_json_with_the_flag() {
+    let d = start();
+    let url = format!("unix://{}", d.dir.path().join("s.sock").display());
+    let (ok, out, _) = msks_text(&url, None, None, &["health"]);
+    assert!(
+        ok && !out.contains('{')
+            && out
+                .lines()
+                .any(|l| l.starts_with("status") && l.ends_with("ok")),
+        "{out}"
+    );
+    let (ok, out, _) = msks_text(&url, None, None, &["--json", "health"]);
+    assert!(ok && out.contains("\"status\": \"ok\""), "{out}");
+    let (ok, out, _) = msks_text(&url, None, None, &["tokens", "ls"]);
+    assert!(ok, "{out}");
+    assert!(
+        !out.contains('['),
+        "an empty list prints nothing, not []: {out:?}"
+    );
+    let (ok, out, _) = msks_text(&url, None, None, &["tokens", "create", "t1"]);
+    assert!(
+        ok && out
+            .lines()
+            .any(|l| l.starts_with("name") && l.ends_with("t1")),
+        "{out}"
+    );
+    let (ok, out, _) = msks_text(&url, None, None, &["tokens", "ls"]);
+    assert!(
+        ok && out.lines().next().unwrap().starts_with("NAME") && out.contains("t1"),
+        "{out}"
+    );
 }

@@ -124,7 +124,7 @@ run_one() {
   sleep 10
   c0=$(tree_cpu $DP); sleep 20; c1=$(tree_cpu $DP)
   echo "RESULT $impl idle-pss-MiB=$(tree_rss $DP) idle-cpu-ms-per-s=$(( (c1 - c0) * 10 / 20 )) procs=$(pids $DP | wc -l)"
-  msks() { "$BIN/msks" "$@"; }
+  msks() { if [ "$kind" = rust ]; then "$BIN/msks" --json "$@"; else "$BIN/msks" "$@"; fi; }
   T=$(now); msks --version >/dev/null 2>&1; echo "RESULT $impl client-startup-s=$(el "$(now)" "$T")"
   T=$(now); msks image import "$ARCHIVE" >$WORK/imp.json 2>$WORK/imp.err || { echo "FAIL[$impl] import"; tail $WORK/imp.err; kill $DP; return 1; }
   echo "RESULT $impl image-import-s=$(el "$(now)" "$T")"

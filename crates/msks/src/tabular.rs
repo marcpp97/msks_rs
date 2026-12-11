@@ -1,7 +1,9 @@
 //! Measured listings and framed tables (original: `client/tabular.py`).
-//! Cells are data, never markup. Not yet wired into the commands: the choice
-//! of table output over JSON is waiting for the user's decision.
+//! Cells are data, never markup. `render` turns an API answer into text for
+//! the commands; `--json` prints the answer as JSON instead.
 #![allow(dead_code)]
+
+use serde_json::Value;
 
 fn greedy_wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
@@ -80,6 +82,101 @@ pub fn listing_text(
         }
     }
     out.join("\n")
+}
+
+/// One cell of a table: strings as they are, scalars plainly, lists of
+/// scalars comma-joined, anything nested as compact JSON, null as `-`.
+fn cell(v: &Value) -> String {
+    match v {
+        Value::Null => "-".into(),
+        Value::String(s) => s.clone(),
+        Value::Bool(_) | Value::Number(_) => v.to_string(),
+        Value::Array(a) if a.is_empty() => "-".into(),
+        Value::Array(a) if a.iter().all(|x| !x.is_array() && !x.is_object()) => {
+            a.iter().map(cell).collect::<Vec<_>>().join(", ")
+        }
+        _ => v.to_string(),
+    }
+}
+
+/// Keys in display order: `name`, `id`, `status` first (the way the commands
+/// have always led), the rest as the JSON map has them (alphabetical).
+fn ordered<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut k: Vec<&str> = vec![];
+    for x in keys {
+        if !k.contains(&x) {
+            k.push(x);
+        }
+    }
+    let rank = |x: &str| {
+        ["name", "id", "status"]
+            .iter()
+            .position(|p| *p == x)
+            .unwrap_or(3)
+    };
+    k.sort_by_key(|x| rank(x)); // stable: the rest keep their order
+    k
+}
+
+/// The text form of an API answer: a list of objects is a table (columns are
+/// the keys in order of first appearance, upper-cased), an object is
+/// `key  value` lines, a list of scalars is one per line, a lone scalar is
+/// itself. An empty list prints nothing, like `ls` always has.
+pub fn render(v: &Value, width: Option<usize>) -> String {
+    match v {
+        Value::Array(rows) if rows.iter().all(Value::is_object) => {
+            let keys = ordered(
+                rows.iter()
+                    .flat_map(|r| r.as_object().unwrap().keys().map(String::as_str)),
+            );
+            let headers: Vec<String> = keys.iter().map(|k| k.to_uppercase()).collect();
+            let hs: Vec<&str> = headers.iter().map(String::as_str).collect();
+            let cells: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| {
+                    keys.iter()
+                        .map(|k| r.get(*k).map(cell).unwrap_or_else(|| "-".into()))
+                        .collect()
+                })
+                .collect();
+            listing_text(Some(&hs), &cells, width)
+        }
+        Value::Array(items) => items.iter().map(cell).collect::<Vec<_>>().join("\n"),
+        Value::Object(m) => {
+            let rows: Vec<Vec<String>> = ordered(m.keys().map(String::as_str))
+                .into_iter()
+                .map(|k| vec![k.to_string(), cell(&m[k])])
+                .collect();
+            listing_text(None, &rows, width)
+        }
+        other => cell(other),
+    }
+}
+
+/// The terminal width when stdout is one (`COLUMNS`, else none: no wrapping).
+pub fn terminal_width() -> Option<usize> {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return None;
+    }
+    std::env::var("COLUMNS")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|w| *w > 20)
+}
+
+/// Print an answer the way the user asked for: JSON with `--json`, else a table.
+pub fn print(v: &Value, json: bool) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(v)?);
+    } else {
+        let t = render(v, terminal_width());
+        if !t.is_empty() {
+            println!("{t}");
+        }
+    }
+    Ok(())
 }
 
 /// Rich's heavy-head box: a rule around and between columns, the header
@@ -223,5 +320,34 @@ mod tests {
         assert_eq!(l[1], "run  one two three");
         assert!(l[2..].iter().all(|x| x.starts_with("     ")));
         assert_eq!(l[2].trim(), "four five six");
+    }
+
+    #[test]
+    fn render_tables_objects_and_lists() {
+        let v = serde_json::json!([
+            {"id": "a1", "name": "web", "status": "running", "dests": ["x.com", "y.com"], "ttl": null},
+            {"id": "b2", "name": "db", "status": "stopped", "dests": [], "ttl": 5}
+        ]);
+        let t = render(&v, None);
+        let lines: Vec<&str> = t.lines().collect();
+        fn words(l: &str) -> Vec<&str> {
+            l.split("  ")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect()
+        }
+        assert_eq!(words(lines[0]), ["NAME", "ID", "STATUS", "DESTS", "TTL"]);
+        assert_eq!(
+            words(lines[1]),
+            ["web", "a1", "running", "x.com, y.com", "-"]
+        );
+        assert_eq!(words(lines[2]), ["db", "b2", "stopped", "-", "5"]);
+        assert_eq!(render(&serde_json::json!([]), None), "");
+        let o = render(&serde_json::json!({"status": "stopped", "id": "a1"}), None);
+        assert_eq!(o, "id      a1\nstatus  stopped");
+        let o2 = render(&serde_json::json!({"zzz": 1, "name": "n", "aaa": 2}), None);
+        assert_eq!(o2.lines().next().unwrap(), "name  n");
+        assert_eq!(render(&serde_json::json!(["a", "b"]), None), "a\nb");
+        assert_eq!(render(&serde_json::json!("x"), None), "x");
     }
 }

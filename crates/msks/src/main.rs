@@ -37,7 +37,7 @@ struct Cli {
     /// Client config file (`none` to ignore config files).
     #[arg(long, global = true)]
     config: Option<String>,
-    /// Print JSON where a command has a table form (`ls`).
+    /// Print the daemon's answer as JSON instead of a table.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -414,6 +414,12 @@ enum TokenCmd {
 }
 
 static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static JSON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// `--json` was given: answers print as JSON instead of a table.
+pub(crate) fn as_json() -> bool {
+    JSON.get().copied().unwrap_or(false)
+}
 
 async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<Value> {
     let path = &match OWNER.get() {
@@ -578,7 +584,7 @@ async fn volume(c: &Client, kind: &str, vc: &VolCmd) -> Result<()> {
             if status >= 400 {
                 bail!("{status}: {}", v["detail"].as_str().unwrap_or("no detail"));
             }
-            println!("{}", serde_json::to_string_pretty(&v)?);
+            tabular::print(&v, as_json())?;
         }
     }
     Ok(())
@@ -697,6 +703,7 @@ fn opt(m: &mut serde_json::Map<String, Value>, k: &str, v: Option<impl Into<Valu
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    let _ = JSON.set(cli.json);
     if let Some(o) = cli.owner.clone() {
         let _ = OWNER.set(o);
     }
@@ -731,7 +738,7 @@ async fn run(cli: Cli) -> Result<()> {
                 .await?
             }
         };
-        println!("{}", serde_json::to_string_pretty(&out)?);
+        tabular::print(&out, as_json())?;
         return Ok(());
     }
     if let Cmd::Secret(sc) = cli.cmd {
@@ -1129,7 +1136,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         },
     };
-    println!("{}", serde_json::to_string_pretty(&out)?);
+    tabular::print(&out, as_json())?;
     Ok(())
 }
 

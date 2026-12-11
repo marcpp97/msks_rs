@@ -127,7 +127,7 @@ pub async fn run(c: &Client, cmd: EgressCmd) -> Result<()> {
             count,
         } => return watch(c, &workspace, auto, &duration, count).await,
     };
-    println!("{}", serde_json::to_string_pretty(&out)?);
+    crate::tabular::print(&out, crate::as_json())?;
     Ok(())
 }
 
