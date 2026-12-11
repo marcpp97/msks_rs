@@ -1,7 +1,16 @@
 #!/bin/bash
-# Rust msksd vs Python msksd, same container, same image, same guest.
-# Launched by /tmp/msksbench/run.sh (docker run ... bench.sh).
+# Rust msksd vs Python msksd, same container, the SAME image file, same guest.
+# Launched by scripts/run.sh (docker run ... bench.sh). Env (all optional):
+#   IMAGE_FILE  basename of the archive inside /images (default: first workspace-*.tar*)
+#   IMPLS       run order, default "rust python" x3 (three passes per daemon)
+#   CPUS, MEM   guest size (default 2 CPUs, 1024 MiB: enough for Debian + cloud-init)
+#   EGRESS      MSKSD_EGRESS_ENABLED (default true)
+# Same flow for both: import -> create -> start -> ssh ready -> cloud-init done
+# (if the guest has it) -> idle -> stop. Memory is PSS of the daemon and its
+# children, cloud-hypervisor excluded and reported on its own (RSS).
 set -uo pipefail
+RESULTS=${RESULTS:-/cache/bench-results.txt}
+: >"$RESULTS"
 CH_URL=https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v54.0/cloud-hypervisor-static
 CH_SHA256=4f4f98a3d661a40f3e5272627cc895a1b2e525f2f6bedf5f895f9cd21ba5c65b
 export DEBIAN_FRONTEND=noninteractive
@@ -51,7 +60,11 @@ PBIN=/work-py/.venv/bin
 "$PBIN/msksd" --version; "$PBIN/msks" --version 2>&1 | head -1
 cd /
 
-ARCHIVE=$(ls /images/workspace-*.tar* | head -n1); echo "archive: $ARCHIVE"
+if [ -n "${IMAGE_FILE:-}" ]; then ARCHIVE=/images/$IMAGE_FILE; else ARCHIVE=$(ls /images/workspace-*.tar* | head -n1); fi
+[ -f "$ARCHIVE" ] || { echo "FAIL no image archive at $ARCHIVE" >&2; exit 1; }
+echo "archive: $ARCHIVE ($(du -m "$ARCHIVE" | cut -f1) MiB)"
+echo "archive sha256: $(sha256sum "$ARCHIVE" | cut -d' ' -f1)"
+CPUS=${CPUS:-2}; MEM=${MEM:-1024}
 ssh-keygen -q -t ed25519 -N '' -f /root/id
 export MSKSC_IDENTITY_FILE=/root/id HOME=/root
 
@@ -79,8 +92,13 @@ run_one() {
   echo "RESULT $impl image-import-s=$(el "$(now)" "$T")"
   NAME=$(grep -o '"name": *"[^"]*"' $WORK/imp.json | head -n1 | sed 's/.*: *"//; s/"$//')
   VERSION=$(grep -o '"version": *"[^"]*"' $WORK/imp.json | head -n1 | sed 's/.*: *"//; s/"$//')
-  NAME=alpine-base; VERSION=3.22
-  out=$(msks create bench --image "$NAME:$VERSION" "${KEYARG[@]}" --cpus 1 --mem-mib 256 2>&1)
+  if [ -z "$NAME" ] || [ -z "$VERSION" ]; then
+    b=$(basename "$ARCHIVE"); b=${b#workspace-}; b=${b%.tar*}; NAME=${b%-*}; VERSION=${b##*-}
+  fi
+  echo "image: $NAME:$VERSION"
+  T=$(now)
+  out=$(msks create bench --image "$NAME:$VERSION" "${KEYARG[@]}" --cpus "$CPUS" --mem-mib "$MEM" 2>&1)
+  echo "RESULT $impl create-s=$(el "$(now)" "$T") state-MiB=$(du -sm "$STATE" | cut -f1)"
   VMID=$(echo "$out" | grep -oE '(\(id |"id": ")[0-9a-f]{10}' | grep -oE '[0-9a-f]{10}' | head -n1)
   [ -n "$VMID" ] || { echo "FAIL[$impl] create: $out"; kill $DP; return 1; }
   cs=$(tree_cpu $DP)
@@ -93,6 +111,13 @@ run_one() {
   T2=$(now)
   [ $OK = 1 ] || { echo "FAIL[$impl] ssh never ready"; grep -vE "^debug1: (Reading|Connecting|identity|Local|Remote|kex|SSH2|Host|Will|Server|expecting|Authentic|Offering)" $WORK/ssh.err | tail -25; find $STATE/vms/$VMID -maxdepth 2 | head -20; for f in $STATE/vms/$VMID/*.log $STATE/vms/$VMID/console*; do [ -f "$f" ] && { echo "--- $f"; tail -c 3000 "$f" | tr -d "\r"; }; done; kill $DP; return 1; }
   echo "RESULT $impl start-call-s=$(el $T1 $T0) ssh-ready-s=$(el $T2 $T0) cpu-ms-start-to-ssh=$(( ($(tree_cpu $DP) - cs) * 10 ))"
+  # Guests with cloud-init (the Debian/Fedora/NixOS images): wait for it to finish.
+  if timeout 20 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND command -v cloud-init >/dev/null 2>&1; then
+    timeout 900 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND cloud-init status --wait >"$WORK/ci.txt" 2>&1
+    echo "RESULT $impl cloud-init-done-s=$(el "$(now)" "$T0") cloud-init=$(tr -d '\n' <"$WORK/ci.txt" | sed 's/.*status: //')"
+  else
+    echo "RESULT $impl cloud-init-done-s=n/a"
+  fi
   sleep 10
   CH=$(pgrep -f "cloud-hypervisor.*$VMID" | head -n1)
   c0=$(tree_cpu $DP); sleep 20; c1=$(tree_cpu $DP)
@@ -100,6 +125,16 @@ run_one() {
   T=$(now); msks stop bench >/dev/null 2>&1; echo "RESULT $impl stop-s=$(el "$(now)" "$T")"
   echo "RESULT $impl daemon-total-cpu-s=$(awk -v t=$(tree_cpu $DP) 'BEGIN{printf "%.1f", t/100}')"
   kill $DP 2>/dev/null; wait $DP 2>/dev/null; pkill -f cloud-hypervisor 2>/dev/null; sleep 2
+  rm -rf "$WORK"
 }
 
-for impl in ${IMPLS:-rust python rust python}; do run_one $impl; done
+rm -f /tmp/bench-all.txt
+for impl in ${IMPLS:-rust python rust python rust python}; do run_one $impl; done | tee -a /tmp/bench-all.txt
+grep '^RESULT' /tmp/bench-all.txt >"$RESULTS"
+
+step "summary (median of the passes; all values in $RESULTS)"
+awk '
+  $1=="RESULT" { for (i=3;i<=NF;i++) { split($i,kv,"="); if (kv[2] ~ /^[0-9.]+$/) { k=$2 SUBSEP kv[1]; n[k]++; v[k,n[k]]=kv[2]; keys[k]=1 } } }
+  END { for (k in keys) { c=n[k]; for (i=1;i<=c;i++) a[i]=v[k,i];
+          for (i=1;i<=c;i++) for (j=i+1;j<=c;j++) if (a[j]+0<a[i]+0) { t=a[i]; a[i]=a[j]; a[j]=t }
+          m=(c%2)?a[(c+1)/2]:(a[c/2]+a[c/2+1])/2; split(k,kk,SUBSEP); printf "%-8s %-28s median=%s passes=%d\n", kk[1], kk[2], m, c } }' "$RESULTS" | sort
