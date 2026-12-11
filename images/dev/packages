@@ -28,3 +28,4 @@ docker-cli-compose
 iptables
 libgcc
 libstdc++
+strace

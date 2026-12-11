@@ -85,7 +85,7 @@ echo "PERF image-import-s=$(elapsed "$(now)" "$TI") archive-MiB=$(( $(stat -c %s
 step "create and boot from the image"
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/id"
 export MSKSC_IDENTITY_FILE=$WORK/id HOME=$WORK/home; mkdir -p "$HOME"
-out=$(msks create imgtest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib 256)
+out=$(msks create imgtest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}")
 VMID=$(echo "$out" | grep -o '"id": "[0-9a-f]*"' | head -n1 | grep -o '[0-9a-f]\{10\}')
 [ -n "$VMID" ] || fail "create gave no id: $out"
 : >"$WORK/console-in"
@@ -147,6 +147,12 @@ if [ "$recipe" = dev ]; then
   echo "node: $(sh_ 'node --version 2>&1')"
   cl=$(sh_ 'USE_BUILTIN_RIPGREP=0 claude --version 2>&1; echo "exit=$?"') || true
   echo "claude --version: $cl"
+  if ! { echo "$cl" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' && echo "$cl" | grep -q 'exit=0'; }; then
+    echo "---- claude diagnostics (in the guest)"
+    sh_ 'mount; ls -l /dev/shm /dev/fd /dev/stdin 2>&1 | head -n 12; ulimit -a; cat /proc/sys/vm/overcommit_memory /proc/sys/vm/max_map_count; id; echo "HOME=$HOME TMPDIR=$TMPDIR"; ls -ld /tmp; free -m; dmesg | tail -n 15' 2>&1 || true
+    echo "---- as root (sudo)"; sh_ 'sudo env USE_BUILTIN_RIPGREP=0 claude --version 2>&1 | head -n 8; echo "exit=$?"' 2>&1 || true
+    echo "---- strace -f (last 45 lines)"; sh_ 'USE_BUILTIN_RIPGREP=0 strace -f -o /tmp/st.txt claude --version >/dev/null 2>&1; tail -n 45 /tmp/st.txt' 2>&1 || true
+  fi
   echo "$cl" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' && echo "$cl" | grep -q 'exit=0' || fail "claude --version did not print a version"
   echo "gcc build: $(sh_ 'cd /tmp && printf "int main(){return 0;}" > t.c && gcc t.c -o t && ./t && echo ok || echo FAILED')"
   sh_ 'sudo sh -c "dockerd >/tmp/dockerd.log 2>&1 &"' || true
