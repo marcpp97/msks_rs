@@ -930,6 +930,12 @@ fn secrets_mint_unlock_revoke() {
     assert!(ok && out.contains("sentinel: mskssec1_"), "{out}{err}");
     let (ok, _, err) = mint(&["--workspace", "w1"]);
     assert!(!ok && err.contains("already has a placeholder"), "{err}");
+    let (ok, out, err) = run(&["secret", "set", "github", "-t", "ghp_x", "--workspace", "w1"]);
+    assert!(ok && out.contains("sentinel: mskssec1_") && out.contains("GH_TOKEN"), "{out}{err}");
+    let (ok, _, err) = run(&["secret", "revoke", "--name", "github", "--workspace", "w1"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&["secret", "set", "nope", "-t", "x"]);
+    assert!(!ok && err.contains("unknown service"), "{err}");
     let (ok, out, err) = run(&["secret", "ls"]);
     // minted values stay warm in the cache until the window ends
     assert!(

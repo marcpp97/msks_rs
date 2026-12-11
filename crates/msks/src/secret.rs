@@ -36,6 +36,19 @@ pub enum SecretCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Mint a placeholder for a well-known service (sbx secret set):
+    /// anthropic, openai, github, google. The value comes from -t, else from
+    /// the service's usual host variable (ANTHROPIC_API_KEY, OPENAI_API_KEY,
+    /// GH_TOKEN, GEMINI_API_KEY), else stdin.
+    Set {
+        service: String,
+        #[arg(short = 't', long)]
+        token: Option<String>,
+        #[arg(long = "workspace", value_delimiter = ',')]
+        workspace: Vec<String>,
+        #[arg(long)]
+        ttl: Option<u64>,
+    },
     /// List placeholders (no sentinels).
     Ls {
         #[arg(long)]
@@ -80,6 +93,20 @@ fn label(row: &Value) -> String {
     } else {
         ws.join(",")
     }
+}
+
+/// Destinations and host variable of a well-known service.
+pub fn preset(service: &str) -> Result<(Vec<&'static str>, &'static str)> {
+    Ok(match service {
+        "anthropic" => (vec!["api.anthropic.com"], "ANTHROPIC_API_KEY"),
+        "openai" => (vec!["api.openai.com"], "OPENAI_API_KEY"),
+        "github" => (
+            vec!["github.com", "api.github.com", ".githubusercontent.com"],
+            "GH_TOKEN",
+        ),
+        "google" => (vec!["generativelanguage.googleapis.com"], "GEMINI_API_KEY"),
+        o => bail!("unknown service {o}: use anthropic, openai, github or google (or `secret mint`)"),
+    })
 }
 
 fn read_secret(path: &str) -> Result<String> {
@@ -191,6 +218,34 @@ pub async fn run(c: &Client, cmd: SecretCmd) -> Result<()> {
                     .unwrap_or_default();
                 println!("minted {}/{name} for {}", label(&row), d.join(", "));
                 println!("sentinel: {}", row["sentinel"].as_str().unwrap_or(""));
+            }
+        }
+        SecretCmd::Set {
+            service,
+            token,
+            workspace,
+            ttl,
+        } => {
+            let (dests, var) = preset(&service)?;
+            let value = match token.or_else(|| std::env::var(var).ok().filter(|v| !v.is_empty())) {
+                Some(v) => v.trim().to_string(),
+                None => read_secret("-")?,
+            };
+            let mut body = json!({"name": service, "dests": dests, "value": value});
+            let ids = resolve_ids(c, &workspace).await?;
+            if !ids.is_empty() {
+                body["workspaces"] = json!(ids);
+            }
+            if let Some(t) = ttl {
+                body["ttl_s"] = json!(t);
+            }
+            let row = call(c, Method::POST, "/api/v1/secrets", Some(body)).await?;
+            if crate::as_json() {
+                println!("{}", serde_json::to_string_pretty(&row)?);
+            } else {
+                println!("minted {}/{service} for {}", label(&row), dests.join(", "));
+                println!("sentinel: {}", row["sentinel"].as_str().unwrap_or(""));
+                println!("export {var}=<sentinel> inside the guest");
             }
         }
         SecretCmd::Ls { json } => {
@@ -460,5 +515,14 @@ mod tests {
         assert!(e.to_string().contains("passphrase"), "{e}");
         let o = open_pending(&pending, &key, Some("hunter22".into())).unwrap();
         assert_eq!(o.items.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    #[test]
+    fn presets() {
+        assert_eq!(super::preset("anthropic").unwrap().1, "ANTHROPIC_API_KEY");
+        assert!(super::preset("nope").is_err());
     }
 }
