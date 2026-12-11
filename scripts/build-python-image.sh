@@ -23,10 +23,20 @@
 #   ARCH        x86_64 (default) or aarch64
 #   NIXPKGS_REV override the pinned nixpkgs rev
 #   NIX_VOLUME  docker volume that caches /nix (default msks-nix-store)
+#   VARIANT     unset: the original image, untouched. `balloon`: a TEST variant
+#               with the virtio_balloon module shipped in the module tree and
+#               loaded at boot (modules-load.d), under another name
+#               (debian-balloon:13.6, archive workspace-debian-balloon-13.6.tar.zst;
+#               default IMAGE_OUT ./.cache/python-image-balloon). The original's
+#               image has CONFIG_VIRTIO_BALLOON=m but no module in its trimmed
+#               tree, so the memory balloon cannot work there. reference/ is
+#               read-only: the nix tree is copied to a temp dir and patched there.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 PY_SRC=${PY_SRC:-$here/reference/msks-python}
-IMAGE_OUT=${IMAGE_OUT:-$here/.cache/python-image}
+VARIANT=${VARIANT:-}
+case "$VARIANT" in ""|balloon) ;; *) echo "VARIANT must be empty or balloon" >&2; exit 2 ;; esac
+IMAGE_OUT=${IMAGE_OUT:-$here/.cache/python-image${VARIANT:+-$VARIANT}}
 NIX_IMAGE=${NIX_IMAGE:-nixos/nix:latest}
 ARCH=${ARCH:-x86_64}
 NIX_VOLUME=${NIX_VOLUME:-msks-nix-store}
@@ -36,9 +46,39 @@ if [ -z "${NIXPKGS_REV:-}" ]; then
 fi
 [ -n "$NIXPKGS_REV" ] || { echo "no nixpkgs rev" >&2; exit 1; }
 case "$ARCH" in x86_64|aarch64) ;; *) echo "ARCH must be x86_64 or aarch64" >&2; exit 2 ;; esac
+orig_rev=$(git -C "$PY_SRC" rev-parse HEAD 2>/dev/null || echo unknown)
 mkdir -p "$IMAGE_OUT"
-echo "nixpkgs $NIXPKGS_REV, guest-$ARCH, output $IMAGE_OUT"
-echo "original at: $(git -C "$PY_SRC" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ "$VARIANT" = balloon ]; then
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cp -r "$PY_SRC/nix" "$work/nix"
+  python3 -I - "$work/nix" <<'PY'
+import sys
+d = sys.argv[1]
+def patch(name, old, new):
+    p = f"{d}/{name}"
+    s = open(p).read()
+    if s.count(old) != 1:
+        sys.exit(f"VARIANT=balloon: expected exactly one match in {name} for {old!r}, found {s.count(old)} (the original changed?)")
+    open(p, "w").write(s.replace(old, new))
+# 1. the module goes into the shipped module tree (the modprobe closure of this list)
+patch("guest-debian.nix", "          virtio_blk\n          button\n", "          virtio_blk\n          virtio_balloon\n          button\n")
+# 2. and is loaded at boot
+patch("guest-overlay.nix", "        > $out/etc/modules-load.d/msks-net.conf\n",
+      "        > $out/etc/modules-load.d/msks-net.conf\n"
+      "\n"
+      "      # msks-rs test variant: free-page reporting needs the balloon driver.\n"
+      "      printf '%s\\n' \\\n"
+      "        '# The virtio-balloon driver (memory returns to the host).' \\\n"
+      "        'virtio_balloon' \\\n"
+      "        > $out/etc/modules-load.d/msks-balloon.conf\n")
+# 3. another catalog name, so it never replaces the original's image
+patch("guest-debian.nix", '  imageName = "debian";\n', '  imageName = "debian-balloon";\n')
+PY
+  PY_SRC=$work
+fi
+echo "nixpkgs $NIXPKGS_REV, guest-$ARCH${VARIANT:+, variant $VARIANT}, output $IMAGE_OUT"
+echo "original at: $orig_rev"
 
 docker run --rm --name msks-build-pyimage \
   -v "$PY_SRC:/src:ro" \
