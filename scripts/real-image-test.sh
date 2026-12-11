@@ -225,6 +225,22 @@ fi
 sleep 20
 echo "PERF image-rss-cloud-hypervisor-settled-MiB=$([ -n "$CH" ] && rss_mib "$CH" || echo ?)"
 
+# Idle page-cache reclaim (images/common/etc/msks/idle-reclaim, our images only):
+# fill the cache, leave the guest idle, expect the cache back under 40 MiB and
+# the cloud-hypervisor RSS to fall with it (the balloon returns the freed pages).
+if sh_ 'test -x /etc/msks/idle-reclaim' >/dev/null 2>&1 && [ "${REAL_IMAGE_RECLAIM:-1}" = 1 ]; then
+  cache_kb() { sh_ "awk '/^Cached:/ {print \$2}' /proc/meminfo"; }
+  sh_ 'sudo -n dd if=/dev/vda of=/dev/null bs=1M count=120 2>/dev/null; true' || true
+  C0=$(cache_kb); R0=$([ -n "$CH" ] && rss_mib "$CH" || echo 0)
+  C1=$C0
+  for _ in $(seq 1 24); do sleep 10; C1=$(cache_kb); [ "$C1" -lt 40960 ] && break; done
+  sleep 20
+  R1=$([ -n "$CH" ] && rss_mib "$CH" || echo 0)
+  echo "PERF idle-reclaim cache-kB before=$C0 after=$C1; cloud-hypervisor RSS-MiB before=$R0 after=$R1"
+  [ "$C1" -lt 40960 ] || fail "idle-reclaim: the page cache is still $C1 kB after 4 minutes idle"
+  echo "ok: idle guest gave its page cache back (idle-reclaim)"
+fi
+
 step "graceful stop"
 TS=$(now)
 if ! msks stop imgtest 2>"$WORK/stop.err" | grep -q stopped; then

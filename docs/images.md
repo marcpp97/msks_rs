@@ -45,6 +45,16 @@ rootfs.
   extension that the original's importer does not know.
 - The free-page-reporting balloon is on by default (`MSKSD_BALLOON=false`
   turns it off): memory a guest frees returns to the host.
+- The page cache is never freed by the guest by itself, so our images run
+  `/etc/msks/idle-reclaim`: every 30 s, if the CPU was at most 2% busy over
+  the whole interval and the cache is over 32 MiB and has grown by 16 MiB
+  since the last drop, it does `sync; echo 1 > /proc/sys/vm/drop_caches`, and
+  the balloon hands those pages to the host. A guest doing any work is left
+  alone. Off with `msks.dropcaches=0` on the kernel cmdline (`msks create
+  --cmdline "… msks.dropcaches=0"`) or an empty `/etc/msks/no-idle-reclaim`.
+  Only our Alpine images carry it; the original's Debian/Fedora/NixOS images do
+  not. Host-side test: `scripts/idle-reclaim-test.sh`; in a real guest:
+  `scripts/real-image-test.sh` (`REAL_IMAGE_RECLAIM=0` skips it).
 
 These recipes have not been booted yet; see `PLAN-RUST.md` (phase 12) for
 what has been verified.

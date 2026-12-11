@@ -5,3 +5,4 @@ ttyS0::respawn:-/bin/sh
 ::respawn:/usr/sbin/sshd -D -e
 ::ctrlaltdel:/sbin/poweroff
 ::shutdown:/etc/msks/rc.shutdown
+::respawn:/etc/msks/idle-reclaim

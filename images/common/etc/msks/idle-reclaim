@@ -1,0 +1,39 @@
+#!/bin/sh
+# Give the page cache back to the host while the guest is idle (msks-rs).
+# With the free-page-reporting balloon, pages the guest frees are returned to
+# the host; the page cache is never freed on its own, so an idle guest keeps
+# whatever boot and the last job read. This drops it, but only when:
+#   - the CPU was at most 2% busy over the whole last interval (iowait counts
+#     as busy: a guest still doing I/O is not idle), and
+#   - the cache is over MIN_KB, and has grown by MIN_GROWTH_KB since the last
+#     drop (so an idle guest is not woken every interval for nothing).
+# Off with `msks.dropcaches=0` on the kernel cmdline (msksd: --cmdline) or an
+# empty /etc/msks/no-idle-reclaim. Never exits with work pending: it only
+# sleeps, samples /proc and writes /proc/sys/vm/drop_caches.
+INTERVAL=${MSKS_RECLAIM_INTERVAL:-30}
+MIN_KB=${MSKS_RECLAIM_MIN_KB:-32768}
+MIN_GROWTH_KB=${MSKS_RECLAIM_MIN_GROWTH_KB:-16384}
+STAMP=${MSKS_RECLAIM_ROOT:-}
+cmdline=$(cat "$STAMP/proc/cmdline" 2>/dev/null)
+case " $cmdline " in *" msks.dropcaches=0 "*) exec sleep 2147483647 ;; esac
+[ -e "$STAMP/etc/msks/no-idle-reclaim" ] && exec sleep 2147483647
+cpu() { # prints "busy total" from the aggregate cpu line
+  awk '/^cpu / { t=0; for (i=2;i<=NF;i++) t+=$i; printf "%d %d\n", t-$5, t; exit }' "$STAMP/proc/stat"
+}
+cached() { awk '/^Cached:/ { print $2; exit }' "$STAMP/proc/meminfo"; }
+last=0
+set -- $(cpu); b0=$1; t0=$2
+while :; do
+  sleep "$INTERVAL"
+  set -- $(cpu); b1=$1; t1=$2
+  db=$((b1 - b0)); dt=$((t1 - t0)); b0=$b1; t0=$t1
+  [ "$dt" -gt 0 ] || continue
+  [ $((db * 100)) -le $((dt * 2)) ] || continue        # busy: leave it alone
+  c=$(cached); [ -n "$c" ] || continue
+  [ "$c" -ge "$MIN_KB" ] || continue
+  [ $((c - last)) -ge "$MIN_GROWTH_KB" ] || continue
+  sync
+  echo 1 >"$STAMP/proc/sys/vm/drop_caches" 2>/dev/null || continue
+  last=$(cached)
+  [ -n "$last" ] || last=0
+done
