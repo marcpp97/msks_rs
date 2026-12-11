@@ -88,12 +88,16 @@ echo "== kernel and initrd"
 KVER=$(ls "$ROOT/lib/modules" | head -n1)
 cp "$ROOT/boot/vmlinuz-virt" "$W/vmlinuz"
 CFG=$ROOT/boot/config-virt
-if grep -q '^CONFIG_VIRTIO_BLK=y' "$CFG" && grep -q '^CONFIG_EXT4_FS=y' "$CFG"; then
+if [ -f "$CFG" ] && grep -q '^CONFIG_VIRTIO_BLK=y' "$CFG" && grep -q '^CONFIG_EXT4_FS=y' "$CFG"; then
   echo "kernel has virtio-blk and ext4 built in: empty initramfs (faster boot)"
   : | chroot "$ROOT" /bin/busybox cpio -o -H newc | gzip -1 > "$W/initrd"
 else
   echo "kernel needs modules to find the root: building a small initramfs"
-  chroot "$ROOT" mkinitfs -n -o /boot/initramfs-msks -F "base ext4 virtio" "$KVER"
+  chroot "$ROOT" mkinitfs -o /boot/initramfs-msks -F "base ext4 virtio" "$KVER"
+  [ -s "$ROOT/boot/initramfs-msks" ] || { echo "mkinitfs produced nothing" >&2; exit 1; }
+  chroot "$ROOT" sh -c "zcat /boot/initramfs-msks | /bin/busybox cpio -t 2>/dev/null" > "$W/initrd.list" || true
+  grep -q 'virtio_blk' "$W/initrd.list" || { echo "initramfs lacks virtio_blk" >&2; exit 1; }
+  grep -q 'ext4' "$W/initrd.list" || { echo "initramfs lacks ext4" >&2; exit 1; }
   cp "$ROOT/boot/initramfs-msks" "$W/initrd"
 fi
 # The image carries the kernel in boot/; the guest does not need its own copy.
