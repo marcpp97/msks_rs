@@ -59,9 +59,6 @@ pub struct VmmSettings {
     pub nested: bool,
     /// Free-page reporting balloon (msks-rs extension, on by default; `MSKSD_BALLOON=false` turns it off).
     pub balloon: bool,
-    /// Quiet kernel boot (`quiet loglevel=0`; msks-rs extension, on by default;
-    /// `MSKSD_KERNEL_QUIET=false` shows the kernel log again). See `spec::boot_cmdline`.
-    pub kernel_quiet: bool,
     pub virtiofsd: String,
     pub virtiofsd_as: String,
     /// Host trees a workspace may share (`MSKSD_MOUNT_HOST_ROOTS`, a
@@ -100,7 +97,6 @@ impl Default for VmmSettings {
             cloud_hypervisor: "cloud-hypervisor".into(),
             nested: false,
             balloon: true,
-            kernel_quiet: true,
             virtiofsd: "virtiofsd".into(),
             virtiofsd_as: "virtiofsd-as".into(),
             mount_host_roots: Vec::new(),
@@ -137,7 +133,6 @@ impl VmmSettings {
             cloud_hypervisor: get(env, "MSKSD_CLOUD_HYPERVISOR", &d.cloud_hypervisor),
             nested: get_bool(env, "MSKSD_NESTED", d.nested)?,
             balloon: get_bool(env, "MSKSD_BALLOON", d.balloon)?,
-            kernel_quiet: get_bool(env, "MSKSD_KERNEL_QUIET", d.kernel_quiet)?,
             virtiofsd: resolve_virtiofsd(&get(env, "MSKSD_VIRTIOFSD", &d.virtiofsd)),
             virtiofsd_as: get(env, "MSKSD_VIRTIOFSD_AS", &d.virtiofsd_as),
             mount_host_roots: match env.get("MSKSD_MOUNT_HOST_ROOTS") {

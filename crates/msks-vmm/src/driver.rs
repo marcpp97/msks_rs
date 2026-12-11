@@ -247,18 +247,7 @@ impl LocalCloudHypervisor {
         }
         let api = CloudHypervisorApi::new(sock, self.settings.request_timeout_s);
         let disks = disk_entries(&self.settings.state_dir, &spec.workspace_id);
-        let mut booted = spec.clone();
-        booted.cmdline = msks_core::spec::boot_cmdline(&spec.cmdline, self.settings.kernel_quiet);
-        let spec = &booted;
-        let cfg = vm_config(
-            spec,
-            disks,
-            Some(console),
-            nic,
-            fs,
-            self.settings.nested,
-            self.settings.balloon,
-        );
+        let cfg = vm_config(spec, disks, Some(console), nic, fs, self.settings.nested, self.settings.balloon);
         api.create(&cfg).await?;
         api.boot().await
     }

@@ -26,32 +26,6 @@ pub fn default_cmdline() -> String {
     )
 }
 
-/// The cmdline a VM boots with, given the quiet-boot setting (`MSKSD_KERNEL_QUIET`).
-///
-/// On (the default): `quiet loglevel=0` is appended unless the cmdline already
-/// says how loud the kernel is (a `quiet`, `debug` or `loglevel=` token), so an
-/// explicit choice by whoever built the image or the workspace is kept. Off:
-/// the `quiet` and `loglevel=` tokens are removed, so the kernel log shows
-/// again, also for images whose manifest ships them. Applied at every boot, so
-/// flipping the setting needs no re-create.
-pub fn boot_cmdline(cmdline: &str, quiet: bool) -> String {
-    let loud = |t: &str| t == "quiet" || t == "debug" || t.starts_with("loglevel=");
-    if quiet {
-        if cmdline.split_whitespace().any(loud) {
-            return cmdline.to_string();
-        }
-        format!("{} quiet loglevel=0", cmdline.trim_end())
-            .trim_start()
-            .to_string()
-    } else {
-        cmdline
-            .split_whitespace()
-            .filter(|t| *t != "quiet" && !t.starts_with("loglevel="))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
 /// Backend-neutral description of one workspace VM (phase-1 subset).
 ///
 /// Mounts, seed payload and consent fields arrive in later phases.
@@ -198,25 +172,5 @@ mod tests {
             serde_json::to_string(&VmStatus::Running).unwrap(),
             "\"running\""
         );
-    }
-
-    #[test]
-    fn boot_cmdline_quiet_on_and_off() {
-        let img = "console=ttyS0 root=/dev/vda rootfstype=ext4 rw";
-        assert_eq!(boot_cmdline(img, true), format!("{img} quiet loglevel=0"));
-        assert_eq!(boot_cmdline(img, false), img);
-        let ours = "console=ttyS0 root=/dev/vda rw quiet loglevel=0";
-        assert_eq!(boot_cmdline(ours, true), ours);
-        assert_eq!(boot_cmdline(ours, false), "console=ttyS0 root=/dev/vda rw");
-        // an explicit loglevel or debug is the operator's call
-        assert_eq!(
-            boot_cmdline("root=/dev/vda loglevel=7", true),
-            "root=/dev/vda loglevel=7"
-        );
-        assert_eq!(
-            boot_cmdline("root=/dev/vda debug", true),
-            "root=/dev/vda debug"
-        );
-        assert_eq!(boot_cmdline("", true), "quiet loglevel=0");
     }
 }

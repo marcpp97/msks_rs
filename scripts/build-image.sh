@@ -18,7 +18,7 @@ set -euo pipefail
 ALPINE_BRANCH=v3.22
 ALPINE_URL=https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/releases/x86_64/alpine-minirootfs-3.22.8-x86_64.tar.gz
 ALPINE_SHA256=2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5
-CMDLINE_DEFAULT='console=ttyS0 root=/dev/vda rw rootfstype=ext4 quiet loglevel=0'
+CMDLINE_DEFAULT='console=ttyS0 root=/dev/vda rw rootfstype=ext4'
 
 if [ "${1:-}" != "--inner" ]; then
   recipe=${1:?usage: scripts/build-image.sh <recipe: base|dev>}
