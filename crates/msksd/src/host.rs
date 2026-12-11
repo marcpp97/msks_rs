@@ -40,6 +40,11 @@ pub trait Host {
     fn exists(&self, path: &str) -> bool;
     fn read(&self, path: &str) -> Option<String>;
     fn is_socket(&self, path: &str) -> bool;
+    /// Whether looking at `path` fails with "permission denied" (its
+    /// directory is closed to this account), as opposed to being absent.
+    fn path_denied(&self, _path: &str) -> bool {
+        false
+    }
     /// Whether the invoking account holds `group` (root passes).
     fn in_group(&self, group: &str) -> Option<bool>;
     fn unit_active(&self) -> Option<bool>;
@@ -95,6 +100,10 @@ impl Host for RealHost {
         std::fs::symlink_metadata(path)
             .map(|m| m.file_type().is_socket())
             .unwrap_or(false)
+    }
+    fn path_denied(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
     }
     fn in_group(&self, group: &str) -> Option<bool> {
         // SAFETY: plain libc identity queries.
@@ -326,6 +335,16 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
     });
     rows.push(if h.is_socket(SOCKET_PATH) {
         row("shared-socket", Level::Ok, SOCKET_PATH, vec![])
+    } else if h.path_denied(SOCKET_PATH) {
+        let dir = SOCKET_PATH.rsplit_once('/').map_or("/", |(d, _)| d);
+        row(
+            "shared-socket",
+            Level::Warn,
+            format!("permission denied in {dir} (session without the `{ACCESS_GROUP}` group?)"),
+            vec![format!(
+                "sudo usermod -aG {ACCESS_GROUP} $USER, then log in again (or run `newgrp {ACCESS_GROUP}`); the daemon itself may be fine"
+            )],
+        )
     } else {
         row(
             "shared-socket",

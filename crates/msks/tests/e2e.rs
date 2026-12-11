@@ -2583,3 +2583,36 @@ fn suspend_and_resume_through_snapshot() {
     api(dir, "POST", &url("stop"), None);
     let _ = Command::new("pkill").args(["-x", "fake-ch"]).status();
 }
+
+#[test]
+fn image_import_streams_a_local_file_with_name_and_version() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let img = make_image(dir, "streamed", "1.0");
+    let (ok, out, err) = run(&[
+        "image",
+        "import",
+        img.to_str().unwrap(),
+        "--name",
+        "renamed",
+        "--version",
+        "2.5",
+    ]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["name"], "renamed", "{out}");
+    assert_eq!(v["version"], "2.5", "{out}");
+    // The upload leaves no scratch copy behind.
+    let inc = dir.join("images/incoming");
+    assert!(
+        !inc.exists() || std::fs::read_dir(&inc).unwrap().next().is_none(),
+        "{inc:?}"
+    );
+    // A file that is not an image is a 400 about the archive, not about a path.
+    let junk = dir.join("junk.tar");
+    std::fs::write(&junk, b"not an archive").unwrap();
+    let (ok, _, err) = run(&["image", "import", junk.to_str().unwrap()]);
+    assert!(!ok && err.contains("400"), "{err}");
+}

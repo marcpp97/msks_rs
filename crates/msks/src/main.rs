@@ -681,6 +681,18 @@ async fn volume(c: &Client, kind: &str, vc: &VolCmd) -> Result<()> {
     Ok(())
 }
 
+/// Percent-encode a query value.
+fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 fn expand_home(p: &str) -> String {
     match (p.strip_prefix('~'), std::env::var("HOME")) {
         (Some(rest), Ok(h)) if rest.is_empty() || rest.starts_with('/') => format!("{h}{rest}"),
@@ -1197,6 +1209,36 @@ async fn run(mut cli: Cli) -> Result<()> {
                 version,
                 sha256,
             } => {
+                // A local file is streamed by the client: the daemon runs as
+                // its own account and often cannot enter the user's home.
+                let is_url = source.starts_with("http://") || source.starts_with("https://");
+                if !is_url {
+                    if let Ok(f) = tokio::fs::File::open(&source).await
+                        && let Ok(meta) = f.metadata().await
+                        && meta.is_file()
+                    {
+                        let mut qs = vec![];
+                        for (k, v) in [("name", &name), ("version", &version)] {
+                            if let Some(v) = v {
+                                qs.push(format!("{k}={}", pct(v)));
+                            }
+                        }
+                        let path = if qs.is_empty() {
+                            "/api/v1/images/upload".to_string()
+                        } else {
+                            format!("/api/v1/images/upload?{}", qs.join("&"))
+                        };
+                        let (status, v) = c.upload_as(Method::POST, &path, f, meta.len()).await?;
+                        if status < 400 {
+                            tabular::print(&v, as_json())?;
+                            return Ok(());
+                        }
+                        // An older daemon has no upload route: use the path.
+                        if status != 404 && status != 405 {
+                            bail!("{status}: {}", v["detail"].as_str().unwrap_or("no detail"));
+                        }
+                    }
+                }
                 let mut m = serde_json::Map::new();
                 m.insert("source".into(), source.into());
                 opt(&mut m, "sha256", sha256);

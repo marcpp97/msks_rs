@@ -617,10 +617,33 @@ fn extract_layer(archive_path: &Path, layer: &str, staging: &Path) -> Result<Val
     validate_manifest(&fs::read(staging.join("image.json"))?)
 }
 
+/// Why `path` is not a readable file, for the daemon's own account: a
+/// directory it cannot enter is "permission denied", not "no such file".
+pub fn unreachable_reason(path: &Path) -> String {
+    let chain: Vec<&Path> = path.ancestors().collect::<Vec<_>>().into_iter().rev().collect();
+    for w in chain.windows(2) {
+        if let Err(e) = fs::metadata(w[1])
+            && e.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            return format!(
+                "the daemon (user msksd) cannot read {}: permission denied in {}; copy the file to /var/tmp or similar, or import it with the msks client (it streams local files)",
+                path.display(),
+                w[0].display()
+            );
+        }
+    }
+    if path.is_file() {
+        return format!(
+            "the daemon (user msksd) cannot read {}: permission denied on the file; copy it to /var/tmp or similar",
+            path.display()
+        );
+    }
+    format!("no such image archive: {}", path.display())
+}
+
 /// Copy `src` to `dst` while hashing it.
 fn copy_hashing(src: &Path, dst: &Path) -> Result<String, ImageError> {
-    let mut r = fs::File::open(src)
-        .map_err(|_| ImageError::Invalid(format!("no such image archive: {}", src.display())))?;
+    let mut r = fs::File::open(src).map_err(|_| ImageError::Invalid(unreachable_reason(src)))?;
     let mut w = fs::File::create(dst)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -644,7 +667,7 @@ pub fn import_archive(
     version: Option<&str>,
 ) -> Result<ImageRecord, ImageError> {
     if !path.is_file() {
-        return bad(format!("no such image archive: {}", path.display()));
+        return bad(unreachable_reason(path));
     }
     let root = images_dir(state_dir);
     fs::create_dir_all(&root)?;
@@ -850,6 +873,22 @@ mod tests {
         assert!(matches!(c, ImageError::Collision(_)));
         remove(&r.hash, &st);
         assert!(resolve(&r.hash, &st).unwrap().is_none());
+    }
+
+    #[test]
+    fn unreadable_directory_is_named_not_reported_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let locked = d.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("x.tar"), b"x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let msg = unreachable_reason(&locked.join("x.tar"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(msg.contains("permission denied in"), "{msg}");
+        assert!(msg.contains("locked"), "{msg}");
+        let missing = unreachable_reason(&d.path().join("nope.tar"));
+        assert!(missing.starts_with("no such image archive"), "{missing}");
     }
 
     #[test]

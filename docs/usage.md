@@ -75,6 +75,22 @@ after 15 s, and this client starts fast enough to hit that. So `msks ssh`:
 Only "Permission denied" counts: a refused connection, a timeout or a remote
 command's own failure is never retried. `msks rsync` is not paced.
 
+## Which paths the daemon opens (and which the client does)
+
+The daemon runs as its own account (`msksd`), which usually cannot enter your home
+directory. So:
+
+| Command | Who opens the file |
+|---|---|
+| `msks image import <file>` | the **client** streams it (`POST /api/v1/images/upload`); works from any folder. A URL is fetched by the daemon. An old daemon without the route gets the path instead. |
+| `msks home/root import`, `export` | the client streams the body (as in the original) |
+| `msks workspace export/import` (bundles) | the client |
+| `create --kernel/--rootfs <path>` | the **daemon**: the path must be readable by `msksd` (prefer `--image`) |
+| `--share host:guest` | virtiofsd runs as the workspace owner, so your own permissions apply; the daemon only checks the path exists |
+
+When the daemon cannot read a path, the error says so ("the daemon (user msksd) cannot
+read X: permission denied in DIR") instead of "no such file".
+
 ## Configuration
 
 Precedence: environment (`MSKSD_*`) > `/etc/msks/msksd.yaml` (or

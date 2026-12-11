@@ -20,6 +20,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/storage", get(get_storage))
         .route("/api/v1/images", get(list_images).post(import_image))
+        .route("/api/v1/images/upload", post(upload_image))
         .route(
             "/api/v1/images/default",
             post(set_default).delete(unset_default),
@@ -139,6 +140,68 @@ async fn import_image(
     if let Some(p) = downloaded {
         let _ = std::fs::remove_file(p);
     }
+    res
+}
+
+#[derive(Deserialize, Default)]
+struct UploadQuery {
+    name: Option<String>,
+    version: Option<String>,
+}
+
+/// `POST /api/v1/images/upload?name=&version=`: the archive is the request
+/// body. Lets a client import a file the daemon's own account cannot reach
+/// (a 0700 home directory): the client opens it, the daemon never sees a path.
+async fn upload_image(
+    State(st): Shared,
+    _c: Caller,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
+    req: axum::extract::Request,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    use http_body_util::BodyExt;
+    use tokio::io::AsyncWriteExt;
+    let incoming: u64 = req
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if let Some(msg) = msks_images::storage::floor_refusal(
+        &st.vmm.state_dir,
+        st.vmm.storage_floor_mib,
+        "importing images",
+        incoming * 2,
+    ) {
+        return Err(ApiError::new(StatusCode::INSUFFICIENT_STORAGE, msg));
+    }
+    let dir = msks_images::images_dir(&st.vmm.state_dir).join("incoming");
+    std::fs::create_dir_all(&dir).map_err(ApiError::internal)?;
+    let scratch = dir.join(format!("upload-{}-{:x}.tar", std::process::id(), {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    }));
+    let written = async {
+        let mut f = tokio::fs::File::create(&scratch)
+            .await
+            .map_err(ApiError::internal)?;
+        let mut body = req.into_body();
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+            if let Ok(d) = frame.into_data() {
+                f.write_all(&d).await.map_err(ApiError::internal)?;
+            }
+        }
+        f.flush().await.map_err(ApiError::internal)
+    }
+    .await;
+    let res = match written {
+        Ok(()) => import_path(&st, scratch.clone(), q.name, q.version).await,
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&scratch);
     res
 }
 

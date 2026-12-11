@@ -228,6 +228,17 @@ impl Client {
         file: tokio::fs::File,
         len: u64,
     ) -> Result<(u16, Value)> {
+        self.upload_as(Method::PUT, path, file, len).await
+    }
+
+    /// Stream a local file as the request body with the given method.
+    pub async fn upload_as(
+        &self,
+        method: Method,
+        path: &str,
+        file: tokio::fs::File,
+        len: u64,
+    ) -> Result<(u16, Value)> {
         use futures_util::stream;
         use http_body_util::StreamBody;
         use hyper::body::Frame;
@@ -238,7 +249,7 @@ impl Client {
             let _ = conn.await;
         });
         let mut rb = Request::builder()
-            .method(Method::PUT)
+            .method(method)
             .uri(path)
             .header("host", host)
             .header("content-type", "application/octet-stream")
