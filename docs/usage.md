@@ -79,6 +79,7 @@ is in `crates/msks-core/src/settings.rs`. Common ones:
 | `MSKSD_TLS_CERT`, `MSKSD_TLS_KEY` | HTTPS for the TCP listener |
 | `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD`, `MSKSD_QEMU_IMG` | tool paths |
 | `MSKSD_BALLOON` | `true` by default: the guest returns freed RAM to the host (set `false` to turn off) |
+| `MSKSD_BALLOON_GRACE_S` | `60`: seconds after boot before the daemon warns that the guest never bound `virtio_balloon` (see below) |
 | `MSKSD_ROOT_MIB`, `MSKSD_HOME_MIB` | default disk sizes |
 | `MSKSD_EGRESS_MODE`, `MSKSD_EGRESS_LEASE_S` | egress defaults |
 | `MSKSD_LLM_PORT`, `MSKSD_LLM_MODELS` | LLM proxy |
@@ -116,3 +117,17 @@ what was not. In short: unit and end-to-end tests with a fake cloud-hypervisor
 pass, and the real-VM script passes except the virtiofs step (skipped without
 virtiofsd). Not verified: the privileged `virtiofsd-as` path, NixOS, and the
 original's own Python test-suite against this daemon.
+
+## Balloon warning
+
+With `MSKSD_BALLOON` the VM has a virtio-balloon with free-page reporting, but memory only
+returns to the host if the guest kernel binds the `virtio_balloon` driver. After each boot
+the daemon asks cloud-hypervisor (`GET vm.balloon-stats`: it answers 500 "feature was not
+negotiated" until a guest driver binds the device). No ssh, nothing runs in the guest. If the
+driver is still absent `MSKSD_BALLOON_GRACE_S` seconds after boot, the daemon logs a warning
+and the workspace row gets a `warnings` field; `msks ls` and the other commands that show the
+row print `warning: <name>: ...` on stderr (`--json` keeps the field). The warning disappears
+when the workspace stops, or if the driver binds late. Fix: put the `virtio_balloon` module in
+the image and load it at boot (see `docs/images.md`), or set `MSKSD_BALLOON=false`. The
+daemon does not touch the image. A daemon restarted while a workspace runs does not re-check
+until that workspace is restarted.

@@ -59,6 +59,9 @@ pub struct VmmSettings {
     pub nested: bool,
     /// Free-page reporting balloon (msks-rs extension, on by default; `MSKSD_BALLOON=false` turns it off).
     pub balloon: bool,
+    /// How long after boot the daemon waits for the guest to bind the balloon driver
+    /// before it warns (`MSKSD_BALLOON_GRACE_S`).
+    pub balloon_grace_s: f64,
     pub virtiofsd: String,
     pub virtiofsd_as: String,
     /// Host trees a workspace may share (`MSKSD_MOUNT_HOST_ROOTS`, a
@@ -97,6 +100,7 @@ impl Default for VmmSettings {
             cloud_hypervisor: "cloud-hypervisor".into(),
             nested: false,
             balloon: true,
+            balloon_grace_s: 60.0,
             virtiofsd: "virtiofsd".into(),
             virtiofsd_as: "virtiofsd-as".into(),
             mount_host_roots: Vec::new(),
@@ -133,6 +137,7 @@ impl VmmSettings {
             cloud_hypervisor: get(env, "MSKSD_CLOUD_HYPERVISOR", &d.cloud_hypervisor),
             nested: get_bool(env, "MSKSD_NESTED", d.nested)?,
             balloon: get_bool(env, "MSKSD_BALLOON", d.balloon)?,
+            balloon_grace_s: get_f64(env, "MSKSD_BALLOON_GRACE_S", d.balloon_grace_s)?,
             virtiofsd: resolve_virtiofsd(&get(env, "MSKSD_VIRTIOFSD", &d.virtiofsd)),
             virtiofsd_as: get(env, "MSKSD_VIRTIOFSD_AS", &d.virtiofsd_as),
             mount_host_roots: match env.get("MSKSD_MOUNT_HOST_ROOTS") {

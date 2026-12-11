@@ -44,7 +44,11 @@ rootfs.
   parts are skipped. Such images declare `"provisioner": "script"`, a msks-rs
   extension that the original's importer does not know.
 - The free-page-reporting balloon is on by default (`MSKSD_BALLOON=false`
-  turns it off): memory a guest frees returns to the host.
+  turns it off): memory a guest frees returns to the host, **if the image's
+  kernel has the `virtio_balloon` driver** (module loaded at boot, or built in).
+  The original's Debian image has `CONFIG_VIRTIO_BALLOON=m` but ships no module,
+  so there the balloon does nothing; the daemon warns about it (`docs/usage.md`,
+  «Balloon warning»).
 - The page cache is never freed by the guest by itself, so our images run
   `/etc/msks/idle-reclaim`: every 30 s, if the CPU was at most 2% busy over
   the whole interval and the cache is over 32 MiB and has grown by 16 MiB

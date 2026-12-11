@@ -2178,6 +2178,98 @@ fn parity_api_create_records_egress_user_and_user_data() {
     assert_eq!(c, 422);
 }
 
+/// Start a workspace, then poll its row until `warnings` shows (or `secs` pass).
+fn warnings_after_start(d: &Daemon, name: &str, secs: u64) -> (String, Option<serde_json::Value>) {
+    let id = plain_workspace(d.dir.path(), name, false);
+    let (c, _) = api(
+        d.dir.path(),
+        "POST",
+        &format!("/api/v1/workspaces/{id}/start"),
+        None,
+    );
+    assert_eq!(c, 200);
+    let t = Instant::now();
+    loop {
+        let (_, v) = api(
+            d.dir.path(),
+            "GET",
+            &format!("/api/v1/workspaces/{id}"),
+            None,
+        );
+        if v.get("warnings").is_some() || t.elapsed() > Duration::from_secs(secs) {
+            return (id, v.get("warnings").cloned());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn balloon_warns_when_the_guest_never_binds_the_driver() {
+    let d = start_env(&[
+        ("MSKSD_BALLOON_GRACE_S", "1".into()),
+        ("FAKE_CH_BALLOON", "nodriver".into()),
+    ]);
+    let (id, w) = warnings_after_start(&d, "nb1", 10);
+    let w = w.expect("a warning after the grace period");
+    assert!(w[0].as_str().unwrap().contains("virtio_balloon"), "{w}");
+    let url = format!("unix://{}", d.dir.path().join("s.sock").display());
+    let (ok, out, err) = msks_text(&url, None, None, &["ls"]);
+    assert!(
+        ok && err.contains("warning: nb1:") && err.contains("virtio_balloon"),
+        "{err}"
+    );
+    assert!(!out.contains("virtio_balloon"), "{out}");
+    let (ok, _, err) = msks_text(&url, None, None, &["info", &id]);
+    assert!(ok && err.contains("warning: nb1:"), "{err}");
+    // JSON keeps the field and prints no warning line.
+    let (ok, out, err) = msks_text(&url, None, None, &["--json", "info", &id]);
+    assert!(
+        ok && out.contains("\"warnings\"") && !err.contains("warning:"),
+        "{out}{err}"
+    );
+    // Stopping the workspace clears it.
+    let (c, _) = api(
+        d.dir.path(),
+        "POST",
+        &format!("/api/v1/workspaces/{id}/stop"),
+        None,
+    );
+    assert_eq!(c, 200);
+    let (_, v) = api(
+        d.dir.path(),
+        "GET",
+        &format!("/api/v1/workspaces/{id}"),
+        None,
+    );
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+#[test]
+fn balloon_does_not_warn_while_the_guest_is_still_booting() {
+    // The driver binds on the 3rd probe, inside the 3 s grace period.
+    let d = start_env(&[
+        ("MSKSD_BALLOON_GRACE_S", "3".into()),
+        ("FAKE_CH_BALLOON", "late:2".into()),
+    ]);
+    let (_, w) = warnings_after_start(&d, "nb2", 6);
+    assert!(w.is_none(), "{w:?}");
+}
+
+#[test]
+fn balloon_does_not_warn_when_the_driver_is_bound_or_the_balloon_is_off() {
+    let d = start_env(&[("MSKSD_BALLOON_GRACE_S", "1".into())]);
+    let (_, w) = warnings_after_start(&d, "nb3", 3);
+    assert!(w.is_none(), "{w:?}");
+    drop(d);
+    let d = start_env(&[
+        ("MSKSD_BALLOON", "false".into()),
+        ("MSKSD_BALLOON_GRACE_S", "1".into()),
+        ("FAKE_CH_BALLOON", "nodriver".into()),
+    ]);
+    let (_, w) = warnings_after_start(&d, "nb4", 3);
+    assert!(w.is_none(), "{w:?}");
+}
+
 #[test]
 fn answers_are_tables_by_default_and_json_with_the_flag() {
     let d = start();

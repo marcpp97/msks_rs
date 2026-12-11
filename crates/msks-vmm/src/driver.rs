@@ -33,6 +33,7 @@ pub struct LocalCloudHypervisor {
     locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     children: std::sync::Mutex<HashMap<String, Child>>,
     net: Option<Arc<msks_net::manager::NetManager>>,
+    balloon: crate::balloon::Registry,
 }
 
 impl LocalCloudHypervisor {
@@ -42,6 +43,7 @@ impl LocalCloudHypervisor {
             locks: Default::default(),
             children: Default::default(),
             net: None,
+            balloon: Default::default(),
         }
     }
 
@@ -247,9 +249,32 @@ impl LocalCloudHypervisor {
         }
         let api = CloudHypervisorApi::new(sock, self.settings.request_timeout_s);
         let disks = disk_entries(&self.settings.state_dir, &spec.workspace_id);
-        let cfg = vm_config(spec, disks, Some(console), nic, fs, self.settings.nested, self.settings.balloon);
+        let cfg = vm_config(
+            spec,
+            disks,
+            Some(console),
+            nic,
+            fs,
+            self.settings.nested,
+            self.settings.balloon,
+        );
         api.create(&cfg).await?;
-        api.boot().await
+        api.boot().await?;
+        if self.settings.balloon {
+            self.balloon.watch(
+                &spec.workspace_id,
+                sock.to_path_buf(),
+                self.settings.request_timeout_s,
+                Duration::from_secs_f64(self.settings.balloon_grace_s.max(0.0)),
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the guest of a running workspace uses its balloon
+    /// (`None`: balloon off, not watched, or the VM is not running).
+    pub fn balloon_status(&self, id: &str) -> Option<crate::balloon::BalloonStatus> {
+        self.balloon.get(id)
     }
 
     /// Whether a VMM for this workspace looks alive.
@@ -408,6 +433,7 @@ impl LocalCloudHypervisor {
     }
 
     async fn clear_runtime(&self, id: &str) {
+        self.balloon.clear(id);
         self.net_detach(id).await;
         crate::fsproc::stop_shares(&paths::vm_dir(&self.settings.state_dir, id)).await;
         for p in [

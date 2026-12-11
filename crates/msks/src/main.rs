@@ -992,6 +992,9 @@ async fn run(cli: Cli) -> Result<()> {
             for w in v.as_array().into_iter().flatten() {
                 let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
                 println!("{:<24} {:<10} {}", s("name"), s("status"), s("id"));
+                for line in w["warnings"].as_array().into_iter().flatten() {
+                    eprintln!("warning: {}: {}", s("name"), line.as_str().unwrap_or(""));
+                }
             }
             if let Ok(expected) = std::env::var("MSKSC_EXPECTED_IMAGE")
                 && !expected.is_empty()
@@ -1136,8 +1139,29 @@ async fn run(cli: Cli) -> Result<()> {
             }
         },
     };
+    let mut out = out;
+    if !as_json() {
+        split_warnings(&mut out);
+    }
     tabular::print(&out, as_json())?;
     Ok(())
+}
+
+/// Daemon warnings on a workspace row (`warnings`, a msks-rs extension) go to
+/// stderr as `warning: ...` lines instead of a table row. JSON keeps them.
+fn split_warnings(v: &mut Value) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(split_warnings),
+        Value::Object(o) => {
+            if let Some(Value::Array(w)) = o.remove("warnings") {
+                let who = o.get("name").and_then(Value::as_str).unwrap_or("workspace");
+                for line in w.iter().filter_map(Value::as_str) {
+                    eprintln!("warning: {who}: {line}");
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn events(c: &Client, count: Option<usize>) -> Result<()> {

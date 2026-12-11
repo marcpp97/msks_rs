@@ -589,6 +589,10 @@ async fn create_workspace(
 pub(crate) fn ws_json(st: &AppState, w: &Workspace) -> Value {
     let mut v = serde_json::to_value(w).unwrap_or(Value::Null);
     v["mount_issues"] = Value::Array(mount_plan(st, w).issues.iter().map(|i| i.row()).collect());
+    // msks-rs extension: present only while there is something to warn about.
+    if st.driver.balloon_status(&w.id) == Some(msks_vmm::balloon::BalloonStatus::NoDriver) {
+        v["warnings"] = serde_json::json!([msks_vmm::balloon::NO_DRIVER_WARNING]);
+    }
     v
 }
 

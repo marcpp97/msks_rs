@@ -54,7 +54,7 @@ Status is "ported" (there is Rust code for the area), "partly", "no".
 
 Upstream proxy, image import by URL, bidirectional LLM translation
 (Anthropic and OpenAI-compatible), HTTP allow/deny/header rules, memory
-balloon on by default, the `script` image provider, `msks create --cmdline`.
+balloon on by default (with a warning when the guest has no `virtio_balloon`: a `warnings` field on the workspace row), the `script` image provider, `msks create --cmdline`.
 See [architecture](architecture.md).
 
 ## Out of scope

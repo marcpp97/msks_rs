@@ -10,6 +10,7 @@ use tokio::net::{UnixListener, UnixStream};
 struct State {
     state: &'static str,
     ignore_power: bool,
+    stats_calls: u32,
 }
 
 #[tokio::main]
@@ -28,6 +29,7 @@ async fn main() {
     let st = Arc::new(Mutex::new(State {
         state: "Created",
         ignore_power,
+        stats_calls: 0,
     }));
     loop {
         let Ok((conn, _)) = listener.accept().await else {
@@ -121,6 +123,30 @@ fn route(method: &str, path: &str, body: &[u8], st: &Arc<Mutex<State>>) -> (u16,
                 });
             }
             (204, String::new())
+        }
+        ("GET", "/api/v1/vm.balloon-stats") => {
+            // FAKE_CH_BALLOON=nodriver: the guest never bound virtio_balloon;
+            // late:<n>: it does after n calls; anything else: it did.
+            let mode = std::env::var("FAKE_CH_BALLOON").unwrap_or_default();
+            let n = {
+                let mut g = st.lock().unwrap();
+                g.stats_calls += 1;
+                g.stats_calls
+            };
+            let late = mode
+                .strip_prefix("late:")
+                .and_then(|v| v.parse::<u32>().ok());
+            if mode == "nodriver" || late.is_some_and(|l| n <= l) {
+                (
+                    500,
+                    "{\"error\":\"Balloon statistics feature was not negotiated\"}".into(),
+                )
+            } else {
+                (
+                    200,
+                    "{\"balloon_actual\":0,\"last_update\":0,\"stats\":{}}".into(),
+                )
+            }
         }
         ("PUT", "/api/v1/vm.shutdown") => {
             st.lock().unwrap().state = "Shutdown";

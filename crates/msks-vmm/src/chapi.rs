@@ -41,6 +41,14 @@ impl CloudHypervisorApi {
         Ok(v.unwrap_or(Value::Null))
     }
 
+    /// `GET vm.balloon-stats`: 200 once the guest driver negotiated the
+    /// statistics queue; 500 "feature was not negotiated" while no guest
+    /// driver is bound to the balloon device.
+    pub async fn balloon_stats(&self) -> Result<Value> {
+        let v = self.request("GET", "vm.balloon-stats", None).await?;
+        Ok(v.unwrap_or(Value::Null))
+    }
+
     /// Press the guest's power button (clean shutdown; `vm.shutdown` is hard).
     pub async fn power_button(&self) -> Result<()> {
         self.request("PUT", "vm.power-button", None)
