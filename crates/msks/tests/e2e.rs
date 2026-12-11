@@ -2413,3 +2413,49 @@ fn sbx_verbs_prune_df_and_argument_checks() {
     let (ok, _, err) = run(&["run", "nosuchagent"]);
     assert!(!ok && err.contains("unknown agent"), "{err}");
 }
+
+#[test]
+fn run_mints_one_sentinel_per_workspace_and_reuses_it() {
+    let d = start();
+    let dir = d.dir.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let (k, r) = base_files(dir);
+    let body = format!(r#"{{"name":"shell-proj","kernel":"{k}","rootfs":"{r}","ssh_pubkey":"{PUBKEY}"}}"#);
+    let (c, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
+    assert_eq!(c, 201, "{v}");
+    let wid = v["id"].as_str().unwrap().to_string();
+    let cfg = dir.join("cfg");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(["--json", "run", "shell", "--detach"])
+            .arg(&proj)
+            .env("MSKSC_URL", format!("https://127.0.0.1:{}", d.port))
+            .env("MSKSC_TOKEN", "boot-token")
+            .env("MSKSC_CAFILE", dir.join("msks-ca.pem"))
+            .env("XDG_CONFIG_HOME", &cfg)
+            .env("ANTHROPIC_API_KEY", "sk-ant-real")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("GH_TOKEN")
+            .env_remove("GEMINI_API_KEY")
+            .output()
+            .unwrap()
+    };
+    let o = run();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(!err.contains("warning"), "{err}");
+    let cache: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(cfg.join("msks/sentinels.json")).unwrap()).unwrap();
+    let sentinel = cache[format!("{wid}/anthropic")].as_str().unwrap().to_string();
+    assert!(sentinel.starts_with("mskssec1_"), "{sentinel}");
+    assert!(!std::fs::read_to_string(cfg.join("msks/sentinels.json")).unwrap().contains("sk-ant-real"));
+    // Second run: the cache answers; no second mint, so no "already has" warning.
+    let o = run();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && !err.contains("warning"), "{err}");
+    let (c, rows) = api(dir, "GET", "/api/v1/secrets", None);
+    assert_eq!(c, 200);
+    let n = rows.as_array().unwrap().iter().filter(|r| r["name"] == "anthropic").count();
+    assert_eq!(n, 1, "{rows}");
+}
