@@ -98,7 +98,7 @@ echo "== a normal launch as uid 5000"
 launch sock3 5000 --fd 3 -- --socket-path=/tmp/x.sock --shared-dir=/home/alice --sandbox=none && rc=0 || rc=$?
 echo "exit=$rc"; cat /tmp/fake.out 2>/dev/null || true
 [ -f /tmp/fake.out ] || bad "the target virtiofsd did not run"
-grep -q '^uid=5000 euid=5000 gid=5000 groups=\[5000\]' /tmp/fake.out && ok "uid, gid and no other groups" || bad "ids/groups: $(head -n1 /tmp/fake.out)"
+grep -q '^uid=5000 euid=5000 gid=5000 groups=\[\]$' /tmp/fake.out && ok "uid, gid and no supplementary groups" || bad "ids/groups: $(head -n1 /tmp/fake.out)"
 grep -q '^Groups:\s*$' /tmp/fake.out && ok "no supplementary groups" || bad "supplementary groups left"
 grep -q '^CapEff:\s*0000000000000000' /tmp/fake.out && grep -q '^CapBnd:\s*0000000000000000' /tmp/fake.out && grep -q '^CapPrm:\s*0000000000000000' /tmp/fake.out && ok "capabilities dropped (eff, prm, bnd)" || bad "capabilities remain"
 grep -q '^NoNewPrivs:\s*1' /tmp/fake.out && ok "no_new_privs" || bad "no_new_privs not set"

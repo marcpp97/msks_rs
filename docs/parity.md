@@ -46,7 +46,7 @@ Status is "ported" (there is Rust code for the area), "partly", "no".
 | `client_*` (cli, config, ssh, rsync, proxies, forward, console, sshsessions, transfer, unlock, tabular) | mostly ported; `client_bridge`, `client_dictate`, `client_screenshot`, `client_tabular` no |
 | `bridge`, `bridge_api`, `gui_bridge` | no, on purpose (see above) |
 | `gui_*` (≈45 files), `tui_*`, `main_tui` | partly: the GUI has the main views (workspaces, images, secrets, egress, terminal, console); dictation, shortcuts and many panels are not ported |
-| `hostsetup`, `hostsetup_fedora`, `doctor` | ported as `msksd setup` and `msksd doctor`; Fedora not tested |
+| `hostsetup`, `hostsetup_fedora`, `doctor` | ported as `msksd setup` and `msksd doctor`; Fedora 45 build, tests, setup staging and doctor pass in a container (not on a real Fedora host) |
 | `hostsetup_macos*` | no, out of scope |
 | `release_scripts`, `cut_release`, `pkg_mirror`, `ty_gate`, `render_docs_screens`, `devenv.lock` | no, packaging and repo tooling of the original |
 
@@ -63,5 +63,4 @@ macOS, the embedded mitmproxy (replaced by the Rust interceptor), dictation.
 
 ## Not verified
 
-Root paths (`virtiofsd-as`), KVM boots of the built images, Fedora and
-NixOS. Real-VM results are in `PLAN-RUST.md`.
+Virtiofs shares in a guest (the test container cannot unshare namespaces), `virtiofsd-as` on a real host, a NixOS machine (the module evaluates and `virtiofsd-as` builds with Nix; nothing booted), and the boot pass of `image check`. `virtiofsd-as` as root in a container, Fedora in a container and Nix evaluation are checked. Real-VM results are in `PLAN-RUST.md`.

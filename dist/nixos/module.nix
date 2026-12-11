@@ -1,4 +1,4 @@
-# NixOS module for msksd. UNTESTED: written without a Nix toolchain.
+# NixOS module for msksd. Evaluates and builds virtiofsd-as in a container (nixos/nix); never booted on a real NixOS machine.
 # Usage: imports = [ ./module.nix ]; services.msksd = { enable = true; package = ...; uplink = "eno1"; };
 { config, lib, pkgs, ... }:
 let

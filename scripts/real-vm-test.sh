@@ -392,7 +392,15 @@ if ! virtiofsd --version 2>/dev/null | grep -Eq "$VFS_RE"; then
 fi
 if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
   mkdir -p "$WORK/share"; echo shared-from-host >"$WORK/share/hello"; chmod -R a+rX "$WORK/share"
-  SHARE_OK=1
+  # msksd runs as root here, so virtiofsd gets --sandbox namespace (as in the original;
+  # there is no option to choose another). That needs unshare(2) of mount/pid
+  # namespaces, which Docker's default profile denies without CAP_SYS_ADMIN. We do
+  # not add privileges to the container: without it the share is skipped.
+  if unshare -m -p -f true 2>/dev/null; then
+    SHARE_OK=1
+  else
+    skip virtiofs "virtiofsd $(virtiofsd --version 2>&1 | head -n1) is installed, but this container cannot unshare namespaces (no CAP_SYS_ADMIN); its namespace sandbox stays untested"
+  fi
 else
   skip virtiofs "no virtiofsd >= 1.13 in this container ($(virtiofsd --version 2>&1 | head -n1))"
 fi
