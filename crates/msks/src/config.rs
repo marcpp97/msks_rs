@@ -179,6 +179,9 @@ pub fn resolve(
         get("identity_file").map(|s| expand(&s)),
     );
     put("MSKSC_STATE_DIR", get("state_dir").map(|s| expand(&s)));
+    put("MSKSC_PUBKEY_FILE", get("pubkey_file").map(|s| expand(&s)));
+    put("MSKSC_CACHE_DIR", get("cache_dir").map(|s| expand(&s)));
+    put("MSKSC_EXPECTED_IMAGE", get("expected_image"));
     put("MSKSC_SSH_OPTIONS", get("ssh_options"));
     Ok(out)
 }

@@ -26,7 +26,7 @@ Not done yet:
 - `image check` boot pass (the guest contract needs KVM and the original composes the whole server)
 - `screenshot`
 - Human-readable output: only `ls` is a table (`--json` gives JSON); the other commands print JSON
-- Config keys `expected_image`, `cache_dir`, `pubkey_file` are accepted but unused.
+- Config keys: `pubkey_file` (default key of `msks create`; also the `.pub` of `identity_file`, or `ssh-keygen -y`) and `cache_dir` (known_hosts cache) now take effect; `expected_image` is exported as `MSKSC_EXPECTED_IMAGE` but nothing compares it yet. `msks create` without a key still sends none (the original refuses).
 
 ## The original's test files, by area
 

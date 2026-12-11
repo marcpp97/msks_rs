@@ -54,7 +54,12 @@ pub fn command_start(args: &[String]) -> Option<usize> {
     None
 }
 
-fn cache_root() -> PathBuf {
+pub fn cache_root() -> PathBuf {
+    if let Ok(x) = std::env::var("MSKSC_CACHE_DIR")
+        && !x.is_empty()
+    {
+        return PathBuf::from(x);
+    }
     if let Ok(x) = std::env::var("XDG_CACHE_HOME")
         && !x.is_empty()
     {

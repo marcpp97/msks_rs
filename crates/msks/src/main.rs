@@ -826,6 +826,8 @@ async fn run(cli: Cli) -> Result<()> {
                     Err(_) => k,
                 };
                 m.insert("ssh_pubkey".into(), line.into());
+            } else if let Some(line) = configured_pubkey()? {
+                m.insert("ssh_pubkey".into(), line.into());
             }
             opt(&mut m, "user", user);
             opt(&mut m, "image", image);
@@ -1100,5 +1102,68 @@ mod image_info_tests {
         let t = image_info(&rows, "alpine:3.22").unwrap();
         assert!(t.contains("seed         provisioner script"));
         assert!(t.contains("kernel       6.12 (bzImage)"));
+    }
+}
+
+/// The operator's configured public key for a create without `--ssh-key`:
+/// the file `pubkey_file` / `MSKSC_PUBKEY_FILE` names; else the public half of
+/// `identity_file` / `MSKSC_IDENTITY_FILE` (its `.pub` sibling, or what
+/// `ssh-keygen -y` derives). A named file that cannot be read is an error, not a
+/// silent skip; nothing configured gives `None`.
+fn configured_pubkey() -> Result<Option<String>> {
+    let env = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+    if let Some(f) = env("MSKSC_PUBKEY_FILE") {
+        let text = std::fs::read_to_string(&f).with_context(|| {
+            format!("cannot read the public key file {f} (pubkey_file / MSKSC_PUBKEY_FILE)")
+        })?;
+        return one_pubkey_line(&text).map(Some);
+    }
+    if let Some(f) = env("MSKSC_IDENTITY_FILE") {
+        if let Ok(text) = std::fs::read_to_string(format!("{f}.pub")) {
+            return one_pubkey_line(&text).map(Some);
+        }
+        let out = std::process::Command::new("ssh-keygen")
+            .args(["-y", "-P", "", "-f", &f])
+            .stdin(std::process::Stdio::null())
+            .output();
+        if let Ok(o) = out
+            && o.status.success()
+        {
+            return one_pubkey_line(&String::from_utf8_lossy(&o.stdout)).map(Some);
+        }
+        anyhow::bail!(
+            "cannot derive the public key of the identity file {f}: no {f}.pub and ssh-keygen could not read it; \
+             point pubkey_file / MSKSC_PUBKEY_FILE at the public half or pass --ssh-key"
+        );
+    }
+    Ok(None)
+}
+
+/// Exactly one non-empty line with at least `algorithm key`.
+fn one_pubkey_line(text: &str) -> Result<String> {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() != 1 {
+        anyhow::bail!(
+            "the public key file must carry exactly one line (found {})",
+            lines.len()
+        );
+    }
+    let line = lines[0].trim();
+    if line.split_whitespace().count() < 2 {
+        anyhow::bail!("that line does not look like a public key");
+    }
+    Ok(line.to_string())
+}
+
+#[cfg(test)]
+mod pubkey_tests {
+    use super::*;
+
+    #[test]
+    fn one_line_checks() {
+        assert!(one_pubkey_line("ssh-ed25519 AAAA c\n").is_ok());
+        assert!(one_pubkey_line("").is_err());
+        assert!(one_pubkey_line("ssh-ed25519 AAAA\nssh-rsa BBBB\n").is_err());
+        assert!(one_pubkey_line("garbage\n").is_err());
     }
 }
