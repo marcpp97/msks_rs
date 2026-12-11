@@ -102,4 +102,4 @@ suspended time (6 s after 5 s).
 - `msks stop --suspend` snapshots instead of shutting down; `MSKSD_SUSPEND_ON_STOP=true`
   does it for every `stop` (default off; falls back to a clean stop on failure or with mounts).
 - `--trim` (on `suspend` / `stop --suspend`): drop the guest page cache over ssh and wait 3 s
-  so free-page reporting returns the pages; real-vm-test prints both sizes to compare.
+  so free-page reporting returns the pages. **Measured in KVM: no effect** (snapshot 53 MiB either way, suspend 4.03 s vs 0.90 s). Off by default; kept only as an experiment, do not use it.
