@@ -64,6 +64,17 @@ fn start_env(extra: &[(&str, String)]) -> Daemon {
     Daemon { child, dir, port }
 }
 
+/// A public key file for the client: a create without one refuses.
+fn test_pubkey() -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("msks-e2e-{}.pub", std::process::id()));
+    std::fs::write(
+        &p,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl e2e\n",
+    )
+    .unwrap();
+    p
+}
+
 fn msks(
     url: &str,
     token: Option<&str>,
@@ -73,6 +84,7 @@ fn msks(
     let mut c = Command::new(env!("CARGO_BIN_EXE_msks"));
     c.args(args)
         .env("MSKSC_URL", url)
+        .env("MSKSC_PUBKEY_FILE", test_pubkey())
         .env_remove("MSKSC_TOKEN")
         .env_remove("MSKSC_CAFILE");
     if let Some(t) = token {
@@ -429,7 +441,23 @@ fn images_rename_and_errors() {
 
     // ssh / rsync: fake binaries echo their argv; the real transport is the
     // ProxyCommand `msks forward`, covered by the forward tests.
-    let (ok, _, err) = run(&["ssh", "renamed"]);
+    // The client refuses a keyless create, so make one through the API itself.
+    let o = Command::new("curl")
+        .args(["-s", "--unix-socket"])
+        .arg(dir.join("s.sock"))
+        .args(["-X", "POST", "-H", "content-type: application/json"])
+        .args([
+            "-d",
+            r#"{"name":"nokey"}"#,
+            "http://localhost/api/v1/workspaces",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("nokey"),
+        "{o:?}"
+    );
+    let (ok, _, err) = run(&["ssh", "nokey"]);
     assert!(!ok && err.contains("no ssh identity"), "{err}");
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1179,6 +1207,8 @@ fn workspace_bundle_and_client_config() {
         base.to_str().unwrap(),
         "--home-mib",
         "2048",
+        "--ssh-key",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl e2e",
     ]);
     assert!(ok, "{err}");
     let bundle = dir.join("w1.tar");
@@ -1217,4 +1247,47 @@ fn image_check_is_offline_layout() {
         .output()
         .unwrap();
     assert!(!o.status.success());
+}
+
+#[test]
+fn create_without_any_key_refuses_before_the_network() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |extra: &[(&str, &str)], args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_msks"));
+        c.args(args)
+            .env_remove("MSKSC_PUBKEY_FILE")
+            .env_remove("MSKSC_IDENTITY_FILE")
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("cfg"))
+            .env("MSKSC_SYSTEM_CONFIG", home.path().join("none.yaml"))
+            .env("MSKSC_URL", "unix:///nonexistent/msksd.sock");
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        )
+    };
+    let (ok, err) = run(&[], &["create", "w"]);
+    assert!(!ok && err.contains("no identity configured"), "{err}");
+    // A named public key file that is missing is its own named error.
+    let (ok, err) = run(
+        &[("MSKSC_PUBKEY_FILE", "/nonexistent/k.pub")],
+        &["create", "w"],
+    );
+    assert!(!ok && err.contains("pubkey_file"), "{err}");
+    // With a key the refusal is gone (the daemon is unreachable: a different error).
+    let key = home.path().join("k.pub");
+    std::fs::write(
+        &key,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x\n",
+    )
+    .unwrap();
+    let (ok, err) = run(
+        &[("MSKSC_PUBKEY_FILE", key.to_str().unwrap())],
+        &["create", "w"],
+    );
+    assert!(!ok && !err.contains("no identity configured"), "{err}");
 }

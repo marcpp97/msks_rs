@@ -192,6 +192,9 @@ enum Cmd {
         kernel: Option<String>,
         #[arg(long)]
         rootfs: Option<String>,
+        /// Explicit initrd path.
+        #[arg(long)]
+        initrd: Option<String>,
         /// Explicit kernel command line.
         #[arg(long)]
         cmdline: Option<String>,
@@ -203,11 +206,13 @@ enum Cmd {
         root_mib: Option<i64>,
         #[arg(long)]
         home_mib: Option<i64>,
-        /// A cloud-init payload file (#cloud-config or a #! script).
-        #[arg(long)]
+        /// A cloud-init payload file (#cloud-config or a #! script); `-` reads stdin.
+        #[arg(long, alias = "user-data")]
         user_data_file: Option<String>,
-        /// An ssh public key line, or a path to a .pub file.
-        #[arg(long)]
+        /// This workspace's ssh public key: a key line or a path to a .pub file
+        /// (`-` reads stdin). Without it, `pubkey_file` / `identity_file` of the
+        /// client config answer, and a create with neither refuses.
+        #[arg(long, alias = "pubkey")]
         ssh_key: Option<String>,
         /// Login user to provision in the guest.
         #[arg(long)]
@@ -801,6 +806,7 @@ async fn run(cli: Cli) -> Result<()> {
             image,
             kernel,
             rootfs,
+            initrd,
             cmdline,
             cpus,
             mem_mib,
@@ -818,21 +824,43 @@ async fn run(cli: Cli) -> Result<()> {
             }
             m.insert("name".into(), name.into());
             if let Some(f) = user_data_file {
-                m.insert("user_data".into(), std::fs::read_to_string(&f)?.into());
+                let text = if f == "-" {
+                    let mut t = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)?;
+                    t
+                } else {
+                    std::fs::read_to_string(&f)
+                        .with_context(|| format!("cannot read the user-data file {f}"))?
+                };
+                m.insert("user_data".into(), text.into());
             }
             if let Some(k) = ssh_key {
-                let line = match std::fs::read_to_string(&k) {
-                    Ok(t) => t.trim().to_string(),
-                    Err(_) => k,
+                let line = if k == "-" {
+                    let mut t = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)?;
+                    one_pubkey_line(&t)?
+                } else {
+                    match std::fs::read_to_string(&k) {
+                        Ok(t) => t.trim().to_string(),
+                        Err(_) => k,
+                    }
                 };
                 m.insert("ssh_pubkey".into(), line.into());
             } else if let Some(line) = configured_pubkey()? {
                 m.insert("ssh_pubkey".into(), line.into());
+            } else {
+                bail!(
+                    "no identity configured: msks never generates a key.\n\
+                     Point identity_file (the client config, ~/.config/msks/msks.yaml) or MSKSC_IDENTITY_FILE \
+                     at your private key file, point pubkey_file or MSKSC_PUBKEY_FILE at your key's public half, \
+                     or pass --pubkey at create"
+                );
             }
             opt(&mut m, "user", user);
             opt(&mut m, "image", image);
             opt(&mut m, "kernel", kernel);
             opt(&mut m, "rootfs", rootfs);
+            opt(&mut m, "initrd", initrd);
             opt(&mut m, "cmdline", cmdline);
             opt(&mut m, "cpus", cpus);
             opt(&mut m, "mem_mib", mem_mib);
@@ -883,6 +911,13 @@ async fn run(cli: Cli) -> Result<()> {
             for w in v.as_array().into_iter().flatten() {
                 let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
                 println!("{:<24} {:<10} {}", s("name"), s("status"), s("id"));
+            }
+            if let Ok(expected) = std::env::var("MSKSC_EXPECTED_IMAGE")
+                && !expected.is_empty()
+                && let Ok(h) = call(&c, Method::GET, "/api/v1/health", None).await
+                && let Some(n) = stale_image_notice(&expected, &h)
+            {
+                eprintln!("{n}");
             }
             return Ok(());
         }
@@ -1105,6 +1140,22 @@ mod image_info_tests {
     }
 }
 
+/// The one-line drift notice of `msks ls` (the original's, #160): both the
+/// expected reference and the image the daemon's /health names must be known
+/// and differ. An unknown side (or a /health without a string image) is silent.
+fn stale_image_notice(expected: &str, health: &Value) -> Option<String> {
+    let image = health.get("image")?.as_str()?;
+    if expected.is_empty() || image.is_empty() || image == expected {
+        return None;
+    }
+    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    Some(format!(
+        "msks: daemon serves a different image: {}; the expected reference is {}; align them by restarting the daemon on the expected image",
+        base(image),
+        base(expected)
+    ))
+}
+
 /// The operator's configured public key for a create without `--ssh-key`:
 /// the file `pubkey_file` / `MSKSC_PUBKEY_FILE` names; else the public half of
 /// `identity_file` / `MSKSC_IDENTITY_FILE` (its `.pub` sibling, or what
@@ -1158,6 +1209,20 @@ fn one_pubkey_line(text: &str) -> Result<String> {
 #[cfg(test)]
 mod pubkey_tests {
     use super::*;
+
+    #[test]
+    fn stale_notice() {
+        let h = |i: Value| serde_json::json!({ "image": i });
+        assert!(stale_image_notice("a/b:1", &h(Value::Null)).is_none());
+        assert!(stale_image_notice("a/b:1", &h("a/b:1".into())).is_none());
+        assert!(stale_image_notice("", &h("x".into())).is_none());
+        assert!(stale_image_notice("a/b:1", &serde_json::json!("garbage")).is_none());
+        let n = stale_image_notice("reg/b:2", &h("/srv/b:1".into())).unwrap();
+        assert!(
+            n.contains("b:1") && n.contains("b:2") && !n.contains("/srv"),
+            "{n}"
+        );
+    }
 
     #[test]
     fn one_line_checks() {

@@ -3,6 +3,8 @@
 #
 #   scripts/build-image.sh base
 #   scripts/real-image-test.sh base          # or: dev
+#   IMAGE_ARCHIVE=/path/any-image.tar.zst scripts/real-image-test.sh archive
+#                                            # any image archive: the boot pass of `msks image check`
 #
 # Imports .cache/images/workspace-<name>-<version>.tar[.zst] into a throwaway
 # msksd, creates a workspace from it, waits for `msks ssh`, then reports:
@@ -16,17 +18,22 @@ CH_SHA256=4f4f98a3d661a40f3e5272627cc895a1b2e525f2f6bedf5f895f9cd21ba5c65b
 RUST_IMAGE=${RUST_IMAGE:-rust:1-bookworm}
 
 if [ "${1:-}" != "--inner" ]; then
-  recipe=${1:?usage: scripts/real-image-test.sh <recipe: base|dev>}
+  recipe=${1:?usage: scripts/real-image-test.sh <recipe: base|dev|archive>}
   repo=$(cd "$(dirname "$0")/.." && pwd)
   cache=${REAL_VM_CACHE:-$repo/.cache/real-vm}
   imgs=${IMAGE_OUT:-$repo/.cache/images}
+  archive_name=
+  if [ "$recipe" = archive ]; then
+    [ -f "${IMAGE_ARCHIVE:-}" ] || { echo "FAIL: IMAGE_ARCHIVE must name an image archive file" >&2; exit 2; }
+    imgs=$(cd "$(dirname "$IMAGE_ARCHIVE")" && pwd); archive_name=$(basename "$IMAGE_ARCHIVE")
+  fi
   [ -c /dev/kvm ] || { echo "FAIL: /dev/kvm not found on this host" >&2; exit 2; }
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
-  ls "$imgs"/workspace-*.tar* >/dev/null 2>&1 || { echo "FAIL: no image in $imgs; run scripts/build-image.sh $recipe first" >&2; exit 2; }
+  [ "$recipe" = archive ] || ls "$imgs"/workspace-*.tar* >/dev/null 2>&1 || { echo "FAIL: no image in $imgs; run scripts/build-image.sh $recipe first" >&2; exit 2; }
   mkdir -p "$cache"
   exec docker run --rm --memory 4g -e CARGO_BUILD_JOBS=2 \
-    -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e IMAGE_TOOLS="${IMAGE_TOOLS:-}" -e IMAGE_MEM_MIB="${IMAGE_MEM_MIB:-256}" \
+    -e MSKSD_BALLOON="${MSKSD_BALLOON:-true}" -e IMAGE_TOOLS="${IMAGE_TOOLS:-}" -e IMAGE_MEM_MIB="${IMAGE_MEM_MIB:-256}" -e IMAGE_ARCHIVE_NAME="$archive_name" \
     --device /dev/kvm --device /dev/net/tun \
     --cap-add NET_ADMIN --cap-add NET_RAW --sysctl net.ipv4.ip_forward=1 \
     -v "$repo":/src:ro -v "$cache":/cache -v "$imgs":/images:ro \
@@ -35,7 +42,7 @@ if [ "${1:-}" != "--inner" ]; then
 fi
 
 recipe=$2
-. "/src/images/$recipe/meta"
+if [ "$recipe" = archive ]; then NAME=; VERSION=; else . "/src/images/$recipe/meta"; fi
 export DEBIAN_FRONTEND=noninteractive
 export CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/cache/target
 step() { printf '\n== %s\n' "$*"; }
@@ -78,8 +85,14 @@ for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 [ -S "$SOCK" ] || fail "msksd did not open its socket"
 export MSKSC_URL=unix://$SOCK
 msks() { "$BIN/msks" "$@"; }
-ARCHIVE=$(ls /images/workspace-"$NAME"-"$VERSION".tar* | head -n1)
+if [ "$recipe" = archive ]; then ARCHIVE=/images/$IMAGE_ARCHIVE_NAME; else ARCHIVE=$(ls /images/workspace-"$NAME"-"$VERSION".tar* | head -n1); fi
 TI=$(now); msks image import "$ARCHIVE" >"$WORK/import.json" || fail "image import"
+if [ "$recipe" = archive ]; then
+  NAME=$(grep -o '"name": *"[^"]*"' "$WORK/import.json" | head -n1 | sed 's/.*: *"//; s/"$//')
+  VERSION=$(grep -o '"version": *"[^"]*"' "$WORK/import.json" | head -n1 | sed 's/.*: *"//; s/"$//')
+  [ -n "$NAME" ] && [ -n "$VERSION" ] || fail "the import named no image: $(cat "$WORK/import.json")"
+  echo "image under test: $NAME:$VERSION"
+fi
 echo "PERF image-import-s=$(elapsed "$(now)" "$TI") archive-MiB=$(( $(stat -c %s "$ARCHIVE") / 1048576 ))"
 
 step "create and boot from the image"

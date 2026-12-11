@@ -23,10 +23,10 @@ Done: workspace lifecycle, `ssh`, `rsync`, proxies, secrets, images
 
 Not done yet:
 
-- `image check` boot pass (the guest contract needs KVM and the original composes the whole server)
+- `msks image check` itself does not boot; the boot pass is `IMAGE_ARCHIVE=<archive> scripts/real-image-test.sh archive` (needs KVM and Docker: imports the archive into a throwaway `msksd`, boots it, takes `msks ssh`, stops it on the power button). Not yet run.
 - `screenshot`
 - Human-readable output: only `ls` is a table (`--json` gives JSON); the other commands print JSON
-- Config keys: `pubkey_file` (default key of `msks create`; also the `.pub` of `identity_file`, or `ssh-keygen -y`) and `cache_dir` (known_hosts cache) now take effect; `expected_image` is exported as `MSKSC_EXPECTED_IMAGE` but nothing compares it yet. `msks create` without a key still sends none (the original refuses).
+- Create identity as in the original: `--pubkey` (alias of `--ssh-key`; `-` reads stdin), else `pubkey_file`, else `identity_file` (its `.pub` or `ssh-keygen -y`), else the create refuses before any request. `--user-data` (alias; `-` reads stdin) and `--initrd` exist. `cache_dir` (`MSKSC_CACHE_DIR`) moves the known_hosts cache. `expected_image` / `MSKSC_EXPECTED_IMAGE` makes `msks ls` print the original's drift notice when `/health` names a different image; our daemon reports `image: null` (that field comes from the original's guest-hosted daemon), so it stays silent here. Not copied: the default `--user` = your username (the guest seed keeps `msks` unless you pass `--user`).
 
 ## The original's test files, by area
 
