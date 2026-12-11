@@ -51,7 +51,7 @@ Aplicables con tests Rust mapeados: **69 de 69**; sin ninguno («falta»): **0**
 | test_client_ssh.py | 118 | aplicable | msks ssh | `msks:bins:ssh::` |
 | test_client_sshsessions.py | 31 | aplicable | registros de sesiones ssh | `msks:bins:sshsessions::` |
 | test_client_stdio.py | 5 | interno, N/A | escritura stdout EAGAIN de Python | — |
-| test_client_tabular.py | 8 | aplicable | salida en tabla (módulo sin conectar) | `msks:bins:tabular::` |
+| test_client_tabular.py | 8 | aplicable | salida en tabla (conectado al cliente) | `msks:bins:tabular::` |
 | test_client_transfer.py | 25 | aplicable | export/import de workspace | `msks:bins:bundle::` |
 | test_client_unlock.py | 28 | aplicable | flujo de unlock de secretos | `msks:bins:secret::` |
 | test_clone_api.py | 24 | aplicable | API de clonado | `msks:e2e:parity_clone` |

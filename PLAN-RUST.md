@@ -383,7 +383,7 @@ Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación
 **Pruebas en contenedor (coordinación, Docker, sin KVM propio salvo donde se dice; 12/2026):**
 - Comprobado: `scripts/container-distro-test.sh fedora` (Fedora 45: build, tests por crate, `msksd setup --root` deja `/etc/profile.d/msks-sbin.sh`, `doctor` con pistas de `dnf`): PASS. `container-distro-test.sh nix`: el módulo NixOS evalúa y `virtiofsd-as` se construye con Nix (`NIX_BUILD=1`): PASS (tras unir `users.users` en un solo attrset). `container-helper-test.sh` (virtiofsd-as setuid `root:msksd 4750` como root, con un virtiofsd falso en Python): uid/gid/sin grupos suplementarios, capacidades a 0, `no_new_privs`, solo los fds 0–3, entorno limpio, argv, rechazos (fd <3, no socket, uid no numérico/con signo/fuera de rango, argv vacío, fd cerrado) y una cuenta fuera del grupo `msksd` recibe «permission denied»; sin fugas. `real-vm-test.sh`: virtiofsd 1.13.2 de trixie instalado, sha256 `477d185c64d266e94cebb0662242e0553fe1756db27a4c28b82d8e365b9efc7b` (pin `VIRTIOFSD_SHA256`).
 - Carga de memoria (punto 7, dev, 3 `gcc -O2` en paralelo, 1 vCPU): a 512 MiB y a 256 MiB el kernel del guest mata un gcc por OOM (MemAvailable mínimo 7/469 y 2/217 MiB). El balloon no evita eso: el límite es la RAM del guest. Hacen falta ≥1 GiB para esa carga o menos paralelismo.
-- No comprobado: la compartición virtiofs en el guest. El contenedor de `real-vm-test` no puede hacer `unshare` (sin CAP_SYS_ADMIN, y no se añaden privilegios), y `msksd` como root pide `--sandbox namespace` a virtiofsd (como el original; no hay opción para otro modo). El script lo declara SKIP con el motivo. Tampoco: `virtiofsd-as` en un host real con cloud-hypervisor, NixOS real, la pasada de arranque de `image check`.
+- No comprobado: la compartición virtiofs en el guest. Sin `REAL_VM_VIRTIOFS=1` el contenedor de `real-vm-test` no puede hacer `unshare` y el script lo declara SKIP; con la variable (9d049bf) está sin ejecutar. Tampoco: `virtiofsd-as` en un host real con cloud-hypervisor, NixOS real, la pasada de arranque de `image check`.
 
 **Pasada de arranque de `image check` (coordinación, KVM, sobre 22702b2):** `IMAGE_ARCHIVE=<archivo> scripts/real-image-test.sh archive` con `alpine-base:3.22`: PASS (import 0,93 s, ssh listo 1,42 s; deduce name:version del import). `real-image-test.sh base`: PASS. `msks image check` sigue sin arrancar por sí mismo (solo formato); la pasada de arranque es ese script. Cliente en 22702b2: `create` sin clave se niega (como el original), `--pubkey`/`--user-data`, `--initrd`, `pubkey_file`/`cache_dir`/`expected_image`.
 
@@ -408,11 +408,11 @@ Se necesita prueba real (KVM) en 3, 4, 6 y 7: las lanza el usuario/coordinación
 - `USE_BUILTIN_RIPGREP=0` con `msks ssh` y un comando suelto.
 - TUI y GUI en terminal/ventana real; TLS contra proveedores LLM reales.
 
-**Decisiones abiertas del usuario (sin decidir; no implementadas):**
-1. `CAP_SYS_ADMIN` para el contenedor de `real-vm-test.sh`, para probar virtiofs. Hoy no se concede ni se añade `--privileged`/`seccomp=unconfined`.
-2. `default_cmdline()` del demonio a `quiet loglevel=0`: arranque ≈0,4 s más rápido, pero se pierde el log del kernel en la consola.
-3. `drop_caches` en reposo dentro del guest, para devolver page cache al host.
-4. Salida en tabla en vez de JSON en los comandos del cliente (salvo `ls`, que ya lo es), con `--json` para el JSON.
+**Decisiones resueltas del usuario (implementadas; 1–3 sin probar en VM real):**
+1. virtiofs en `real-vm-test.sh` (9d049bf): opt-in `REAL_VM_VIRTIOFS=1` da `CAP_SYS_ADMIN` al contenedor; `REAL_VM_VIRTIOFS_APPARMOR=1` y `REAL_VM_VIRTIOFS_SECCOMP=1` solo si el sondeo `unshare` falla. Sin `--privileged`; repo `:ro`. Sin ejecutar.
+2. Arranque silencioso (dfd7dc1): `quiet loglevel=0` por defecto en cada arranque, también en el cmdline del manifiesto; `MSKSD_KERNEL_QUIET=false` lo revierte. Probado con fake-ch (e2e); el efecto en el tiempo de arranque real no se ha vuelto a medir.
+3. `drop_caches` en reposo (3031c46): `/etc/msks/idle-reclaim` en las imágenes Alpine; off con `msks.dropcaches=0` o `/etc/msks/no-idle-reclaim`. Probado contra un `/proc` falso (`scripts/idle-reclaim-test.sh`); falta ver bajar el RSS real (`real-image-test.sh archive`).
+4. Tablas (19122e4): el cliente imprime tablas; `--json` global da JSON. Tests y scripts usan `--json`.
 
 ## Comparación con Python
 
@@ -443,7 +443,7 @@ Banco medido por el usuario/coordinación con Docker + KVM, mismo host, mismas i
 **Diferencias de interfaz del cliente** (los dos clientes no son intercambiables hoy):
 - La clave pública: Rust lee un fichero (`--ssh-key`/`MSKSC_PUBKEY_FILE`; también acepta el texto con `-` por stdin), Python pasa el texto.
 - `msks ssh`: el `--` antes del comando.
-- `create` imprime texto en Python y JSON en Rust.
+- `create`: Python imprime texto; Rust, tabla (JSON con `--json`).
 - `msks.yaml` no se comparte tal cual entre ambos.
 - Socket: `MSKSC_SOCKET` (Python) frente a `MSKSC_URL` (Rust, `unix://…`).
 - La imagen propia declara `provisioner: script`, que el importador Python rechaza (solo `cloud-init`; `PROVISIONERS = ("cloud-init",)` en `imagestore/catalog.py`). Al revés, el importador Rust acepta `cloud-init` y `script`.
