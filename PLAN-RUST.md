@@ -417,6 +417,9 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 - Suspend/resume (403c06d): implementado (`msks suspend`, `start` reanuda, `--cold`), probado solo con fake-ch. Primera pasada real (coordinación): `cold-ssh-ready-s=1.10`; la fase real6 falló por un bug del test (el `sleep` en segundo plano retenía el stdio de ssh), arreglado en 5957546, a relanzar. Pendiente de medir: suspend-s, resume-ssh-ready-s, tamaño del snapshot, desfase del reloj del guest.
 - Instalación: `install.sh`, `.deb`, rpm y el módulo NixOS instalan cliente `msks` + `msksd` + `virtiofsd-as`; `msksd setup` (postinst/%post) crea la unidad systemd y la arranca. El módulo NixOS ahora pone el paquete en el PATH (4c80115).
 
+- Suspend/resume medido en KVM (coordinación, 5957546, Alpine 256 MiB): PASS con estado en memoria intacto (fichero en /run, proceso vivo, uptime). cold-ssh-ready 1,05 s; suspend 0,85 s (snapshot 53 MiB tras sparse, de 256); resume-call 0,16 s; resume-ssh-ready 0,46 s (2,3x más rápido que frío); graceful-stop 2,16 s. Desfase del reloj del guest tras 5 s suspendida: 6 s (atrasado el tiempo suspendido).
+- Tras eso (sin medir en KVM): reloj: tras un resume el daemon marca `GET /workspaces/{id}/clock-synced` → `stale`; el primer `msks ssh/exec/run` pone la hora por ssh (`date -s @epoch`, root o sudo -n) y hace `POST …/clock-synced`. `msks stop --suspend` (y `MSKSD_SUSPEND_ON_STOP=true`, por defecto off, con vuelta a parada limpia si falla; no con mounts). `msks suspend --trim` / `stop --suspend --trim`: `drop_caches` por ssh + 3 s para que el free-page-reporting devuelva páginas antes del snapshot; a medir con la fase real6 (`suspend-trim-s` y `snapshot_mib` frente al normal).
+
 ## Pendiente
 
 **Logs:** `.cache/` (incluido `.cache/real-vm/<script>-<hash>.log`) se borró a petición del usuario. Las cifras de las pruebas reales están copiadas arriba; los logs ya no están en el repo.

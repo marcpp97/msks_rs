@@ -2547,7 +2547,13 @@ fn run_mints_one_sentinel_per_workspace_and_reuses_it() {
 fn suspend_and_resume_through_snapshot() {
     let d = start();
     let dir = d.dir.path();
-    let id = plain_workspace(dir, "snap", true);
+    let (k, r) = base_files(dir);
+    let body = format!(
+        r#"{{"name":"snap","kernel":"{k}","rootfs":"{r}","ssh_pubkey":"{PUBKEY}"}}"#
+    );
+    let (c, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
+    assert_eq!(c, 201, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
     let url = |tail: &str| format!("/api/v1/workspaces/{id}/{tail}");
     // Suspending a stopped workspace is a conflict.
     let (c, _) = api(dir, "POST", &url("suspend"), None);
@@ -2565,6 +2571,12 @@ fn suspend_and_resume_through_snapshot() {
     assert_eq!(c, 200, "{v}");
     assert_eq!(v["resumed"], true, "{v}");
     assert!(!snap.exists());
+    // The guest clock lags after a resume: flagged until a client fixes it.
+    let (_, k) = api(dir, "GET", &url("clock-synced"), None);
+    assert_eq!(k["stale"], true, "{k}");
+    api(dir, "POST", &url("clock-synced"), None);
+    let (_, k) = api(dir, "GET", &url("clock-synced"), None);
+    assert_eq!(k["stale"], false, "{k}");
     // --cold drops a snapshot; a changed disk invalidates one.
     api(dir, "POST", &url("suspend"), None);
     let (_, v) = api(dir, "POST", &url("start?cold=1"), None);
@@ -2580,7 +2592,14 @@ fn suspend_and_resume_through_snapshot() {
     drop(f);
     let (_, v) = api(dir, "POST", &url("start"), None);
     assert_eq!(v["resumed"], false, "a changed disk must not resume: {v}");
-    api(dir, "POST", &url("stop"), None);
+    // `stop?suspend=1` is a suspend; a plain stop leaves nothing to resume.
+    let (_, v) = api(dir, "POST", &url("stop?suspend=1"), None);
+    assert_eq!(v["suspended"], true, "{v}");
+    let (_, v) = api(dir, "POST", &url("start"), None);
+    assert_eq!(v["resumed"], true, "{v}");
+    let (_, v) = api(dir, "POST", &url("stop"), None);
+    assert!(v.get("suspended").is_none(), "{v}");
+    assert!(!snap.exists());
     let _ = Command::new("pkill").args(["-x", "fake-ch"]).status();
 }
 

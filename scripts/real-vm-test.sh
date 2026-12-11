@@ -547,9 +547,17 @@ if [ "$SSH_GUEST" = 1 ]; then
   grep -q snap-marker "$WORK/after" || fail "resume lost the tmpfs file"
   grep -q SLEEP-ALIVE "$WORK/after" || fail "resume lost the running process"
   awk -v a="$(cat "$WORK/up1")" -v b="$(sed -n 3p "$WORK/after")" 'BEGIN{exit !(b>a)}' || fail "guest uptime restarted: $(cat "$WORK/up1") -> $(sed -n 3p "$WORK/after")"
-  echo "PERF guest-clock-skew-s=$(( $(date +%s) - $(sed -n 4p "$WORK/after") )) (host minus guest after a 5 s suspension; measures whether the guest clock needs a fix-up)"
+  SKEW=$(( $(date +%s) - $(sed -n 4p "$WORK/after") ))
+  echo "PERF guest-clock-skew-s=$SKEW (host minus guest after a 5 s suspension; was 6 before the client-side fix-up in msks ssh)"
+  [ "${SKEW#-}" -le 2 ] || fail "the guest clock was not corrected after the resume (skew $SKEW s)"
   echo "ok: resumed from a snapshot with its memory state intact (marker file, process, uptime)"
-  msks suspend real6 >/dev/null || fail "second suspend"
+  # Same VM, now with the guest's page cache dropped first: compare snapshot sizes.
+  gssh 'cat /usr/bin/ssh* /bin/busybox >/dev/null 2>&1; true' || true   # warm some page cache
+  TT=$(now)
+  SUSP2=$(msks suspend real6 --trim) || fail "second suspend (--trim)"
+  echo "PERF suspend-trim-s=$(echo "$(now) $TT" | awk '{printf "%.2f", $1-$2}') trimmed: $(echo "$SUSP2" | grep -o '"snapshot_mib": [0-9]*') vs untrimmed above"
+  msks start real6 | grep -q '"resumed": true' || fail "resume after a trimmed suspend"
+  msks suspend real6 >/dev/null || fail "third suspend"
   msks start real6 --cold | grep -q '"resumed": false' || fail "start --cold must cold boot"
   [ ! -d "$STATE/vms/$ID6/snapshot" ] || fail "--cold left the snapshot behind"
   msks stop real6 | grep -q stopped || fail "stop real6"

@@ -62,6 +62,8 @@ pub struct VmmSettings {
     /// How long after boot the daemon waits for the guest to bind the balloon driver
     /// before it warns (`MSKSD_BALLOON_GRACE_S`).
     pub balloon_grace_s: f64,
+    /// `stop` suspends into a snapshot when it can (msks-rs extension, off by default; `MSKSD_SUSPEND_ON_STOP=true`).
+    pub suspend_on_stop: bool,
     pub virtiofsd: String,
     pub virtiofsd_as: String,
     /// virtiofsd's `--sandbox`: `namespace` (needs CAP_SYS_ADMIN), `chroot` (only
@@ -105,6 +107,7 @@ impl Default for VmmSettings {
             nested: false,
             balloon: true,
             balloon_grace_s: 60.0,
+            suspend_on_stop: false,
             virtiofsd: "virtiofsd".into(),
             virtiofsd_as: "virtiofsd-as".into(),
             virtiofsd_sandbox: String::new(),
@@ -143,6 +146,7 @@ impl VmmSettings {
             nested: get_bool(env, "MSKSD_NESTED", d.nested)?,
             balloon: get_bool(env, "MSKSD_BALLOON", d.balloon)?,
             balloon_grace_s: get_f64(env, "MSKSD_BALLOON_GRACE_S", d.balloon_grace_s)?,
+            suspend_on_stop: get_bool(env, "MSKSD_SUSPEND_ON_STOP", d.suspend_on_stop)?,
             virtiofsd: resolve_virtiofsd(&get(env, "MSKSD_VIRTIOFSD", &d.virtiofsd)),
             virtiofsd_as: get(env, "MSKSD_VIRTIOFSD_AS", &d.virtiofsd_as),
             virtiofsd_sandbox: get(env, "MSKSD_VIRTIOFSD_SANDBOX", &d.virtiofsd_sandbox),

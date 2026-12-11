@@ -178,6 +178,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/workspaces/{id}/start", post(start_workspace))
         .route("/api/v1/workspaces/{id}/stop", post(stop_workspace))
         .route("/api/v1/workspaces/{id}/suspend", post(suspend_workspace))
+        .route("/api/v1/workspaces/{id}/clock-synced", get(clock_state).post(clock_synced))
         .route("/api/v1/workspaces/{id}/reset", post(reset_workspace))
         .route("/api/v1/workspaces/{id}/rename", post(rename_workspace))
         .route(
@@ -745,6 +746,29 @@ async fn workspace_ssh_key(
     })))
 }
 
+/// `{"stale": true}` from a resume until a client sets the guest clock
+/// (kept out of `/ssh-key`, whose shape is the original's).
+async fn clock_state(
+    State(st): Shared,
+    scope: Scoped,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let w = workspace_or_404(&st, id, scope.0).await?;
+    let stale = msks_vmm::snapshot::clock_flag(&st.vmm.state_dir, &w.id).exists();
+    Ok(Json(json!({"id": w.id, "stale": stale})))
+}
+
+/// A client set the guest clock after a resume.
+async fn clock_synced(
+    State(st): Shared,
+    scope: Scoped,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let w = workspace_or_404(&st, id, scope.0).await?;
+    let _ = std::fs::remove_file(msks_vmm::snapshot::clock_flag(&st.vmm.state_dir, &w.id));
+    Ok(Json(json!({"id": w.id, "clock_stale": false})))
+}
+
 async fn mutate_workspace(
     State(st): Shared,
     scope: Scoped,
@@ -915,33 +939,63 @@ async fn suspend_workspace(
             format!("workspace {} is {}, not running", w.id, w.status),
         ));
     }
-    let spec = spec_for(&st, &w);
-    announce(&st, &w, "stopping").await?;
+    suspend_workspace_inner(&st, &w).await.map(Json)
+}
+
+async fn suspend_workspace_inner(st: &Arc<AppState>, w: &Workspace) -> ApiResult<Value> {
+    let spec = spec_for(st, w);
+    announce(st, w, "stopping").await?;
     let bytes = match st.driver.suspend(&spec).await {
         Ok(b) => b,
         Err(e) => {
-            announce(&st, &w, &w.status).await?;
+            announce(st, w, &w.status).await?;
             return Err(e.into());
         }
     };
-    crate::proxies::stop_workspace(&st, &w).await;
+    crate::proxies::stop_workspace(st, w).await;
     st.consent.on_workspace_stop(&w.id);
-    announce(&st, &w, "stopped").await?;
-    Ok(Json(json!({
+    announce(st, w, "stopped").await?;
+    Ok(json!({
         "id": w.id,
         "status": "stopped",
         "suspended": true,
         "snapshot_mib": bytes.div_ceil(1024 * 1024),
-    })))
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct StopQuery {
+    /// `?suspend=1` (or `MSKSD_SUSPEND_ON_STOP`): snapshot instead of a
+    /// clean shutdown when possible.
+    #[serde(default)]
+    suspend: Option<String>,
 }
 
 async fn stop_workspace(
     State(st): Shared,
     scope: Scoped,
     Path(r): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<StopQuery>,
 ) -> ApiResult<Json<Value>> {
     let w = workspace_or_404(&st, r, scope.0).await?;
     host_mismatch(&st, &w)?;
+    let asked = matches!(q.suspend.as_deref(), Some("1" | "true" | "yes"));
+    if (asked || st.vmm.suspend_on_stop) && w.status == "running" {
+        let can = mount_plan(&st, &w).attach.is_empty();
+        if can {
+            match suspend_workspace_inner(&st, &w).await {
+                Ok(v) => return Ok(Json(v)),
+                // Asked for explicitly: say why. By policy: fall back to a clean stop.
+                Err(e) if asked => return Err(e),
+                Err(e) => tracing::warn!("suspend-on-stop of {} failed ({}); stopping", w.id, e.detail),
+            }
+        } else if asked {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "a workspace with host mounts cannot be suspended; stop it instead",
+            ));
+        }
+    }
     announce(&st, &w, "stopping").await?;
     if let Err(e) = st.driver.shutdown(&w.id, None).await {
         announce(&st, &w, &w.status).await?;

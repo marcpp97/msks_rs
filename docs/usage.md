@@ -107,6 +107,7 @@ is in `crates/msks-core/src/settings.rs`. Common ones:
 | `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD`, `MSKSD_QEMU_IMG` | tool paths |
 | `MSKSD_VIRTIOFSD_SANDBOX` | `namespace`, `chroot` or `none`. Empty = `namespace` when root, else `none`. `chroot` needs only `CAP_SYS_CHROOT` (no `CAP_SYS_ADMIN`), e.g. in a default Docker container |
 | `MSKSD_BALLOON` | `true` by default: the guest returns freed RAM to the host (set `false` to turn off) |
+| `MSKSD_SUSPEND_ON_STOP` | `false`: `stop` snapshots (suspend) when it can; `start` resumes |
 | `MSKSD_BALLOON_GRACE_S` | `60`: seconds after boot before the daemon warns that the guest never bound `virtio_balloon` (see below) |
 | `MSKSD_ROOT_MIB`, `MSKSD_HOME_MIB` | default disk sizes |
 | `MSKSD_EGRESS_MODE`, `MSKSD_EGRESS_LEASE_S` | egress defaults |

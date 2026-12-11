@@ -393,11 +393,20 @@ enum Cmd {
     },
     Stop {
         workspace: String,
+        /// Snapshot instead of shutting down (like `suspend`; `start` resumes).
+        #[arg(long)]
+        suspend: bool,
+        /// With --suspend: drop the guest's page cache first (smaller snapshot, ~3 s slower).
+        #[arg(long, requires = "suspend")]
+        trim: bool,
     },
     /// Pause a running workspace into a snapshot and stop its VM; `start`
     /// resumes it where it was (no host mounts; disks must not change).
     Suspend {
         workspace: String,
+        /// Drop the guest's page cache first (smaller snapshot, ~3 s slower).
+        #[arg(long)]
+        trim: bool,
     },
     Reset {
         workspace: String,
@@ -681,6 +690,64 @@ async fn volume(c: &Client, kind: &str, vc: &VolCmd) -> Result<()> {
     Ok(())
 }
 
+/// Run one shell command in the guest over ssh, quietly (best effort).
+async fn guest_sh(id: &ssh::Identity, exe: &str, cmd: String) -> bool {
+    let args: Vec<String> = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([cmd])
+        .collect();
+    let Ok(argv) = ssh::ssh_argv(id, exe, OWNER.get().map(|s| s.as_str()), &args) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || {
+        std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// After a resume the guest clock lags by the time it was suspended: set it
+/// from the host once (best effort; root or the guest's passwordless sudo).
+async fn fix_guest_clock(c: &Client, workspace: &str, id: &ssh::Identity, exe: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cmd = format!("date -s @{now} >/dev/null 2>&1 || sudo -n date -s @{now} >/dev/null");
+    if guest_sh(id, exe, cmd).await {
+        let _ = call(
+            c,
+            Method::POST,
+            &format!("/api/v1/workspaces/{workspace}/clock-synced"),
+            None,
+        )
+        .await;
+    }
+}
+
+/// Before a snapshot: flush and drop the guest's page cache so the freed pages
+/// go back to the host through free-page reporting and the snapshot's memory
+/// file is mostly holes. Best effort; waits a moment for the reporting.
+async fn trim_guest(c: &Client, workspace: &str) {
+    let Ok(row) = call(c, Method::GET, &format!("/api/v1/workspaces/{workspace}/ssh-key"), None).await else {
+        return;
+    };
+    let (Ok(id), Ok(exe)) = (ssh::Identity::from_row(&row), std::env::current_exe()) else {
+        return;
+    };
+    let cmd = "sync; echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null".to_string();
+    if guest_sh(&id, &exe.to_string_lossy(), cmd).await {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
 /// Percent-encode a query value.
 fn pct(s: &str) -> String {
     s.bytes()
@@ -940,6 +1007,10 @@ async fn run(mut cli: Cli) -> Result<()> {
         let row = call(&c, Method::GET, &ws(workspace, "/ssh-key"), None).await?;
         let id = ssh::Identity::from_row(&row)?;
         let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+        let clock = call(&c, Method::GET, &ws(workspace, "/clock-synced"), None).await;
+        if clock.is_ok_and(|v| v["stale"] == true) {
+            fix_guest_clock(&c, workspace, &id, &exe).await;
+        }
         let argv = ssh::ssh_argv(&id, &exe, OWNER.get().map(|s| s.as_str()), args)?;
         // Only a shell is a session; a remote command is a connection.
         let guard = ssh::command_start(args).is_none().then(|| {
@@ -1142,10 +1213,23 @@ async fn run(mut cli: Cli) -> Result<()> {
             let path = if cold { "/start?cold=1" } else { "/start" };
             call(&c, Method::POST, &ws(&workspace, path), None).await?
         }
-        Cmd::Suspend { workspace } => {
+        Cmd::Suspend { workspace, trim } => {
+            if trim {
+                trim_guest(&c, &workspace).await;
+            }
             call(&c, Method::POST, &ws(&workspace, "/suspend"), None).await?
         }
-        Cmd::Stop { workspace } => call(&c, Method::POST, &ws(&workspace, "/stop"), None).await?,
+        Cmd::Stop {
+            workspace,
+            suspend,
+            trim,
+        } => {
+            if suspend && trim {
+                trim_guest(&c, &workspace).await;
+            }
+            let path = if suspend { "/stop?suspend=1" } else { "/stop" };
+            call(&c, Method::POST, &ws(&workspace, path), None).await?
+        }
         Cmd::Reset { workspace } => call(&c, Method::POST, &ws(&workspace, "/reset"), None).await?,
         Cmd::Rm { workspace } => call(&c, Method::DELETE, &ws(&workspace, ""), None).await?,
         Cmd::Rename {

@@ -88,3 +88,18 @@ Not decided / not measured: guest clock after resume (the phase prints
 (the spike used the CLI path), qcow2 root overlay consistency across kill (spike used a
 raw disk), snapshot size with a busy guest (sparsify only helps when RAM is mostly zero),
 zstd compression (not available here).
+
+## Measured on KVM and follow-ups
+
+First real run (5957546): suspend 0.85 s, snapshot 53 MiB after sparse (RAM 256), resume call
+0.16 s, ssh ready 0.46 s after resume vs 1.05 s cold. The guest wall clock lagged by the
+suspended time (6 s after 5 s).
+
+- Clock: after a resume `GET /api/v1/workspaces/{id}/clock-synced` says `{"stale": true}`;
+  the first `msks ssh` (and so `exec`, `run`, `cp`) sets the guest clock over ssh
+  (`date -s @epoch` as root or via `sudo -n`) and calls `POST .../clock-synced`. It never
+  delays the resume itself. Guests without root/passwordless sudo keep the lag.
+- `msks stop --suspend` snapshots instead of shutting down; `MSKSD_SUSPEND_ON_STOP=true`
+  does it for every `stop` (default off; falls back to a clean stop on failure or with mounts).
+- `--trim` (on `suspend` / `stop --suspend`): drop the guest page cache over ssh and wait 3 s
+  so free-page reporting returns the pages; real-vm-test prints both sizes to compare.

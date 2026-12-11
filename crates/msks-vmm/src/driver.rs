@@ -352,6 +352,9 @@ impl LocalCloudHypervisor {
             api.resume().await?;
             // The disks move on from here: the snapshot is spent.
             crate::snapshot::discard(&snap);
+            // The guest's wall clock lags by the time it was suspended and
+            // only the guest can fix that: flag it for the client (ssh).
+            let _ = std::fs::write(crate::snapshot::clock_flag(state, &spec.workspace_id), "");
         }
         let _ = std::fs::write(
             paths::vm_dir(state, &spec.workspace_id).join("boot-config.json"),

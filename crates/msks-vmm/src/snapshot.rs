@@ -34,6 +34,11 @@ pub fn dir(state_dir: &Path, id: &str) -> PathBuf {
     paths::vm_dir(state_dir, id).join("snapshot")
 }
 
+/// Present from a resume until a client has set the guest's clock.
+pub fn clock_flag(state_dir: &Path, id: &str) -> PathBuf {
+    paths::vm_dir(state_dir, id).join("clock-stale")
+}
+
 fn config_sha(cfg: &Value) -> String {
     // serde_json maps are ordered (no preserve_order), so this is stable.
     format!("{:x}", Sha256::digest(cfg.to_string().as_bytes()))
