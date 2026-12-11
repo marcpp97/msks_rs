@@ -5,6 +5,7 @@ mod bundle;
 mod client;
 mod config;
 mod egress;
+mod sbx;
 mod policy;
 mod forward;
 #[cfg(feature = "gui")]
@@ -210,6 +211,70 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run a command in a workspace over ssh (sbx exec): `-w` directory, `-e`
+    /// variables, `-u` login user, `-t` for a terminal.
+    Exec {
+        workspace: String,
+        #[arg(short = 'u', long)]
+        user: Option<String>,
+        #[arg(short = 'w', long)]
+        workdir: Option<String>,
+        /// KEY=VALUE, or a bare KEY taken from this environment; repeatable.
+        #[arg(short = 'e', long = "env")]
+        env: Vec<String>,
+        /// A file of KEY=VALUE lines; `--env` wins over it.
+        #[arg(long)]
+        env_file: Vec<String>,
+        /// Accepted for sbx compatibility: ssh always keeps stdin open.
+        #[arg(short = 'i', long)]
+        interactive: bool,
+        #[arg(short = 't', long)]
+        tty: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+    /// Copy between the host and a workspace (sbx cp): `msks cp ./f box:/dst`
+    /// or `msks cp box:/f ./`. rsync rules: a trailing `/` copies contents.
+    Cp {
+        src: String,
+        dst: String,
+        /// Follow symbolic links in the source.
+        #[arg(short = 'L', long)]
+        follow_link: bool,
+    },
+    /// Remove every stopped workspace (sbx prune).
+    Prune {
+        /// List what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not ask.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Run an agent (claude, codex, gemini, opencode, copilot, shell) in its
+    /// own workspace with a directory mounted at the same path (sbx run).
+    Run {
+        agent: String,
+        /// Host directory to work on (default: the current one).
+        path: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, env = "MSKSC_AGENT_IMAGE", default_value = "alpine-dev")]
+        image: String,
+        #[arg(long)]
+        cpus: Option<i64>,
+        #[arg(long)]
+        mem_mib: Option<i64>,
+        /// KEY=VALUE for the agent's environment; repeatable.
+        #[arg(short = 'e', long = "env")]
+        env: Vec<String>,
+        /// Start the workspace and print its name without opening a session.
+        #[arg(short, long)]
+        detach: bool,
+        /// Arguments for the agent, after `--`.
+        #[arg(last = true)]
+        agent_args: Vec<String>,
+    },
     /// Export or import the persistent home volume (an ext4 image).
     #[command(subcommand)]
     Home(VolCmd),
@@ -347,6 +412,7 @@ enum Cmd {
         mem_mib: Option<i64>,
     },
     /// Disk usage and pressure report.
+    #[command(alias = "df")]
     Storage,
     /// Show a workspace's public ssh key line (the one planted at create).
     Key {
@@ -706,13 +772,17 @@ fn opt(m: &mut serde_json::Map<String, Value>, k: &str, v: Option<impl Into<Valu
     }
 }
 
-async fn run(cli: Cli) -> Result<()> {
+async fn run(mut cli: Cli) -> Result<()> {
     let _ = JSON.set(cli.json);
     if let Some(o) = cli.owner.clone() {
         let _ = OWNER.set(o);
     }
     let c = Client::from_env()?;
     let ws = |w: &str, tail: &str| format!("/api/v1/workspaces/{w}{tail}");
+    // The sbx-shaped verbs become the ssh/rsync ones.
+    if matches!(cli.cmd, Cmd::Exec { .. } | Cmd::Cp { .. } | Cmd::Run { .. } | Cmd::Prune { .. }) {
+        cli.cmd = sbx::translate(&c, std::mem::replace(&mut cli.cmd, Cmd::Health)).await?;
+    }
     if let Cmd::Proxy(pc) = cli.cmd {
         let out = match pc {
             ProxyCmd::Add {
@@ -871,6 +941,10 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Events { .. }
         | Cmd::Egress(_)
         | Cmd::Policy(_)
+        | Cmd::Exec { .. }
+        | Cmd::Cp { .. }
+        | Cmd::Run { .. }
+        | Cmd::Prune { .. }
         | Cmd::Secret(_)
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }

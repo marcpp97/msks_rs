@@ -2368,3 +2368,42 @@ fn policy_rules_check_and_persist() {
     assert!(ok, "{err}");
     assert_eq!(verdict(&["policy", "check", "evil.example"]).0, "allow");
 }
+
+// ---- sbx-shaped verbs: prune, df, exec/cp refusals.
+#[test]
+fn sbx_verbs_prune_df_and_argument_checks() {
+    let d = start();
+    let dir = d.dir.path();
+    let ca = dir.join("msks-ca.pem");
+    let url = format!("https://127.0.0.1:{}", d.port);
+    let run = |args: &[&str]| msks(&url, Some("boot-token"), Some(&ca), args);
+    plain_workspace(dir, "old-a", false);
+    plain_workspace(dir, "old-b", false);
+
+    let (ok, out, err) = run(&["prune", "--dry-run"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let mut names: Vec<_> = v["would_remove"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["old-a", "old-b"]);
+    // Without --force and without a terminal, it refuses.
+    let (ok, _, err) = run(&["prune"]);
+    assert!(!ok && err.contains("--force"), "{err}");
+    let (ok, _, err) = run(&["df"]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = run(&["prune", "--force"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["removed"].as_array().unwrap().len(), 2);
+    let (_, out, _) = run(&["ls"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap().as_array().unwrap().len(), 0);
+
+    // Nothing left: a clean no-op.
+    let (ok, out, _) = run(&["prune", "--force"]);
+    assert!(ok && out.contains("would_remove"), "{out}");
+    // cp needs exactly one sandbox side; run knows its agents.
+    let (ok, _, err) = run(&["cp", "a", "b"]);
+    assert!(!ok && err.contains("sandbox:/path"), "{err}");
+    let (ok, _, err) = run(&["run", "nosuchagent"]);
+    assert!(!ok && err.contains("unknown agent"), "{err}");
+}
