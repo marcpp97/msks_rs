@@ -182,3 +182,33 @@ Aplicables con tests Rust mapeados: **69 de 69**; sin ninguno («falta»): **0**
 | test_ty_gate.py | 12 | interno, N/A | gate de tipos de Python | — |
 | test_virtiofsd_as.py | 6 | aplicable | helper virtiofsd-as | `virtiofsd-as:` |
 | test_wintitle.py | 7 | fuera de alcance | titulo de ventana de la GUI Qt | — |
+
+## Adaptador de la suite de API del original (`scripts/py-api-adapter/`)
+
+Ejecutado por coordinación sobre `637c0c6` (msksd + fake-ch reales): 123 ok / 155 fallos.
+
+| Fichero | ok | fallos |
+|---|---|---|
+| test_api.py | 62 | 114 |
+| test_clone_api.py | 8 | 16 |
+| test_proxy_api.py | 10 | 7 |
+| test_egress_api.py | 11 | 18 |
+| test_forward_api.py | 20 | 0 |
+| test_console_api.py | 12 | 0 |
+
+Clasificación (leyendo los tests; **no** se han reejecutado tras el arreglo):
+
+- **N/A, estado interno de Python** (mayoría): `stub.calls`, `stopping_workspaces`,
+  `seen_specs`, `app.state`, `seed_workspace(app)` (filas creadas por el modelo, p. ej. sin
+  clave ssh, que en Rust no pueden existir porque `create` la exige), monkeypatch de
+  `api_mod.CMDLINE` / `storage.state_usage` (507 por «storage floor»), fallos inyectados en
+  `StubMicrovm` (503/409/507), tests `daemon_exit_*` / `lifespan_exit_*`.
+- **Divergencia real, arreglada**: `egress_allowlist` inválida en `create` daba 201; ahora 400
+  con la entrada en `detail` (`parse_allowlist`). Test: `parity_create_refuses_bad_allowlist`.
+- **Decisión conocida, no es fallo**: proxy `-L` sin guest en marcha da `failed` (el original
+  `listening`).
+- **Sin verificar**: redacción de mensajes de resize/home floor, y el 422 de los mints
+  daemon-wide sobre filas sin clave (supuesto N/A por lo anterior).
+
+Recuento esperado tras el arreglo: ≈124 ok (solo se espera que cambie
+`test_create_refuses_unknown_mode_and_bad_specs`); estimación, no medido.

@@ -1381,6 +1381,19 @@ fn clone_source(dir: &Path, name: &str, extra: &str) -> serde_json::Value {
 }
 
 #[test]
+fn parity_create_refuses_bad_allowlist() {
+    let d = start();
+    let dir = d.dir.path();
+    let (k, r) = base_files(dir);
+    let body = format!(
+        r#"{{"name":"bad","kernel":"{k}","rootfs":"{r}","egress_allowlist":["two words"]}}"#
+    );
+    let (code, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
+    assert_eq!(code, 400, "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("two words"), "{v}");
+}
+
+#[test]
 fn parity_clone_copies_both_disks_and_row() {
     let d = start();
     let dir = d.dir.path();

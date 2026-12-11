@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use msks_core::MicrovmError;
+use msks_core::egress::parse_allowlist;
 use msks_core::settings::{ServerSettings, VmmSettings};
 use msks_core::spec::VmSpec;
 use msks_store::{NewWorkspace, Store, StoreError, Viewer, Workspace};
@@ -497,6 +498,7 @@ async fn create_workspace(
             "egress_mode must be one of {EGRESS_MODES:?}, got {mode:?}"
         )));
     }
+    let allowlist = parse_allowlist(b.egress_allowlist.as_deref().unwrap_or(&[])).map_err(bad)?;
     let coverage = b.secret_coverage.clone().unwrap_or_else(|| "all".into());
     if !SECRET_COVERAGES.contains(&coverage.as_str()) {
         return Err(bad(format!(
@@ -570,7 +572,7 @@ async fn create_workspace(
         egress: b.egress.unwrap_or(true),
         egress_mode: mode,
         secret_coverage: coverage,
-        egress_allowlist: b.egress_allowlist.clone().unwrap_or_default(),
+        egress_allowlist: allowlist,
         user_data: b.user_data.clone(),
         ssh_pubkey,
         login_user: b.user.clone(),
