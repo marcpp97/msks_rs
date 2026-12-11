@@ -308,8 +308,8 @@ enum Cmd {
     Console {
         workspace: String,
     },
-    /// Persistent proxies owned by the daemon.
-    #[command(subcommand)]
+    /// Persistent proxies owned by the daemon (sbx: port).
+    #[command(subcommand, visible_alias = "port")]
     Proxy(ProxyCmd),
     /// Secret placeholders: mint, list, renew, revoke, unlock.
     #[command(subcommand)]
@@ -376,8 +376,10 @@ enum Cmd {
         host: String,
     },
     /// List workspaces.
+    #[command(visible_alias = "list")]
     Ls,
     /// Show one workspace as JSON.
+    #[command(visible_alias = "inspect")]
     Info {
         workspace: String,
     },
@@ -426,7 +428,8 @@ enum Cmd {
     Key {
         workspace: String,
     },
-    /// The image catalog.
+    /// The image catalog (sbx: template).
+    #[command(visible_alias = "template")]
     Image {
         #[command(subcommand)]
         cmd: ImageCmd,

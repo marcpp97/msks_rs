@@ -55,6 +55,7 @@ pub enum SecretCmd {
         json: bool,
     },
     /// Revoke a placeholder.
+    #[command(visible_alias = "rm")]
     Revoke {
         #[arg(long)]
         name: String,

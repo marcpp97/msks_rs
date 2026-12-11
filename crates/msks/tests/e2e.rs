@@ -2385,6 +2385,11 @@ fn sbx_verbs_prune_df_and_argument_checks() {
     let run = |args: &[&str]| msks(&url, Some("boot-token"), Some(&ca), args);
     plain_workspace(dir, "old-a", false);
     plain_workspace(dir, "old-b", false);
+    // sbx-style names for existing verbs
+    for args in [&["list"][..], &["inspect", "old-a"], &["port", "ls"], &["template", "ls"]] {
+        let (ok, _, err) = run(args);
+        assert!(ok, "{args:?}: {err}");
+    }
 
     let (ok, out, err) = run(&["prune", "--dry-run"]);
     assert!(ok, "{err}");

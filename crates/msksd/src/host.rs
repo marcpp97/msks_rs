@@ -43,6 +43,11 @@ pub trait Host {
     /// Whether the invoking account holds `group` (root passes).
     fn in_group(&self, group: &str) -> Option<bool>;
     fn unit_active(&self) -> Option<bool>;
+    /// Whether the invoking account can open `path` for reading and writing
+    /// (`/dev/kvm` is often present but owned by group `kvm`).
+    fn can_open_rw(&self, path: &str) -> bool {
+        self.exists(path)
+    }
 }
 
 pub struct RealHost;
@@ -77,6 +82,13 @@ impl Host for RealHost {
     }
     fn read(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+    fn can_open_rw(&self, path: &str) -> bool {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .is_ok()
     }
     fn is_socket(&self, path: &str) -> bool {
         use std::os::unix::fs::FileTypeExt;
@@ -236,8 +248,15 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
     tool("ssh", "ssh", Level::Warn);
     tool("rsync", "rsync", Level::Warn);
 
-    rows.push(if h.exists("/dev/kvm") {
-        row("kvm", Level::Ok, "/dev/kvm present", vec![])
+    rows.push(if h.exists("/dev/kvm") && !h.can_open_rw("/dev/kvm") {
+        row(
+            "kvm",
+            Level::Err,
+            "/dev/kvm exists but this account cannot open it",
+            vec!["sudo usermod -aG kvm $USER  (then log in again); the service account needs it too: `sudo msksd setup`".into()],
+        )
+    } else if h.exists("/dev/kvm") {
+        row("kvm", Level::Ok, "/dev/kvm present and accessible", vec![])
     } else {
         row(
             "kvm",
@@ -692,8 +711,12 @@ mod tests {
         files: HashMap<String, String>,
         group: Option<bool>,
         unit: Option<bool>,
+        kvm_denied: bool,
     }
     impl Host for Fake {
+        fn can_open_rw(&self, p: &str) -> bool {
+            self.exists(p) && !(p == "/dev/kvm" && self.kvm_denied)
+        }
         fn which(&self, n: &str) -> Option<(String, bool)> {
             self.tools.get(n).cloned()
         }
@@ -741,6 +764,20 @@ mod tests {
         let (text, code) = render(&rows);
         assert_eq!(code, 1);
         assert!(text.contains("✗ mkisofs") && text.contains("error"));
+    }
+
+    #[test]
+    fn kvm_present_but_unreadable_is_an_error_with_the_group_hint() {
+        let mut h = Fake::default();
+        h.files.insert("/dev/kvm".into(), String::new());
+        h.kvm_denied = true;
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        let k = rows.iter().find(|r| r.name == "kvm").unwrap();
+        assert_eq!(k.level, Level::Err);
+        assert!(k.hint[0].contains("usermod -aG kvm"));
+        h.kvm_denied = false;
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert_eq!(rows.iter().find(|r| r.name == "kvm").unwrap().level, Level::Ok);
     }
 
     #[test]

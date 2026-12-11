@@ -12,22 +12,22 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 |---|---|---|
 | `run <agente>` (claude, codex, gemini, opencode, copilot, shell…) | `msks run <agente> [ruta]`: crea o reutiliza el workspace `<agente>-<dir>`, monta la ruta en el mismo camino, arranca y abre el agente por ssh | hecho (lógica probada; el arranque real, no) |
 | `create` | `msks create` (`--image --cpus --mem-mib --share --ssh-key …`) | hecho |
-| `ls` / `inspect` | `msks ls` / `msks info` (tabla; `--json` global) | hecho |
+| `ls` / `inspect` | `msks ls` (`list`) / `msks info` (`inspect`) (tabla; `--json` global) | hecho |
 | `stop` / `rm` / `prune` | `msks stop` / `rm` / `prune [--dry-run] [-f]` | hecho |
 | `reset` (borra todo) | `msks reset <ws>` devuelve un workspace a su imagen; para todo: `msks prune` + `rm` | parcial |
 | `exec -it -u -w -e --env-file` | `msks exec` (sobre ssh, con las mismas opciones) y `msks ssh` | hecho |
 | `cp` | `msks cp ./f ws:/dst` / `ws:/f ./` (rsync, `-L`) | hecho |
-| `port publish/unpublish/ls` | `msks proxy add/rm/ls` (`-L` host→guest, `-R`), `msks forward` | hecho (otro nombre) |
+| `port publish/unpublish/ls` | `msks port add/rm/ls` (= `msks proxy …`) (`-L` host→guest, `-R`), `msks forward` | hecho (otro nombre) |
 | `df` | `msks df` (= `storage`) | hecho |
-| `diagnose` | `msks doctor` (tabla de comprobaciones y qué instalar) | hecho; sin paquete de diagnóstico para subir |
+| `diagnose` | `msks doctor` (tabla de comprobaciones y qué instalar; avisa si `/dev/kvm` existe pero la cuenta no puede abrirlo) | hecho; sin paquete de diagnóstico para subir |
 | `policy allow/deny/ls/rm/check/log/reset` | `msks policy …` (reglas HTTP `[MÉTODO ]host[/ruta][?query]`, por workspace o globales, en caliente, persistentes en `policy.json`) | hecho |
 | `policy approval` (aprobar peticiones) | `msks egress ls/decide/watch` (modo `interactive`), consola de decisión en TUI/GUI | hecho |
 | `policy init` / `refresh` | `MSKSD_EGRESS_*`; `kill -HUP msksd` recarga las reglas de entorno | hecho |
 | Política de red por dominio (allow/deny de hosts) | modos de egress por workspace (`allow`, `static`, `interactive`) + lista blanca + reglas HTTP | hecho |
 | Inyección de credenciales por proxy (el agente solo ve un valor ficticio) | `msks secret mint/ls/revoke/renew/unlock/audit/probe`; centinelas `mskssec1_…`; cifrado age; el valor real nunca entra en el guest | hecho |
-| `secret set/ls/rm/import` | `msks secret set <servicio>` (ver abajo) y `mint/ls/revoke` | hecho: anthropic, openai, github, google (valor por `-t`, variable del host o stdin) |
+| `secret set/ls/rm/import` | `msks secret set <servicio>`, `ls`, `rm` (= `revoke`), `mint` | hecho: anthropic, openai, github, google (valor por `-t`, variable del host o stdin) |
 | Credenciales de proveedores LLM | proxy LLM propio (Anthropic y compatibles OpenAI, traduce entre ambos), límite `rpm` | hecho (mejora) |
-| Plantillas / imágenes (`template ls/load/rm/inspect/save`) | `msks image ls/import/info/rm/rename/default/check`; import por URL con `--sha256`; formato del original | hecho; `save` = `workspace export` + `image import` |
+| Plantillas / imágenes (`template ls/load/rm/inspect/save`) | `msks image` (= `msks template`) `ls/import/info/rm/rename/default/check`; import por URL con `--sha256`; formato del original | hecho; `save` = `workspace export` + `image import` |
 | Volúmenes persistentes (`volume`) | el `home` de cada workspace persiste; `msks home/root export/import` | hecho |
 | Workspace montado del host en la misma ruta | virtiofs (`--share`, `msks mount`), mismas rutas con `run` | hecho (probado en KVM sobre `dfc0cee`) |
 | `--clone` (copia privada del repo, original en solo lectura) | `msks run --clone` | hecho (sin probar en un guest real): `--share dir:/run/sandbox/source:ro` y `git clone` a `~/workspace` |

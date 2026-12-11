@@ -20,15 +20,21 @@ An open-source alternative to Docker Sandboxes (`sbx`): each AI agent runs in it
 own microVM, behind a proxy that enforces network policy and injects credentials
 so the guest never holds the real keys. Needs a Linux host with KVM.
 
+Five commands from nothing to an agent working in a microVM:
+
 ```
-packaging/install.sh          # build, install into /usr/local/bin, set up the service
-msks doctor                   # what is missing on this host, and how to install it
-msks image import <archive-or-url> --sha256 <hash>   # see docs/images.md
-msks run claude               # an agent in its own microVM, current directory mounted
-msks ls | msks exec <name> -w /tmp ls | msks cp ./f <name>:/tmp/
-msks policy deny evil.example # network rules, live; `msks policy log` shows decisions
-msks prune -f                 # remove stopped workspaces
+packaging/install.sh                       # 1. build, install, create accounts, start the service
+msks doctor                                # 2. kvm, cloud-hypervisor, virtiofsd, nft, groups: what is missing and how to fix it
+msks image import <archive-or-url> --sha256 <hash>   # 3. an image (docs/images.md); the Alpine ones boot in ~1.5 s
+msks secret set anthropic                  # 4. the key stays on the host; the guest gets a placeholder
+msks run claude                            # 5. an agent in its own microVM, current directory mounted
 ```
+
+Then: `msks ls`, `msks exec <name> -w /tmp ls`, `msks cp ./f <name>:/tmp/`,
+`msks policy deny evil.example` (live; `msks policy log` shows decisions),
+`msks port add <name> -L 8080:localhost:80`, `msks prune -f`,
+`msks completion bash`. `msks doctor` exits 1 if something needed is missing and
+prints the command that fixes each item (`✓` ok, `⚠` optional, `✗` required).
 
 Packages: `packaging/build-deb.sh` (.deb), `packaging/msks.spec` (rpm),
 `packaging/nix/package.nix` and `dist/nixos/` (Nix). What matches `sbx` and what
