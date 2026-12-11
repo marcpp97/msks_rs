@@ -485,7 +485,7 @@ Qué le falta a msksd para arrancarla (leído, no probado): el contrato coincide
 | stop | 1,08 s | 1,92 s |
 | CPU total del demonio | 4,2 s | 12,5 s |
 | ssh listo (medido desde el host, con el sondeo viejo) | 25,97 s (artefacto, ver abajo) | 9,81 s |
-| **cloud-init terminado** | **26,76 s** | **12,98 s** |
+| cloud-init terminado (desde el host, mismo artefacto) | 26,76 s | 12,98 s |
 
 **Corrección: la frase «ssh listo es peor en Rust» era falsa; era un artefacto del banco.** El bucle reintentaba `ssh` cada 0,2 s antes de que la VM tuviera la clave. El cliente Rust (10 ms de arranque) sumaba 3 fallos de autenticación y sshd lo bloqueaba (`PerSourcePenalties`: «drop connection … penalty: failed authentication», 8 veces en el journal); el cliente Python (0,5 s de arranque) se quedaba en 2 y no se bloqueaba. El balloon no influye (`rust-nb` igual). Dentro del guest, cloud-init acabó a Up 9,92 s (Rust) / 8,52 s (Rust sin balloon) / 7,78 s (Python), una pasada. Con un `sleep 12` antes del primer intento: ssh listo 12,45 s (Rust) / 14,48 s (Python), cloud-init 13,25 / 17,58 s. Es decir, el guest arranca igual de rápido bajo los dos demonios.
 
