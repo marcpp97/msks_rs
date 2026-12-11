@@ -76,7 +76,7 @@ rm -f "$ROOT"/etc/ssh/ssh_host_*_key "$ROOT"/etc/ssh/ssh_host_*_key.pub
 # root has no password; only keys get in. The serial shell is the console.
 chroot "$ROOT" /bin/sh -c 'passwd -d root >/dev/null 2>&1 || true'
 # The seed plants keys for `msks` and installs into /home/msks (the contract).
-chroot "$ROOT" /bin/sh -c 'grep -q '^wheel:' /etc/group || addgroup -S wheel; addgroup -g 1000 msks; adduser -D -u 1000 -G msks -s /bin/sh msks; addgroup msks wheel'
+chroot "$ROOT" /bin/sh -c 'grep -q "^wheel:" /etc/group || addgroup -S wheel; addgroup -g 1000 msks; adduser -D -u 1000 -G msks -s /bin/sh msks; addgroup msks wheel'
 # sshd refuses locked ("!") accounts even for keys; "*" is no password, not locked.
 sed -i 's/^\(msks:\)[^:]*:/\1*:/' "$ROOT/etc/shadow"
 mkdir -p "$ROOT/home" "$ROOT/var/lib/msks" "$ROOT/var/lib/cloud/scripts/per-boot"
