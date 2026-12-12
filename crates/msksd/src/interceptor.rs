@@ -540,8 +540,8 @@ struct Conn {
 
 /// The upstream connection: HTTP/1.1 (one request at a time) or HTTP/2.
 enum Up {
-    H1(hyper::client::conn::http1::SendRequest<Incoming>),
-    H2(hyper::client::conn::http2::SendRequest<Incoming>),
+    H1(hyper::client::conn::http1::SendRequest<Body>),
+    H2(hyper::client::conn::http2::SendRequest<Body>),
 }
 
 impl Up {
@@ -1150,7 +1150,15 @@ impl Interceptor {
             }
         }
         let entries = self.entries_of(&ctx.ws);
-        match self.swap(ctx, &host, &entries, &mut parts).await {
+        let head = self.swap(ctx, &host, &entries, &mut parts).await;
+        let (body, in_body) = match self
+            .swap_body(ctx, &host, &entries, &mut parts, body)
+            .await
+        {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        match head.map(|h| h || in_body) {
             Ok(true) if ctx.sni.is_some() => {
                 // The destination is the one the wire named, never a
                 // Host header the guest chose.
@@ -1276,6 +1284,62 @@ impl Interceptor {
         Ok(swapped)
     }
 
+    /// Replace sentinels in a small text body (JSON, form, text). Skipped
+    /// for compressed, binary or unsized bodies and when no secret covers
+    /// the destination: those stream through untouched.
+    async fn swap_body(
+        &self,
+        ctx: &Ctx,
+        host: &str,
+        entries: &[Entry],
+        parts: &mut Parts,
+        body: Incoming,
+    ) -> Result<(Body, bool), Response<Body>> {
+        let Some((len, kind)) = body_swappable(&parts.headers) else {
+            return Ok((body.boxed(), false));
+        };
+        let cands: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| e.covers && dest_covers(&e.dests, host))
+            .collect();
+        if cands.is_empty() {
+            return Ok((body.boxed(), false));
+        }
+        let Ok(collected) = body.collect().await else {
+            return Err(text(400, "msks: could not read the request body.\n"));
+        };
+        let mut data = collected.to_bytes().to_vec();
+        debug_assert!(data.len() <= len);
+        let mut swapped = false;
+        for e in cands {
+            let needle = e.sentinel.as_bytes();
+            if !contains(&data, needle) {
+                continue;
+            }
+            match self.valid(&e.sentinel).await {
+                Err(()) => return Err(text(502, MSG_UNAVAILABLE)),
+                Ok(false) => continue,
+                Ok(true) => {}
+            }
+            let Some(secret) = self.secrets.plain.read(&e.backend_ref) else {
+                return Err(text(423, MSG_LOCKED));
+            };
+            let rep = encode_secret(kind, &secret);
+            if let Some(n) = replace_bytes(&data, needle, rep.as_bytes()) {
+                data = n;
+                swapped = true;
+                self.announce("secret.swap", &ctx.ws, e, host);
+            }
+        }
+        if swapped && let Ok(v) = HeaderValue::from_str(&data.len().to_string()) {
+            parts.headers.insert(hyper::header::CONTENT_LENGTH, v);
+        }
+        let b = Full::new(Bytes::from(data))
+            .map_err(|e| match e {})
+            .boxed();
+        Ok((b, swapped))
+    }
+
     // ---- upstream -------------------------------------------------------------
 
     async fn forward(
@@ -1283,7 +1347,7 @@ impl Interceptor {
         ctx: &Ctx,
         conn: &Conn,
         host: &str,
-        mut req: Request<Incoming>,
+        mut req: Request<Body>,
     ) -> io::Result<Response<Incoming>> {
         let port = ctx.dst.port();
         let key = format!("{host}:{port}");
@@ -1351,11 +1415,72 @@ impl Interceptor {
     }
 }
 
+/// Largest request body we buffer to look for sentinels.
+const BODY_LIMIT: u64 = 1 << 20;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum BodyKind {
+    Json,
+    Form,
+    Text,
+}
+
+/// `Some` when the body is small, sized, uncompressed text.
+fn body_swappable(h: &hyper::HeaderMap) -> Option<(usize, BodyKind)> {
+    if h.contains_key(hyper::header::CONTENT_ENCODING) {
+        return None;
+    }
+    let ct = h
+        .get(hyper::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?
+        .to_ascii_lowercase();
+    let kind = if ct.starts_with("application/json") || ct.contains("+json") {
+        BodyKind::Json
+    } else if ct.starts_with("application/x-www-form-urlencoded") {
+        BodyKind::Form
+    } else if ct.starts_with("text/") {
+        BodyKind::Text
+    } else {
+        return None;
+    };
+    let n: u64 = h
+        .get(hyper::header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()?;
+    (n > 0 && n <= BODY_LIMIT).then_some((n as usize, kind))
+}
+
+/// The secret as it must appear inside the body: JSON-escaped or
+/// percent-encoded so it cannot break the document.
+fn encode_secret(kind: BodyKind, secret: &str) -> String {
+    match kind {
+        BodyKind::Json => {
+            let s = serde_json::to_string(secret).unwrap_or_default();
+            s.trim_matches('"').to_string()
+        }
+        BodyKind::Form => {
+            let mut o = String::new();
+            for b in secret.bytes() {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    o.push(b as char);
+                } else {
+                    o.push_str(&format!("%{b:02X}"));
+                }
+            }
+            o
+        }
+        BodyKind::Text => secret.to_string(),
+    }
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
-async fn handshake<S>(io: S) -> io::Result<hyper::client::conn::http1::SendRequest<Incoming>>
+async fn handshake<S>(io: S) -> io::Result<hyper::client::conn::http1::SendRequest<Body>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -1574,6 +1699,62 @@ mod tests {
         assert!(seen.contains("GET /p?k=s3cret "), "{seen}");
         assert!(seen.to_lowercase().contains("authorization: bearer s3cret"));
         assert!(!seen.contains(SENT));
+    }
+
+    #[tokio::test]
+    async fn json_body_gets_the_secret_and_a_new_length() {
+        let (ic, _d) = setup("allow", true);
+        let (dst, rx) = upstream().await;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            ic.serve_conn("w".into(), s, dst).await;
+        });
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let body = format!("{{\"refresh_token\":\"{SENT}\"}}");
+        let req = format!(
+            "POST /t HTTP/1.1\r\nHost: up.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        c.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out).await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        let seen = rx.await.unwrap();
+        assert!(seen.ends_with("{\"refresh_token\":\"s3cret\"}"), "{seen}");
+        assert!(seen.to_lowercase().contains("content-length: 26\r\n"), "{seen}");
+        assert!(!seen.contains(SENT));
+    }
+
+    #[test]
+    fn body_swap_applies_to_small_uncompressed_text_only() {
+        let h = |ct: &str, cl: &str, enc: Option<&str>| {
+            let mut m = hyper::HeaderMap::new();
+            m.insert("content-type", ct.parse().unwrap());
+            m.insert("content-length", cl.parse().unwrap());
+            if let Some(e) = enc {
+                m.insert("content-encoding", e.parse().unwrap());
+            }
+            m
+        };
+        assert_eq!(
+            body_swappable(&h("application/json; charset=utf-8", "10", None)),
+            Some((10, BodyKind::Json))
+        );
+        assert!(body_swappable(&h("application/octet-stream", "10", None)).is_none());
+        assert!(body_swappable(&h("application/json", "10", Some("gzip"))).is_none());
+        assert!(body_swappable(&h("application/json", "9999999", None)).is_none());
+        let mut nolen = h("application/json", "1", None);
+        nolen.remove("content-length");
+        assert!(body_swappable(&nolen).is_none());
+    }
+
+    #[test]
+    fn secrets_are_escaped_for_the_body_they_land_in() {
+        assert_eq!(encode_secret(BodyKind::Json, "a\"b\\c"), "a\\\"b\\\\c");
+        assert_eq!(encode_secret(BodyKind::Form, "a b&c=d"), "a%20b%26c%3Dd");
+        assert_eq!(encode_secret(BodyKind::Text, "a b"), "a b");
     }
 
     async fn with_rules(deny: &[&str], allow: &[&str]) -> String {
