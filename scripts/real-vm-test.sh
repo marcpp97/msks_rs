@@ -398,7 +398,7 @@ if ! virtiofsd --version 2>/dev/null | grep -Eq "$VFS_RE"; then
   printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' >/etc/apt/preferences.d/trixie
   if apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends -t trixie virtiofsd >"$WORK/vfs-apt.log" 2>&1; then
     echo "virtiofsd from trixie: $(virtiofsd --version 2>&1 | head -n1) sha256=$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)"
-    if [ -n "${VIRTIOFSD_SHA256:-}" ] && [ "$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)" != "$VIRTIOFSD_SHA256" ]; then
+    if [ -n "${VIRTIOFSD_SHA256:=477d185c64d266e94cebb0662242e0553fe1756db27a4c28b82d8e365b9efc7b}" ] && [ "$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)" != "$VIRTIOFSD_SHA256" ]; then
       echo "virtiofsd sha256 does not match VIRTIOFSD_SHA256: not used"; apt-get remove -y -qq virtiofsd >/dev/null 2>&1 || true
     fi
   else

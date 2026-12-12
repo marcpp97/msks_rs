@@ -432,12 +432,12 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 - `bridge`: falta a propósito (el puente -L ya lo da `msks proxy`/`forward`).
 - Snapshot/restore: diseño en `docs/snapshot-design.md`, código en `chapi` y `scripts/snapshot-spike.sh` (sin ejecutar; necesita KVM).
 - Consola de consentimiento: **hecha en la TUI** (pestaña Egress: a/o/f/d sobre solicitudes pendientes; 21c6fbd, probada con teclas, no en un terminal real). Web: no existe interfaz web.
-- Fijar `VIRTIOFSD_SHA256` por defecto en `real-vm-test.sh` (hoy opcional): falta el hash de virtiofsd 1.13.2 que imprime el script (`virtiofsd from trixie: … sha256=`); no se inventa.
+- `VIRTIOFSD_SHA256` ya fijado por defecto (477d185c…, virtiofsd 1.13.2 de trixie, impreso por real-vm-test.sh sobre b6107fc), en el envoltorio docker y en el cuerpo del script.
 
 **Falta por probar:**
 - Virtiofs: probado en KVM (dfc0cee, ver decisión 1); falta repetirlo en otros hosts sin AppArmor/seccomp sueltos.
 - Banco: «ssh listo» se mide con el reintento del cliente nuevo activo (`msks ssh`, espera 3 s tras un fallo de autenticación), lo que cuantiza a 3 s; para comparar usar `MSKSC_SSH_RETRIES=0`.
-- Imagen Debian del original sin `virtio_balloon`: el balloon no actúa; decidir si se carga el módulo o se documenta.
+- Imagen Debian del original sin `virtio_balloon`: decidido documentar, no tocar (no se puede probar el build de Nix aquí; el aviso del daemon y `docs/usage.md` ya dicen cómo arreglarla). Las imágenes Alpine propias sí lo traen.
 - `virtiofsd-as` en un host real con cloud-hypervisor (solo probado como root en contenedor con un virtiofsd falso).
 - Fedora y NixOS en máquinas reales (en contenedor: Fedora PASS, Nix evalúa y construye; nada arrancó).
 - La suite de Python del original contra el demonio Rust (no ejecutada; `docs/parity.md` va por nombre de fichero).
