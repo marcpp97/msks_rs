@@ -454,7 +454,8 @@ Coordinación: `real-vm-test.sh` PASS sobre fccc8a6 (rc=0): arranque 0,68 s, ssh
 - *Depende del dueño:* publicar la release `latest` con `images.json` y los `.tar.zst` (sin ella `image pull` da 404 y no hay «de una»); publicar binarios precompilados (tarball) para no compilar: `packaging/install.sh` ya los usa si hay `bin/`; un `curl | sh` de una línea necesita esa release.
 - *Propuesta, necesita su OK (cambia el comportamiento por defecto):* que `msks create`/`run` sin imagen haga `image pull` solo (con aviso en stderr). Hoy solo sugiere la orden.
 - *Necesita PC del usuario:* `setup --uninstall` real, política firewalld con salida a internet, `ufw`/Ubuntu, completado en Fedora, `image pull` contra la release real.
-- *Sigue sin hacer:* completado dinámico zsh/fish; `msks logs -f`; tabla compacta para el resto de listados (`image ls`, `proxy ls`).
+- *Hecho después (4fb4a75):* `msks logs -f` (sondea cada 0,5 s y pinta lo nuevo; el daemon recorta la cabeza del fichero, por eso se busca la cola vieja en la nueva); `image ls` y `proxy ls` compactos en terminal; completado dinámico para zsh y fish (**escrito, sin probar: no hay zsh ni fish aquí**; solo se comprueba el texto generado); README y `docs/usage.md` al día.
+- *Sigue sin hacer:* compactar otros listados (`token ls`, `policy`, `secret ls`); `setup` no instala los completados de zsh/fish; `create`/`run` con `image pull` automático espera el OK del usuario.
 
 **Requiere el PC del usuario (no hecho aquí):** ejecutar `setup --uninstall` real; probar la política firewalld con la salida a internet del guest; reprobar `msks run shell`; `ufw`/Ubuntu; rpm/Fedora Server.
 
