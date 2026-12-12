@@ -1158,6 +1158,11 @@ impl Interceptor {
             Ok(b) => b,
             Err(r) => return r,
         };
+        let swapped = matches!(&head, Ok(h) if *h || in_body);
+        if swapped {
+            // So the answer arrives readable and can be scrubbed of the secret.
+            parts.headers.remove(hyper::header::ACCEPT_ENCODING);
+        }
         match head.map(|h| h || in_body) {
             Ok(true) if ctx.sni.is_some() => {
                 // The destination is the one the wire named, never a
@@ -1194,7 +1199,11 @@ impl Interceptor {
                 if down_h2 {
                     strip_hop(r.headers_mut());
                 }
-                r.map(|b| b.boxed())
+                if swapped {
+                    self.scrub_response(&host, &entries, r).await
+                } else {
+                    r.map(|b| b.boxed())
+                }
             }
             Err(e) => {
                 tracing::debug!("interceptor upstream {host}: {e}");
@@ -1338,6 +1347,47 @@ impl Interceptor {
             .map_err(|e| match e {})
             .boxed();
         Ok((b, swapped))
+    }
+
+    /// The reverse swap: a small text answer to a request that carried a
+    /// secret gets that secret turned back into its placeholder, so an API
+    /// that echoes it never shows it to the guest. Compressed, binary or
+    /// unsized answers pass untouched.
+    async fn scrub_response(
+        &self,
+        host: &str,
+        entries: &[Entry],
+        r: Response<Incoming>,
+    ) -> Response<Body> {
+        let Some((_, kind)) = body_swappable(r.headers()) else {
+            return r.map(|b| b.boxed());
+        };
+        let (mut parts, body) = r.into_parts();
+        let Ok(collected) = body.collect().await else {
+            return text(502, MSG_UPSTREAM);
+        };
+        let mut data = collected.to_bytes().to_vec();
+        let mut changed = false;
+        for e in entries
+            .iter()
+            .filter(|e| e.covers && dest_covers(&e.dests, host))
+        {
+            let Some(secret) = self.secrets.plain.read(&e.backend_ref) else {
+                continue;
+            };
+            let real = encode_secret(kind, &secret);
+            if let Some(n) = replace_bytes(&data, real.as_bytes(), e.sentinel.as_bytes()) {
+                data = n;
+                changed = true;
+            }
+        }
+        if changed && let Ok(v) = HeaderValue::from_str(&data.len().to_string()) {
+            parts.headers.insert(hyper::header::CONTENT_LENGTH, v);
+        }
+        let b = Full::new(Bytes::from(data))
+            .map_err(|e| match e {})
+            .boxed();
+        Response::from_parts(parts, b)
     }
 
     // ---- upstream -------------------------------------------------------------
@@ -1725,6 +1775,43 @@ mod tests {
         assert!(seen.ends_with("{\"refresh_token\":\"s3cret\"}"), "{seen}");
         assert!(seen.to_lowercase().contains("content-length: 26\r\n"), "{seen}");
         assert!(!seen.contains(SENT));
+    }
+
+    #[tokio::test]
+    async fn an_echoed_secret_is_turned_back_into_the_placeholder() {
+        let (ic, _d) = setup("allow", true);
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(dst) = l.local_addr().unwrap() else {
+            unreachable!()
+        };
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = vec![0u8; 4096];
+            let n = s.read(&mut b).await.unwrap();
+            let seen = String::from_utf8_lossy(&b[..n]).into_owned();
+            assert!(!seen.to_lowercase().contains("accept-encoding"));
+            let body = "{\"echo\":\"s3cret\"}";
+            let r = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(r.as_bytes()).await.unwrap();
+        });
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l2.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = l2.accept().await.unwrap();
+            ic.serve_conn("w".into(), s, dst).await;
+        });
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /p HTTP/1.1\r\nHost: up.test\r\nAuthorization: Bearer {SENT}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+        );
+        c.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out).await;
+        assert!(out.ends_with(&format!("{{\"echo\":\"{SENT}\"}}")), "{out}");
+        assert!(!out.contains("s3cret"), "{out}");
     }
 
     #[test]
