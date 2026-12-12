@@ -19,9 +19,6 @@ grep
 ripgrep
 less
 nano
-nodejs
-npm
-python3
 build-base
 docker
 docker-cli-compose
@@ -29,8 +26,6 @@ iptables
 libgcc
 libstdc++
 strace
-py3-pip
-uv
 github-cli
 tmux
 unzip

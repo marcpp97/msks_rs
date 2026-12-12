@@ -1,7 +1,12 @@
 #!/bin/sh
 # Runs inside the chroot after the packages are installed.
 set -eu
+# The package ships a native binary (bin/claude.exe); Node is only needed to
+# install it, so add it for this step and remove it before the check below.
+apk add --no-cache --virtual .node nodejs npm
 npm install -g @anthropic-ai/claude-code
+apk del .node
+rm -rf /root/.npm
 # Anthropic's Alpine notes: libgcc, libstdc++ and the system ripgrep, not the bundled one.
 echo 'export USE_BUILTIN_RIPGREP=0' > /etc/profile.d/claude.sh
 # Fail the build, with the whole output, if the CLI does not even print a version.
