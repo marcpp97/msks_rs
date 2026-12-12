@@ -443,6 +443,8 @@ Tabla completa en `docs/sbx-parity.md`. Hecho en esta ronda (todo con tests unit
 - La suite de Python del original contra el demonio Rust (no ejecutada; `docs/parity.md` va por nombre de fichero).
 - `msks image check` con arranque en archivos de otros proveedores (solo `alpine-base:3.22`).
 - Coste de CPU del balloon con cargas largas; por qué el RSS tras `dockerd` apenas baja a 256 MiB.
+- Espera del socket tras un restart (226137c): 3 s, y hasta 15 s si `systemctl is-active msksd` dice activating/deactivating/reloading. Solo probado sin daemon (falla a los 3 s con el mensaje); el caso «unidad arrancando» no se ha ejercitado (aquí no hay systemd).
+- Resultados de coordinación sobre b6107fc: arranque 0,68 s, ssh 1,13 s, resume 0,60 s (PASS). e457baf sin relanzar (solo cambia la búsqueda del helper).
 - `USE_BUILTIN_RIPGREP=0` con `msks ssh` y un comando suelto.
 - TUI y GUI en terminal/ventana real; TLS contra proveedores LLM reales.
 
