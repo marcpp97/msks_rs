@@ -459,25 +459,39 @@ fn nft_row(h: &dyn Host) -> Option<Row> {
 }
 
 /// The printable report and the exit code (1 when any row errors).
+#[cfg(test)]
 pub fn render(rows: &[Row]) -> (String, i32) {
+    render_with(rows, false)
+}
+
+/// `pretty` (a terminal): coloured marks and no detail on passing rows.
+pub fn render_with(rows: &[Row], pretty: bool) -> (String, i32) {
     let mut out = String::new();
     let (mut ok, mut warn, mut err) = (0, 0, 0);
     for r in rows {
-        let m = match r.level {
+        let (m, col) = match r.level {
             Level::Ok => {
                 ok += 1;
-                "✓"
+                ("✓", "\x1b[32m")
             }
             Level::Warn => {
                 warn += 1;
-                "⚠"
+                ("⚠", "\x1b[33m")
             }
             Level::Err => {
                 err += 1;
-                "✗"
+                ("✗", "\x1b[31m")
             }
         };
-        out.push_str(&format!("{m} {}: {}\n", r.name, r.detail));
+        if pretty {
+            if r.level == Level::Ok {
+                out.push_str(&format!("{col}{m}\x1b[0m {}\n", r.name));
+            } else {
+                out.push_str(&format!("{col}{m}\x1b[0m {}: {}\n", r.name, r.detail));
+            }
+        } else {
+            out.push_str(&format!("{m} {}: {}\n", r.name, r.detail));
+        }
         for h in &r.hint {
             out.push_str(&format!("    {h}\n"));
         }
@@ -497,7 +511,9 @@ pub fn render(rows: &[Row]) -> (String, i32) {
 pub fn run_doctor(env: &Env) -> anyhow::Result<i32> {
     let vmm = VmmSettings::from_env(env).map_err(anyhow::Error::msg)?;
     let net = NetSettings::from_env(env).map_err(anyhow::Error::msg)?;
-    let (text, code) = render(&doctor(&RealHost, &vmm, &net));
+    use std::io::IsTerminal;
+    let pretty = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let (text, code) = render_with(&doctor(&RealHost, &vmm, &net), pretty);
     print!("{text}");
     Ok(code)
 }
@@ -848,7 +864,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         )
     } else {
         format!(
-            "added {} to the `{ACCESS_GROUP}` group: it applies at once, no new login or newgrp needed. Run `msks doctor`, then `msks image pull` and `msks create w1`",
+            "{} can use msks now (group `{ACCESS_GROUP}`, no relogin). Next: msks doctor · msks image pull · msks create w1",
             users.join(", ")
         )
     }));
@@ -986,13 +1002,14 @@ fn phase(s: &Step) -> &'static str {
 }
 
 struct Spinner {
+    show: bool,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     label: &'static str,
 }
 
 impl Spinner {
-    fn start(label: &'static str) -> Self {
+    fn start(label: &'static str, show: bool) -> Self {
         use std::io::Write;
         use std::sync::atomic::{AtomicBool, Ordering};
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -1007,13 +1024,17 @@ impl Spinner {
                 std::thread::sleep(std::time::Duration::from_millis(80));
             }
         });
-        Spinner { stop, handle: Some(handle), label }
+        Spinner { show, stop, handle: Some(handle), label }
     }
 
     fn finish(mut self, ok: bool) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+        if !self.show && ok {
+            print!("\r\x1b[2K");
+            return;
         }
         println!("\r\x1b[2K{} {}", if ok { "\x1b[32m✓\x1b[0m" } else { "\x1b[31m✗\x1b[0m" }, self.label);
     }
@@ -1035,6 +1056,7 @@ pub fn execute(steps: &[Step], root: Option<&Path>, dry_run: bool) -> anyhow::Re
         && root.is_none()
         && std::env::var_os("MSKSD_SETUP_VERBOSE").is_none_or(|v| v.is_empty());
     let mut current: Option<(&'static str, Spinner)> = None;
+    let mut shown: Vec<&'static str> = Vec::new();
     let close = |cur: &mut Option<(&'static str, Spinner)>, ok: bool| {
         if let Some((_, sp)) = cur.take() {
             sp.finish(ok);
@@ -1047,7 +1069,9 @@ pub fn execute(steps: &[Step], root: Option<&Path>, dry_run: bool) -> anyhow::Re
                 close(&mut current, true);
             } else if current.as_ref().is_none_or(|(p, _)| *p != ph) {
                 close(&mut current, true);
-                current = Some((ph, Spinner::start(ph)));
+                let first = !shown.contains(&ph);
+                shown.push(ph);
+                current = Some((ph, Spinner::start(ph, first)));
             }
         }
         match s {

@@ -32,16 +32,16 @@ use serde_json::{Value, json};
 #[command(name = "msks", version, about = "msks workspace client")]
 struct Cli {
     /// Act on another user's workspaces (operators only).
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     owner: Option<String>,
     /// Use this daemon alias from the config file.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     daemon: Option<String>,
     /// Client config file (`none` to ignore config files).
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     config: Option<String>,
     /// Print the daemon's answer as JSON instead of a table.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Global options")]
     json: bool,
     #[command(subcommand)]
     cmd: Cmd,
@@ -349,11 +349,15 @@ enum Cmd {
     },
     /// Create a workspace.
     Create {
+        /// Name of the new workspace.
         name: String,
+        /// Image to use (name[:version] or hash); default: the default image.
         #[arg(long)]
         image: Option<String>,
+        /// Kernel path (instead of an image).
         #[arg(long)]
         kernel: Option<String>,
+        /// Root filesystem path (instead of an image).
         #[arg(long)]
         rootfs: Option<String>,
         /// Explicit initrd path.
@@ -362,12 +366,16 @@ enum Cmd {
         /// Explicit kernel command line.
         #[arg(long)]
         cmdline: Option<String>,
+        /// Virtual CPUs.
         #[arg(long)]
         cpus: Option<i64>,
+        /// Memory in MiB.
         #[arg(long)]
         mem_mib: Option<i64>,
+        /// Root disk size in MiB.
         #[arg(long)]
         root_mib: Option<i64>,
+        /// Home disk size in MiB.
         #[arg(long)]
         home_mib: Option<i64>,
         /// A cloud-init payload file (#cloud-config or a #! script); `-` reads stdin.
@@ -1325,13 +1333,18 @@ async fn run(mut cli: Cli) -> Result<()> {
             opt(&mut m, "mem_mib", mem_mib);
             opt(&mut m, "root_mib", root_mib);
             opt(&mut m, "home_mib", home_mib);
-            call(
+            let v = call(
                 &c,
                 Method::POST,
                 "/api/v1/workspaces",
                 Some(Value::Object(m)),
             )
-            .await?
+            .await?;
+            if !cli.json && tabular::color_on() {
+                println!("{}", tabular::pretty_info(&v));
+                return Ok(());
+            }
+            v
         }
         Cmd::Mount { workspace, spec } => {
             let row = call(&c, Method::GET, &ws(&workspace, ""), None).await?;

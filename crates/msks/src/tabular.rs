@@ -373,7 +373,7 @@ pub fn pretty_images(rows: &[Value]) -> String {
         .collect();
     let mut t = dotted(&["IMAGE", "ARCH", "HASH"], &body, &dots);
     if dots.iter().any(Option::is_some) {
-        t.push_str(&format!("\n{DIM}  ● default image · details: msks image info <image>{RESET}"));
+        t.push_str(&format!("\n{DIM}  ● default: what `msks create` uses without --image{RESET}"));
     }
     t
 }
