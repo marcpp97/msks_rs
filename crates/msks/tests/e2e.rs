@@ -1129,6 +1129,62 @@ fn image_import_by_url() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+#[test]
+fn image_pull_from_a_catalog() {
+    use std::io::{Read, Write};
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks_text(&url, None, None, a);
+    let img = make_image(dir, "web", "2.0");
+    let body = std::fs::read(&img).unwrap();
+    let sum =
+        String::from_utf8(Command::new("sha256sum").arg(&img).output().unwrap().stdout).unwrap();
+    let sum = sum.split_whitespace().next().unwrap().to_string();
+    let catalog = format!(
+        r#"{{"schema":1,"images":[{{"name":"web","version":"2.0","url":"web.tar","sha256":"{sum}","size":{}}}]}}"#,
+        body.len()
+    );
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let (code, data): (&str, Vec<u8>) = if req.contains("GET /images.json") {
+                ("200 OK", catalog.clone().into_bytes())
+            } else if req.contains("GET /web.tar") {
+                ("200 OK", body.clone())
+            } else {
+                ("404 Not Found", b"no".to_vec())
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                data.len()
+            );
+            let _ = s.write_all(&data);
+        }
+    });
+    let cat = format!("http://127.0.0.1:{port}/images.json");
+    let (ok, out, err) = run(&["image", "pull", "--list", "--catalog", &cat]);
+    assert!(ok && out.contains("web"), "{out}{err}");
+    // Not in the catalog: 404 naming what it has.
+    let (ok, _, err) = run(&["image", "pull", "nope", "--catalog", &cat]);
+    assert!(!ok && err.contains("web:2.0"), "{err}");
+    // Nothing published at the URL: a clear hint.
+    let bad = format!("http://127.0.0.1:{port}/missing.json");
+    let (ok, _, err) = run(&["image", "pull", "web", "--catalog", &bad]);
+    assert!(!ok && err.contains("build-image.sh"), "{err}");
+    let (ok, out, err) = run(&["image", "pull", "web:2.0", "--catalog", &cat]);
+    assert!(ok, "{err}");
+    assert!(out.contains("web"), "{out}");
+    let (_, out, _) = run(&["image", "ls"]);
+    assert!(out.contains("web"), "{out}");
+}
+
 fn walk(p: &Path) -> Vec<PathBuf> {
     let mut v = vec![];
     if let Ok(rd) = std::fs::read_dir(p) {

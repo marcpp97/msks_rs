@@ -483,6 +483,18 @@ enum ImageCmd {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// Download a published image (default `alpine-base`) from the image catalog and import it.
+    /// The catalog is a GitHub release of this project; `--catalog URL` or MSKSD_IMAGE_CATALOG
+    /// (on the daemon) point elsewhere.
+    Pull {
+        /// `name` or `name:version`
+        name: Option<String>,
+        #[arg(long)]
+        catalog: Option<String>,
+        /// Only list what the catalog offers.
+        #[arg(long)]
+        list: bool,
+    },
     /// Set the default image (a ref), or clear it with --clear.
     Default {
         reference: Option<String>,
@@ -1291,7 +1303,13 @@ async fn run(mut cli: Cli) -> Result<()> {
         Cmd::Storage => call(&c, Method::GET, "/api/v1/storage", None).await?,
         Cmd::Image { cmd } => match cmd {
             ImageCmd::Check { .. } => unreachable!(),
-            ImageCmd::Ls => call(&c, Method::GET, "/api/v1/images", None).await?,
+            ImageCmd::Ls => {
+                let v = call(&c, Method::GET, "/api/v1/images", None).await?;
+                if v.as_array().is_some_and(|a| a.is_empty()) && !as_json() {
+                    eprintln!("msks: no images yet. Get one with: msks image pull   (or build one: scripts/build-image.sh base)");
+                }
+                v
+            }
             ImageCmd::Info { reference } => {
                 let v = call(&c, Method::GET, "/api/v1/images", None).await?;
                 let rows = v.as_array().cloned().unwrap_or_default();
@@ -1346,6 +1364,26 @@ async fn run(mut cli: Cli) -> Result<()> {
                 opt(&mut m, "name", name);
                 opt(&mut m, "version", version);
                 call(&c, Method::POST, "/api/v1/images", Some(Value::Object(m))).await?
+            }
+            ImageCmd::Pull {
+                name,
+                catalog,
+                list,
+            } => {
+                if list {
+                    let path = match &catalog {
+                        Some(u) => format!("/api/v1/images/catalog?catalog={}", pct(u)),
+                        None => "/api/v1/images/catalog".to_string(),
+                    };
+                    let v = call(&c, Method::GET, &path, None).await?;
+                    v["images"].clone()
+                } else {
+                    let mut m = serde_json::Map::new();
+                    opt(&mut m, "name", name);
+                    opt(&mut m, "catalog", catalog);
+                    eprintln!("msks: downloading the image (the daemon fetches and checks its sha256)…");
+                    call(&c, Method::POST, "/api/v1/images/pull", Some(Value::Object(m))).await?
+                }
             }
             ImageCmd::Default { reference, clear } => {
                 if clear {

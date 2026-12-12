@@ -21,6 +21,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/v1/storage", get(get_storage))
         .route("/api/v1/images", get(list_images).post(import_image))
         .route("/api/v1/images/upload", post(upload_image))
+        .route("/api/v1/images/catalog", get(list_catalog))
+        .route("/api/v1/images/pull", post(pull_image))
         .route(
             "/api/v1/images/default",
             post(set_default).delete(unset_default),
@@ -141,6 +143,96 @@ async fn import_image(
         let _ = std::fs::remove_file(p);
     }
     res
+}
+
+#[derive(Deserialize, Default)]
+struct CatalogQuery {
+    catalog: Option<String>,
+}
+
+fn catalog_url(over: Option<String>) -> String {
+    over.filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("MSKSD_IMAGE_CATALOG").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| crate::catalog::DEFAULT_CATALOG.to_string())
+}
+
+/// Download and parse the catalog. A 404 means nothing is published there.
+async fn fetch_catalog(
+    st: &AppState,
+    url: &str,
+) -> ApiResult<Vec<crate::catalog::Entry>> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("image catalog {url:?} must be an http(s) URL"),
+        ));
+    }
+    let dir = msks_images::images_dir(&st.vmm.state_dir).join("incoming");
+    let file = crate::fetch::download(url, &dir, 4 << 20, None)
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                format!(
+                    "cannot fetch the image catalog {url}: {e}. Nothing may be published there yet: \
+                     build an image with scripts/build-image.sh and `msks image import` it"
+                ),
+            )
+        })?;
+    let text = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_file(&file);
+    let text = text.map_err(ApiError::internal)?;
+    crate::catalog::parse(&text).map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))
+}
+
+/// `GET /api/v1/images/catalog[?catalog=URL]`: what `pull` can fetch.
+async fn list_catalog(
+    State(st): Shared,
+    _c: Caller,
+    axum::extract::Query(q): axum::extract::Query<CatalogQuery>,
+) -> ApiResult<Json<Value>> {
+    let url = catalog_url(q.catalog);
+    let entries = fetch_catalog(&st, &url).await?;
+    Ok(Json(json!({"catalog": url, "images": entries})))
+}
+
+#[derive(Deserialize)]
+struct PullReq {
+    name: Option<String>,
+    catalog: Option<String>,
+}
+
+/// `POST /api/v1/images/pull {name?, catalog?}`: fetch a published image,
+/// check it against the catalog's sha256 and import it.
+async fn pull_image(
+    State(st): Shared,
+    c: Caller,
+    Json(b): Json<PullReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let url = catalog_url(b.catalog);
+    let wanted = b
+        .name
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::catalog::DEFAULT_IMAGE.to_string());
+    let entries = fetch_catalog(&st, &url).await?;
+    let e = crate::catalog::find(&entries, &wanted).ok_or_else(|| {
+        let have: Vec<String> = entries.iter().map(|e| format!("{}:{}", e.name, e.version)).collect();
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("{wanted:?} is not in the catalog {url} (it has: {})", have.join(", ")),
+        )
+    })?;
+    import_image(
+        State(st),
+        c,
+        Json(ImageImport {
+            source: crate::catalog::archive_url(&url, &e.url),
+            name: Some(e.name.clone()),
+            version: Some(e.version.clone()),
+            sha256: Some(e.sha256.clone()),
+        }),
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]

@@ -8,6 +8,7 @@ mod clone;
 mod consent;
 mod egress_api;
 mod events;
+mod catalog;
 mod fetch;
 mod forward;
 mod host;
