@@ -245,8 +245,27 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     s
 }
 
+/// Remote command for `msks claude`: the image's Claude environment, the
+/// home directory, then claude with the user's arguments quoted.
+pub fn claude_line(args: &[String]) -> String {
+    let mut line =
+        String::from(". /etc/profile.d/claude.sh 2>/dev/null; cd \"$HOME\" && exec claude");
+    for a in args {
+        line.push(' ');
+        line.push_str(&quote(a));
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_line_quotes_arguments() {
+        let l = super::claude_line(&["--resume".into(), "a b".into()]);
+        assert!(l.ends_with("exec claude --resume 'a b'"), "{l}");
+        assert!(l.contains("cd \"$HOME\""));
+    }
+
     #[test]
     fn reserved_guest_paths_get_an_alternate() {
         assert_eq!(guest_dir_for("/srv/proj"), ("/srv/proj".to_string(), None));
@@ -369,6 +388,9 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let env = env_from_args(&env_file, &env)?;
             let args = exec_ssh_args(user.as_deref(), workdir.as_deref(), &env, tty, &cmd);
             Ok(Cmd::Ssh { workspace, args })
+        }
+        Cmd::Claude { workspace, args } => {
+            Ok(Cmd::Ssh { workspace, args: vec!["-t".into(), claude_line(&args)] })
         }
         Cmd::Cp { src, dst, follow_link } => Ok(Cmd::Rsync {
             args: cp_rsync_args(&src, &dst, follow_link)?,

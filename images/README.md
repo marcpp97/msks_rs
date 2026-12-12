@@ -6,8 +6,18 @@ Recipes for workspace images (see `docs/images.md`). Build with
 
 | recipe | contents |
 | --- | --- |
-| `base` | Alpine, busybox init, sshd, rsync, sudo, acpid. Smallest image that meets the guest contract. |
-| `dev` | `base` plus git, gh, GNU grep, ripgrep, curl, jq, bash, tmux, build tools, Docker and Claude Code. |
+| `base` | Alpine, busybox init, sshd, rsync, sudo, acpid. Smallest image that meets the guest contract. No build tools, no Docker, no agent. |
+| `dev` | The complete image (like sbx, Docker inside): `base` plus git, gh, GNU grep, ripgrep, curl, jq, bash, tmux, less, nano, strace, build tools (`build-base`), Docker (daemon off by default) and Claude Code (native binary). No Node or Python: Node is installed only during the build to fetch Claude Code and removed before the check. |
+
+Sizes (`.tar.zst` download / ext4 rootfs):
+
+| recipe | download | rootfs | status |
+| --- | --- | --- | --- |
+| `base` | 51 MiB (53 128 657 B) | 118 MiB, 50 used | measured |
+| `dev` | not measured | not measured | measured only before dropping Node and Python (eb2cb36): 358 MiB / 1445 MiB; the new one is smaller, by how much is unknown |
+
+Enter a workspace in two ways: `msks claude <name>` opens Claude Code in its
+home (arguments go to `claude`), `msks ssh <name>` gives a plain shell.
 
 `common/` is copied over every rootfs: the init (`/etc/inittab`,
 `/etc/msks/rc.sysinit`), DHCP script, ACPI power button handler and a small

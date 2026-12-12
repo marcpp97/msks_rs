@@ -206,6 +206,13 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Open Claude Code inside a workspace (a terminal session in its home).
+    /// Arguments after the name go to `claude`. Use `msks ssh` for a plain shell.
+    Claude {
+        workspace: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Rsync to/from a workspace; a remote path's host names the workspace
     /// (`alpha:/dst`, `root@alpha:/x`). Arguments go to rsync verbatim.
     Rsync {
@@ -1015,7 +1022,11 @@ async fn run(mut cli: Cli) -> Result<()> {
     // The sbx-shaped verbs become the ssh/rsync ones.
     if matches!(
         cli.cmd,
-        Cmd::Exec { .. } | Cmd::Cp { .. } | Cmd::Run { .. } | Cmd::Prune { .. }
+        Cmd::Exec { .. }
+            | Cmd::Cp { .. }
+            | Cmd::Run { .. }
+            | Cmd::Prune { .. }
+            | Cmd::Claude { .. }
     ) {
         cli.cmd = sbx::translate(&c, std::mem::replace(&mut cli.cmd, Cmd::Health)).await?;
     }
@@ -1248,6 +1259,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }
         | Cmd::Ssh { .. }
+        | Cmd::Claude { .. }
         | Cmd::Home(_)
         | Cmd::Root(_)
         | Cmd::Workspace(_)
