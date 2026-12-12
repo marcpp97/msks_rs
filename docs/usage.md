@@ -28,6 +28,7 @@ unit but starts nothing and says so; run `msksd serve` by hand.
 
 The client talks to the unix socket by default (`/run/msks/msksd.sock`). For
 TCP set `MSKSC_URL`, `MSKSC_TOKEN` and optionally `MSKSC_CAFILE`.
+The client picks the ssh identity whose public half matches the key stored in the workspace (explicit `MSKSC_IDENTITY_FILE` first, then every key with a `.pub` under `~/.ssh` and `~/.config/msks`). If none matches, the error shows the fingerprint the workspace expects.
 Right after `systemctl restart msksd` the socket may not exist yet: with no `MSKSC_URL` the client retries for ~3 s trying both the user and the system socket, then names both in the error (permission denied → "session without the msks group?").
 `MSKSC_IDENTITY_FILE` (or `identity_file` in `~/.config/msks/msks.yaml`) is your SSH/age
 private key (secrets, ssh). With nothing configured the client uses, in order,

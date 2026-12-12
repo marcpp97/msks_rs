@@ -16,6 +16,8 @@ pub struct Identity {
     pub id: String,
     pub user: String,
     pub seed_epoch: u64,
+    /// The public key stored in the workspace (picks the matching identity).
+    pub public_key: Option<String>,
 }
 
 impl Identity {
@@ -25,6 +27,7 @@ impl Identity {
             // A row without a recorded user is dialled as root (original #500).
             user: v["user"].as_str().unwrap_or("root").into(),
             seed_epoch: v["seed_epoch"].as_u64().unwrap_or(0),
+            public_key: v["public_key"].as_str().map(str::to_string),
         })
     }
     pub fn alias(&self) -> String {
@@ -144,7 +147,7 @@ pub fn base_options(id: &Identity, exe: &str, owner: Option<&str>) -> Result<Vec
         "-o".into(),
         "StrictHostKeyChecking=accept-new".into(),
     ];
-    if let Some(f) = crate::identity::identity_file() {
+    if let Some(f) = crate::identity::identity_for(id.public_key.as_deref())? {
         o.extend(["-i".into(), f]);
     }
     Ok(o)
@@ -320,6 +323,7 @@ mod tests {
             id: "abc".into(),
             user: "msks".into(),
             seed_epoch: 0,
+            public_key: None,
         };
         assert_eq!(
             rewrite_rsync(&id, &v(&["-a", "src/", "alpha:/dst", "root@alpha:/r"])),
@@ -333,6 +337,7 @@ mod tests {
             id: "abc".into(),
             user: "msks".into(),
             seed_epoch: 0,
+            public_key: None,
         };
         // SAFETY: tests here do not read XDG_CACHE_HOME concurrently with other writers.
         let d = std::env::temp_dir().join(format!("msks-ssh-test-{}", std::process::id()));
@@ -381,6 +386,7 @@ mod tests {
             id: "abc".into(),
             user: "msks".into(),
             seed_epoch: 0,
+            public_key: None,
         };
         let d = std::env::temp_dir().join(format!("msks-rsync-test-{}", std::process::id()));
         unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
