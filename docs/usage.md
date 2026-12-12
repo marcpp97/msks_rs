@@ -176,3 +176,7 @@ when the workspace stops, or if the driver binds late. Fix: put the `virtio_ball
 the image and load it at boot (see `docs/images.md`), or set `MSKSD_BALLOON=false`. The
 daemon does not touch the image. A daemon restarted while a workspace runs does not re-check
 until that workspace is restarted.
+
+### Uninstall
+
+`sudo msksd setup --uninstall` shows what it will remove and asks you to type `yes` (`-y` skips it, `--dry-run` only prints). It stops the service (which stops the VMs), deletes the `msks-*` nftables tables and taps, the unit, sysctl/modules files, the setuid helper, `/usr/local/bin/{msks,msksd}` and the pinned cloud-hypervisor build `setup` downloaded, then `/var/lib/msksd` (workspaces, images, CA), `/etc/msks`, the `msksd` account and the `msks` group (which drops every member at once). `--keep-data` keeps workspaces, config, account and group. Not undone: packages installed by dnf/apt, `ip_forward` until reboot, and each user's `~/.config/msks`. Binaries under `/usr/bin` (a package) are left to the package manager.

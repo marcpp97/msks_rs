@@ -478,6 +478,8 @@ pub struct SetupOpts {
     pub no_packages: bool,
     pub no_service: bool,
     pub uninstall: bool,
+    /// With `uninstall`: keep workspaces, config and the service account.
+    pub keep_data: bool,
     /// The account that gets the `msks` and `kvm` groups.
     pub user: Option<String>,
     pub uplink: Option<String>,
@@ -505,15 +507,43 @@ fn argv(a: &[&str]) -> Step {
 pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Vec<Step> {
     let mut v = Vec::new();
     if o.uninstall {
-        v.push(sh("systemctl disable --now msksd.service || true"));
+        v.push(sh("command -v systemctl >/dev/null 2>&1 && systemctl disable --now msksd.service || true"));
+        v.push(sh(
+            "command -v nft >/dev/null 2>&1 && for t in $(nft list tables 2>/dev/null | awk '$2==\"inet\" && $3 ~ /^msks-/ {print $3}'); do nft delete table inet $t; done || true",
+        ));
+        v.push(sh("for l in $(ip -o link 2>/dev/null | awk -F': ' '$2 ~ /^msks-/ {print $2}'); do ip link delete $l 2>/dev/null || true; done; true"));
         v.push(Step::Remove(UNIT_PATH.into()));
         v.push(Step::Remove(SYSCTL_FILE.into()));
         v.push(Step::Remove(MODULES_FILE.into()));
         v.push(Step::Remove(HELPER_PATH.into()));
         v.push(Step::Remove(FEDORA_PATH_FILE.into()));
+        v.push(sh("rmdir /usr/local/libexec/msks 2>/dev/null || true"));
         v.push(sh("command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true"));
+        if o.install_dir == "/usr/local/bin" {
+            v.push(Step::Remove("/usr/local/bin/msksd".into()));
+            v.push(Step::Remove("/usr/local/bin/msks".into()));
+            // Only the exact build `setup` downloads (pinned sha256), never a copy of yours.
+            v.push(sh(&format!(
+                "f=/usr/local/bin/cloud-hypervisor; [ -f $f ] && echo \"{CH_SHA256}  $f\" | sha256sum -c - >/dev/null 2>&1 && rm -f $f || true"
+            )));
+        } else {
+            v.push(Step::Note(format!(
+                "binaries in {} left alone: remove them with the package manager that installed them",
+                o.install_dir
+            )));
+        }
+        if o.keep_data {
+            v.push(Step::Note(format!(
+                "kept: {DAEMON_HOME} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the `{ACCESS_GROUP}` group"
+            )));
+        } else {
+            v.push(sh(&format!("rm -rf {DAEMON_HOME} /etc/msks /run/msks")));
+            v.push(sh(&format!("userdel {DAEMON_USER} 2>/dev/null || true; groupdel {DAEMON_USER} 2>/dev/null || true")));
+            // Deleting the group drops every member at once.
+            v.push(sh(&format!("groupdel {ACCESS_GROUP} 2>/dev/null || true")));
+        }
         v.push(Step::Note(
-            format!("kept: {DAEMON_HOME} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the binaries"),
+            "not undone (it cannot know what was there before): packages dnf/apt installed, net.ipv4.ip_forward in the running kernel (back to its old value at reboot) and each user's ~/.config/msks (ssh key, sentinels)".into(),
         ));
         return v;
     }
@@ -665,6 +695,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
                  echo 'msks: msksd was already running with microVMs up, so it was NOT restarted (a restart stops them hard). The new binaries load after you stop them (msks stop <workspace>) and run: sudo systemctl restart msksd' >&2; \
                else systemctl restart msksd.service; fi; \
              fi; \
+             i=0; while [ ! -S /run/msks/msksd.sock ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done; \
              else echo 'no systemctl: msksd.service was written but not started; run `msksd serve` yourself' >&2; fi",
         ));
     }
@@ -779,6 +810,16 @@ pub fn detect_uplink() -> Option<String> {
 
 /// Apply steps. With `root` set, files land under it and commands are only
 /// printed (a staging tree); with `dry_run` nothing is touched.
+/// One-line description of a step, as `execute` prints it.
+pub fn describe(s: &Step) -> String {
+    match s {
+        Step::Note(n) => format!("note: {n}"),
+        Step::Run(a) => format!("run: {}", a.join(" ")),
+        Step::Remove(p) => format!("remove: {p}"),
+        Step::Write { path, .. } => format!("write: {path}"),
+    }
+}
+
 pub fn execute(steps: &[Step], root: Option<&Path>, dry_run: bool) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let under = |p: &str| -> PathBuf {
@@ -1097,7 +1138,7 @@ mod tests {
             std::fs::read_to_string(d.join("etc/msks/msksd.yaml")).unwrap(),
             "mine: 1\n"
         );
-        // uninstall removes the unit but keeps state
+        // uninstall removes the unit, binaries, data and accounts
         let un = plan(
             &h,
             &SetupOpts {
@@ -1109,6 +1150,14 @@ mod tests {
         );
         execute(&un, Some(&d), false).unwrap();
         assert!(!d.join("etc/systemd/system/msksd.service").exists());
+        let text: Vec<String> = un.iter().map(describe).collect();
+        let all = text.join("\n");
+        assert!(all.contains("rm -rf /var/lib/msksd /etc/msks /run/msks"));
+        assert!(all.contains("groupdel msks"));
+        assert!(all.contains("remove: /usr/local/bin/msksd"));
+        let keep = plan(&h, &SetupOpts { uninstall: true, keep_data: true, install_dir: "/usr/bin".into(), ..Default::default() }, "x", true);
+        let kt: String = keep.iter().map(describe).collect::<Vec<_>>().join("\n");
+        assert!(!kt.contains("rm -rf") && !kt.contains("groupdel") && !kt.contains("remove: /usr/bin"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

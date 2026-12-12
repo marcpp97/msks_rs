@@ -63,9 +63,15 @@ enum Cmd {
         no_packages: bool,
         #[arg(long)]
         no_service: bool,
-        /// Reverse the install (state and accounts are kept).
+        /// Remove everything setup installed (asks first; --keep-data keeps workspaces and accounts).
         #[arg(long)]
         uninstall: bool,
+        /// With --uninstall: keep workspaces, config, the msksd account and the msks group.
+        #[arg(long)]
+        keep_data: bool,
+        /// With --uninstall: do not ask for confirmation.
+        #[arg(short = 'y', long)]
+        yes: bool,
         /// Account to add to the msks and kvm groups (default: SUDO_USER, else the logged-in session owners, else the only regular account).
         #[arg(long)]
         user: Option<String>,
@@ -137,6 +143,8 @@ async fn main() -> Result<()> {
             no_packages,
             no_service,
             uninstall,
+            keep_data,
+            yes,
             user,
             uplink,
         }) => {
@@ -150,6 +158,7 @@ async fn main() -> Result<()> {
                 no_packages,
                 no_service,
                 uninstall,
+                keep_data,
                 user: host::pick_setup_users(
                     user,
                     std::env::var("SUDO_USER").ok(),
@@ -164,6 +173,20 @@ async fn main() -> Result<()> {
                 },
             };
             let steps = host::plan(&host::RealHost, &opts, &exe, have_ch);
+            if uninstall && !yes && !dry_run && root.is_none() {
+                for s in &steps {
+                    println!("{}", host::describe(s));
+                }
+                eprint!(
+                    "{}\nType `yes` to remove all of this: ",
+                    if keep_data { "" } else { "THIS DELETES EVERY WORKSPACE, IMAGE AND THE CA." }
+                );
+                let mut a = String::new();
+                std::io::stdin().read_line(&mut a)?;
+                if a.trim() != "yes" {
+                    anyhow::bail!("not confirmed; nothing was removed");
+                }
+            }
             host::execute(&steps, root.as_deref(), dry_run)?;
             return Ok(());
         }
