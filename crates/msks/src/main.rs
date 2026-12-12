@@ -948,9 +948,23 @@ async fn run(mut cli: Cli) -> Result<()> {
         clap_complete::generate(shell, &mut Cli::command(), "msks", &mut buf);
         use std::io::Write;
         // A closed pipe is not an error here (`msks completion bash | head`).
-        let _ = std::io::stdout().write_all(&buf);
-        if matches!(shell, clap_complete::Shell::Bash) {
-            let _ = std::io::stdout().write_all(bash_dynamic(&Cli::command()).as_bytes());
+        if !matches!(shell, clap_complete::Shell::Zsh) {
+            let _ = std::io::stdout().write_all(&buf);
+        }
+        match shell {
+            clap_complete::Shell::Bash => {
+                let _ = std::io::stdout().write_all(bash_dynamic(&Cli::command()).as_bytes());
+            }
+            clap_complete::Shell::Zsh => {
+                let t = String::from_utf8_lossy(&buf).replace(":workspace:_default", ":workspace:_msks_ws").replace(":reference:_default", ":reference:_msks_images");
+                let mut out = std::io::stdout();
+                let _ = out.write_all(t.as_bytes());
+                let _ = out.write_all(ZSH_DYNAMIC.as_bytes());
+            }
+            clap_complete::Shell::Fish => {
+                let _ = std::io::stdout().write_all(fish_dynamic(&Cli::command()).as_bytes());
+            }
+            _ => {}
         }
         return Ok(());
     }
@@ -1946,6 +1960,42 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
     let mut v = Vec::new();
     walk(cmd, "", &mut v);
     v
+}
+
+/// zsh: the workspace and image-reference positionals call these (the script
+/// clap writes uses `_default` for them; `completion zsh` swaps it).
+const ZSH_DYNAMIC: &str = r#"
+_msks_ws() {
+    local f=
+    case $words[2] in
+        stop|suspend|console|ssh|exec) f=active ;;
+        start|resume) f=stopped ;;
+    esac
+    local -a names
+    names=(${(f)"$(command msks __names $f 2>/dev/null)"})
+    compadd -a names
+}
+_msks_images() {
+    local -a names
+    names=(${(f)"$(command msks __names images 2>/dev/null)"})
+    compadd -a names
+}
+"#;
+
+/// fish: names after the commands that take a workspace or an image reference.
+fn fish_dynamic(cmd: &clap::Command) -> String {
+    let mut out = String::new();
+    for (path, filter) in workspace_paths(cmd) {
+        let words: Vec<&str> = path.split(' ').collect();
+        let mut cond = format!("__fish_msks_using_subcommand {}", words[0]);
+        for w in &words[1..] {
+            cond.push_str(&format!("; and __fish_seen_subcommand_from {w}"));
+        }
+        out.push_str(&format!(
+            "complete -c msks -f -n \"{cond}\" -a \"(msks __names {filter} 2>/dev/null)\"\n"
+        ));
+    }
+    out
 }
 
 /// Bash glue appended to the generated completion: after a command that takes

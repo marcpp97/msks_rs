@@ -1207,6 +1207,10 @@ fn completion_lists_workspace_names_by_state() {
     assert!(script.contains("\"stop\") f=\"active\""), "{script}");
     assert!(script.contains("\"image info\") f=\"images\""), "{script}");
     assert!(script.contains("secret revoke"), "{script}");
+    let (_, z, _) = run(&["completion", "zsh"]);
+    assert!(z.contains(":workspace:_msks_ws") && z.contains("_msks_images()") && !z.contains(":workspace:_default"));
+    let (_, f, _) = run(&["completion", "fish"]);
+    assert!(f.contains("__fish_seen_subcommand_from info\" -a \"(msks __names images"), "{f}");
     let (ok, out, _) = run(&["__names", "secrets"]);
     assert!(ok && out.trim() == "probe", "{ok} {out:?}");
 }
