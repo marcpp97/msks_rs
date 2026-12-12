@@ -10,6 +10,8 @@ copies the base disk.
 ## Choosing an image
 
 ```
+msks image pull --list                  # what the catalog offers
+msks image pull [name[:version]]        # download, sha256 checked, register
 msks image import <archive-or-URL>      # register (URL needs --sha256)
 msks image ls                           # name, version, hash, default
 msks image default <ref>                # used when create names none
@@ -17,6 +19,23 @@ msks create <name> --image alpine-dev   # newest version of that name
 msks create <name> --image alpine-dev:3.22
 msks create <name> --image <hash>       # pin the exact content
 ```
+
+## Getting an image without Docker
+
+`msks image pull` makes the daemon fetch a catalog (`images.json`) and then the
+archive it names, and check the archive's sha256 against the catalog before
+registering it. With no argument it pulls `alpine-base`.
+
+- Default catalog: the `latest` release of `marcpp97/msks_rs`
+  (`.../releases/latest/download/images.json`; the repository must be public).
+- Another catalog: `msks image pull --catalog <URL>` or `MSKSD_IMAGE_CATALOG`
+  in the daemon's environment.
+- Publishing (repository owner): `scripts/publish-images.sh` builds `base` and
+  `dev` (needs Docker), writes `images.json` with the sha256 and sizes, and
+  prints the `gh release create` line that uploads them.
+
+Until a release exists, `pull` answers 404: build with
+`scripts/build-image.sh base` and `msks image import` the archive instead.
 
 ## Building the shipped recipes
 
