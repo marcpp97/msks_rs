@@ -45,6 +45,10 @@ pub trait Host {
     fn path_denied(&self, _path: &str) -> bool {
         false
     }
+    /// Whether the running firewalld lists `zone` (None: could not ask).
+    fn zone_listed(&self, _zone: &str) -> Option<bool> {
+        None
+    }
     /// Whether the invoking account holds `group` (root passes).
     fn in_group(&self, group: &str) -> Option<bool>;
     fn unit_active(&self) -> Option<bool>;
@@ -104,6 +108,15 @@ impl Host for RealHost {
     fn path_denied(&self, path: &str) -> bool {
         std::fs::symlink_metadata(path)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    fn zone_listed(&self, zone: &str) -> Option<bool> {
+        let out = std::process::Command::new("firewall-cmd")
+            .arg("--get-zones")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        Some(text.split_whitespace().any(|z| z == zone))
     }
     fn in_group(&self, group: &str) -> Option<bool> {
         // SAFETY: plain libc identity queries.
@@ -333,7 +346,15 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
             vec!["sudo msksd setup".into()],
         ),
     });
-    if h.which("firewall-cmd").is_some() && !h.exists(FIREWALLD_ZONE) {
+    // /etc/firewalld is closed to ordinary accounts: then ask firewalld itself.
+    let zone_missing = if h.exists(FIREWALLD_ZONE) {
+        false
+    } else if h.path_denied(FIREWALLD_ZONE) {
+        h.zone_listed("msks") == Some(false)
+    } else {
+        true
+    };
+    if h.which("firewall-cmd").is_some() && zone_missing {
         rows.push(row(
             "firewalld",
             Level::Err,
@@ -1006,8 +1027,16 @@ mod tests {
         group: Option<bool>,
         unit: Option<bool>,
         kvm_denied: bool,
+        fw_dir_closed: bool,
+        fw_zones: Option<bool>,
     }
     impl Host for Fake {
+        fn path_denied(&self, p: &str) -> bool {
+            self.fw_dir_closed && p == FIREWALLD_ZONE
+        }
+        fn zone_listed(&self, _: &str) -> Option<bool> {
+            self.fw_zones
+        }
         fn can_open_rw(&self, p: &str) -> bool {
             self.exists(p) && !(p == "/dev/kvm" && self.kvm_denied)
         }
@@ -1104,6 +1133,19 @@ mod tests {
         assert!(rows.iter().all(|r| r.name != "firewalld"));
         let un = plan(&h, &SetupOpts { uninstall: true, ..o }, "x", true);
         assert!(un.iter().any(|s| describe(s) == format!("remove: {FIREWALLD_ZONE}")));
+    }
+
+    #[test]
+    fn doctor_asks_firewalld_when_its_config_dir_is_closed_to_the_user() {
+        let mut h = Fake { fw_dir_closed: true, ..Default::default() };
+        h.tools.insert("firewall-cmd".into(), ("/usr/bin/firewall-cmd".into(), true));
+        let has = |h: &Fake| doctor(h, &VmmSettings::default(), &net_on()).iter().any(|r| r.name == "firewalld");
+        h.fw_zones = Some(true);
+        assert!(!has(&h), "zone is loaded: no error");
+        h.fw_zones = None;
+        assert!(!has(&h), "cannot tell: stay quiet");
+        h.fw_zones = Some(false);
+        assert!(has(&h), "zone really missing: error");
     }
 
     #[test]
