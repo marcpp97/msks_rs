@@ -79,6 +79,6 @@ if [ "$SETUP" = 1 ]; then
   echo
   echo "Done (the msks group applies at once, no new login). Then:"
   echo "  msks doctor"
-  echo "  msks image import <archive-or-url>   # see docs/images.md"
+  echo "  msks image pull                       # download the base image (or: msks image import, docs/images.md)"
   echo "  msks run claude                       # an agent in its own microVM"
 fi

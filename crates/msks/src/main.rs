@@ -565,7 +565,13 @@ async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<
             .get("detail")
             .map(|d| d.to_string())
             .unwrap_or_else(|| "no detail".into());
-        bail!("{status}: {}", d.trim_matches('"'));
+        let d = d.trim_matches('"');
+        let hint = if d.contains("or a default image) required") {
+            "\nmsks: there is no default image yet. Get one with: msks image pull   (then: msks create <name>)"
+        } else {
+            ""
+        };
+        bail!("{status}: {d}{hint}");
     }
     Ok(v)
 }

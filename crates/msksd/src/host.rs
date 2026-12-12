@@ -827,7 +827,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         )
     } else {
         format!(
-            "added {} to the `{ACCESS_GROUP}` group: it applies at once, no new login or newgrp needed. Run `msks doctor`",
+            "added {} to the `{ACCESS_GROUP}` group: it applies at once, no new login or newgrp needed. Run `msks doctor`, then `msks image pull` and `msks create w1`",
             users.join(", ")
         )
     }));

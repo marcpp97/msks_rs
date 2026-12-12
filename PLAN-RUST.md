@@ -441,10 +441,20 @@ Coordinación: `real-vm-test.sh` PASS sobre fccc8a6 (rc=0): arranque 0,68 s, ssh
 **Hecho después (cbef7f7…651c715):**
 - `msks image pull [name[:ver]] [--catalog URL] [--list]`: el daemon baja `images.json` (release `latest` de `marcpp97/msks_rs`, o `MSKSD_IMAGE_CATALOG`) y comprueba el sha256. `scripts/publish-images.sh` lo genera; el dueño sube la release con `gh`. *Sin comprobar contra GitHub* (no hay release).
 - Consola: el daemon bombea el serial desde antes del boot a `console.log` (256 KiB) y lo sirve en `con.sock` (varios clientes, repite 64 KiB). Los tres scripts de KVM pasan de `console.sock` a `con.sock`. *Sin comprobar en KVM real.*
-- `doctor`: fila `ufw` (aviso). `nftables` con `drop` sigue sin tratar.
+- `doctor`: filas `ufw` y `nftables` (aviso; la de nftables lee `/etc/nftables.conf` o `/etc/sysconfig/nftables.conf` y busca `policy drop` en una cadena `hook input`; no ve el ruleset vivo, que necesita root).
 - `msks uninstall` = `msksd setup --uninstall` vía sudo (comprobado solo con `--dry-run`).
 - Autocompletado bash dinámico (`msks __names`): `stop/suspend/console/ssh/exec` solo activos, `start/resume` solo parados; `setup` lo instala. zsh/fish solo estático. Comprobado con stub y e2e; sin probar en el Fedora.
-- Sigue pendiente: `msks logs`, completado de imágenes/secretos, nftables drop.
+- `msks logs <ws> [-n N]` (`GET /workspaces/{id}/logs`): el `console.log` guardado, también con el guest parado. Test e2e.
+- Completado bash también para referencias de imagen (`image info|default|rename`), nombres de secreto (`secret revoke|rm|renew --name`) y `--workspace`. Comprobado con stub y e2e.
+- Salida de terminal (1a99095): círculo de color por estado, `ls` e `info` compactos; con tubería, `--json` o `NO_COLOR` no cambia nada.
+- `docs/images.md`: sección de `image pull`. `create` sin imagen por defecto sugiere `msks image pull`; `setup` e `install.sh` terminan con «msks image pull, msks create w1».
+
+**Huecos de producto (revisión, sin root/KVM):**
+- *Cerrado:* primera ejecución sin pistas (ahora hay pista tras `setup`, en `image ls` vacío y en `create`); diagnóstico del arranque (`msks logs`); cortafuegos ufw/nftables avisados.
+- *Depende del dueño:* publicar la release `latest` con `images.json` y los `.tar.zst` (sin ella `image pull` da 404 y no hay «de una»); publicar binarios precompilados (tarball) para no compilar: `packaging/install.sh` ya los usa si hay `bin/`; un `curl | sh` de una línea necesita esa release.
+- *Propuesta, necesita su OK (cambia el comportamiento por defecto):* que `msks create`/`run` sin imagen haga `image pull` solo (con aviso en stderr). Hoy solo sugiere la orden.
+- *Necesita PC del usuario:* `setup --uninstall` real, política firewalld con salida a internet, `ufw`/Ubuntu, completado en Fedora, `image pull` contra la release real.
+- *Sigue sin hacer:* completado dinámico zsh/fish; `msks logs -f`; tabla compacta para el resto de listados (`image ls`, `proxy ls`).
 
 **Requiere el PC del usuario (no hecho aquí):** ejecutar `setup --uninstall` real; probar la política firewalld con la salida a internet del guest; reprobar `msks run shell`; `ufw`/Ubuntu; rpm/Fedora Server.
 
