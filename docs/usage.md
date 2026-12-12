@@ -51,7 +51,7 @@ msks create <name>              # new workspace
 msks start <name>
 msks ls                         # list; also: info, stop, reset, rename, clone, resize, rm
 msks ssh <name>                 # ssh through the daemon (no open port needed)
-msks claude <name> [args]       # open Claude Code in the workspace (needs the dev image)
+msks agent <name> [-a agent] [args]   # open the image's agent (dev: claude) or the one named with -a
 msks rsync -a src/ <name>:/dst  # rsync into a workspace
 msks console <name>             # serial console
 msks logs <name> [-n 50] [-f]   # what the guest printed on the console (saved; works after it stopped)

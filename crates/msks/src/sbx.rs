@@ -233,18 +233,23 @@ elif command -v apt-get >/dev/null 2>&1; then sudo apt-get update -qq && sudo ap
 elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y nodejs npm; \
 else echo 'no apk, apt-get or dnf: cannot install Node' >&2; false; fi; } && ";
 
-/// The command `run` sends: install the agent when missing, go to the
-/// workspace directory and start it.
-pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
-    let mut s = String::new();
-    if let Some(p) = a.package {
-        s.push_str(&format!(
+/// Installs the agent's npm package (with Node on demand) when it is missing.
+fn install_part(a: &Agent) -> String {
+    match a.package {
+        Some(p) => format!(
             "command -v {c} >/dev/null 2>&1 || {{ {node}sudo npm install -g {p}; }} || exit 1; ",
             c = a.command,
             node = NODE_ON_DEMAND,
             p = p
-        ));
+        ),
+        None => String::new(),
     }
+}
+
+/// The command `run` sends: install the agent when missing, go to the
+/// workspace directory and start it.
+pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
+    let mut s = install_part(a);
     let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
     s.push_str(&format!("cd {target} && exec {}", a.command));
     for e in extra {
@@ -254,25 +259,46 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     s
 }
 
-/// Remote command for `msks claude`: the image's Claude environment, the
-/// home directory, then claude with the user's arguments quoted.
-pub fn claude_line(args: &[String]) -> String {
-    let mut line =
-        String::from(". /etc/profile.d/claude.sh 2>/dev/null; cd \"$HOME\" && exec claude");
-    for a in args {
-        line.push(' ');
-        line.push_str(&quote(a));
+/// File in the image that names its agent (the `dev` image writes `claude`).
+pub const AGENT_FILE: &str = "/etc/msks/agent";
+
+/// Remote command for `msks agent`, after `exports` (placeholders, `--env`):
+/// the image's environment, the home directory, then the chosen agent, or
+/// the one named in `/etc/msks/agent` (claude when the file is missing or
+/// unknown), with the user's arguments quoted.
+pub fn agent_line(exports: &str, chosen: Option<&Agent>, extra: &[String]) -> String {
+    let args: String = extra.iter().map(|e| format!(" {}", quote(e))).collect();
+    let mut s = format!("{exports}. /etc/profile.d/claude.sh 2>/dev/null; cd \"$HOME\" || exit 1; ");
+    let branch = |a: &Agent| format!("{}exec {}{args}", install_part(a), a.command);
+    match chosen {
+        Some(a) => s.push_str(&branch(a)),
+        None => {
+            s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
+            for a in AGENTS.iter().filter(|a| a.name != "claude") {
+                s.push_str(&format!("{}) {};; ", a.name, branch(a)));
+            }
+            s.push_str(&format!("*) {};; esac", branch(agent("claude").unwrap())));
+        }
     }
-    line
+    s
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn claude_line_quotes_arguments() {
-        let l = super::claude_line(&["--resume".into(), "a b".into()]);
-        assert!(l.ends_with("exec claude --resume 'a b'"), "{l}");
-        assert!(l.contains("cd \"$HOME\""));
+    fn agent_line_follows_the_image_or_the_flag() {
+        use super::{agent, agent_line};
+        let x = ["--resume".to_string(), "a b".to_string()];
+        let l = agent_line("export K=v; ", None, &x);
+        assert!(l.starts_with("export K=v; . /etc/profile.d/claude.sh"), "{l}");
+        assert!(l.contains("case \"$(cat /etc/msks/agent 2>/dev/null)\" in "));
+        assert!(l.contains("codex) command -v codex"));
+        assert!(l.contains("sudo npm install -g @openai/codex"));
+        assert!(l.ends_with("*) exec claude --resume 'a b';; esac"), "{l}");
+        let ok = std::process::Command::new("sh").args(["-n", "-c", &l]).status().unwrap();
+        assert!(ok.success(), "not valid shell: {l}");
+        let g = agent_line("", Some(agent("gemini").unwrap()), &[]);
+        assert!(!g.contains("case") && g.ends_with("exec gemini"), "{g}");
     }
 
     #[test]
@@ -412,8 +438,19 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let args = exec_ssh_args(user.as_deref(), workdir.as_deref(), &env, tty, &cmd);
             Ok(Cmd::Ssh { workspace, args })
         }
-        Cmd::Claude { workspace, args } => {
-            Ok(Cmd::Ssh { workspace, args: vec!["-t".into(), claude_line(&args)] })
+        Cmd::Agent { workspace, agent: name, args } => {
+            let chosen = name.as_deref().map(agent).transpose()?;
+            let id = call(c, Method::GET, &format!("/api/v1/workspaces/{workspace}"), None)
+                .await?["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            // Same placeholders as `run`: the guest never sees the real keys.
+            let exports = sentinel_exports(c, &id).await?;
+            Ok(Cmd::Ssh {
+                workspace,
+                args: vec!["-t".into(), agent_line(&exports, chosen, &args)],
+            })
         }
         Cmd::Cp { src, dst, follow_link } => Ok(Cmd::Rsync {
             args: cp_rsync_args(&src, &dst, follow_link)?,

@@ -18,3 +18,5 @@ echo "$out" | grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' && [ "$rc" = 0 ] || { echo "clau
 mkdir -p /etc/docker
 echo '{"storage-driver":"overlay2"}' > /etc/docker/daemon.json
 for m in overlay br_netfilter veth; do echo "$m" >> /etc/msks/modules; done
+# The agent `msks agent` opens by default in this image.
+echo claude > /etc/msks/agent
