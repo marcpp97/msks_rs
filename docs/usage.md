@@ -177,6 +177,10 @@ the image and load it at boot (see `docs/images.md`), or set `MSKSD_BALLOON=fals
 daemon does not touch the image. A daemon restarted while a workspace runs does not re-check
 until that workspace is restarted.
 
+### firewalld (Fedora Workstation and others)
+
+firewalld puts every new interface in its default zone, which drops DHCP (udp 67): the guest boots but never gets an address and `msks ssh` times out ("could not reach 172.31.x.x:22"). When `firewall-cmd` exists, `msksd setup` writes a zone `msks` for the wildcard interface `msks-+` (only udp 67, 53, tcp 53, 853, 8643, 8644, 8770 open to the host) and a policy letting it forward outward, then reloads firewalld. `msks doctor` flags the zone's absence. `--uninstall` removes both files.
+
 ### Uninstall
 
 `sudo msksd setup --uninstall` shows what it will remove and asks you to type `yes` (`-y` skips it, `--dry-run` only prints). It stops the service (which stops the VMs), deletes the `msks-*` nftables tables and taps, the unit, sysctl/modules files, the setuid helper, `/usr/local/bin/{msks,msksd}` and the pinned cloud-hypervisor build `setup` downloaded, then `/var/lib/msksd` (workspaces, images, CA), `/etc/msks`, the `msksd` account and the `msks` group (which drops every member at once). `--keep-data` keeps workspaces, config, account and group. Not undone: packages installed by dnf/apt, `ip_forward` until reboot, and each user's `~/.config/msks`. Binaries under `/usr/bin` (a package) are left to the package manager.

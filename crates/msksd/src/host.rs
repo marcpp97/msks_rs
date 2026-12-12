@@ -333,6 +333,14 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
             vec!["sudo msksd setup".into()],
         ),
     });
+    if h.which("firewall-cmd").is_some() && !h.exists(FIREWALLD_ZONE) {
+        rows.push(row(
+            "firewalld",
+            Level::Err,
+            "firewalld would drop DHCP from the workspaces (no `msks` zone): they never get an address",
+            vec!["sudo msksd setup".into()],
+        ));
+    }
     rows.push(match h.unit_active() {
         Some(true) => row("msksd-unit", Level::Ok, "msksd.service is active", vec![]),
         _ => row(
@@ -488,6 +496,31 @@ pub struct SetupOpts {
 }
 
 /// Fedora's login-shell PATH addition (original: `FEDORA_PROFILE_PATH_BLOCK`).
+const FIREWALLD_ZONE: &str = "/etc/firewalld/zones/msks.xml";
+const FIREWALLD_POLICY: &str = "/etc/firewalld/policies/msks-egress.xml";
+/// firewalld puts a new interface in its default zone, which drops DHCP (67)
+/// and the gateway services: a guest never gets an address. This zone covers
+/// every `msks-*` tap (wildcard) and opens only what a guest needs from the host.
+const FIREWALLD_ZONE_XML: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<zone>\n\
+  <short>msks</short>\n\
+  <description>msks workspace taps: DHCP, DNS and the msksd proxies only.</description>\n\
+  <interface name=\"msks-+\"/>\n\
+  <port protocol=\"udp\" port=\"67\"/>\n\
+  <port protocol=\"udp\" port=\"53\"/>\n\
+  <port protocol=\"tcp\" port=\"53\"/>\n\
+  <port protocol=\"tcp\" port=\"853\"/>\n\
+  <port protocol=\"tcp\" port=\"8643\"/>\n\
+  <port protocol=\"tcp\" port=\"8644\"/>\n\
+  <port protocol=\"tcp\" port=\"8770\"/>\n\
+</zone>\n";
+const FIREWALLD_POLICY_XML: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<policy target=\"ACCEPT\">\n\
+  <short>msks-egress</short>\n\
+  <description>Let msks workspaces reach out (the msks nft table filters and masquerades).</description>\n\
+  <ingress-zone name=\"msks\"/>\n\
+  <egress-zone name=\"ANY\"/>\n\
+</policy>\n";
 const FEDORA_PATH_FILE: &str = "/etc/profile.d/msks-sbin.sh";
 const FEDORA_PATH_BLOCK: &str = "# msks: Fedora keeps conntrack in /usr/sbin\n\
 case \":$PATH:\" in\n  *\":/usr/sbin:\"*) ;;\n  *) PATH=\"$PATH:/usr/sbin\" ;;\nesac\n\
@@ -518,6 +551,9 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(Step::Remove(HELPER_PATH.into()));
         v.push(Step::Remove(FEDORA_PATH_FILE.into()));
         v.push(sh("rmdir /usr/local/libexec/msks 2>/dev/null || true"));
+        v.push(Step::Remove(FIREWALLD_ZONE.into()));
+        v.push(Step::Remove(FIREWALLD_POLICY.into()));
+        v.push(sh("command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1 || true"));
         v.push(sh("command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true"));
         if o.install_dir == "/usr/local/bin" {
             v.push(Step::Remove("/usr/local/bin/msksd".into()));
@@ -652,6 +688,21 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             mode: 0o644,
             keep_existing: false,
         });
+    }
+    if h.which("firewall-cmd").is_some() {
+        v.push(Step::Write {
+            path: FIREWALLD_ZONE.into(),
+            content: FIREWALLD_ZONE_XML.into(),
+            mode: 0o644,
+            keep_existing: false,
+        });
+        v.push(Step::Write {
+            path: FIREWALLD_POLICY.into(),
+            content: FIREWALLD_POLICY_XML.into(),
+            mode: 0o644,
+            keep_existing: false,
+        });
+        v.push(sh("firewall-cmd --state >/dev/null 2>&1 && firewall-cmd --reload || true"));
     }
     v.push(Step::Write {
         path: SYSCTL_FILE.into(),
@@ -937,6 +988,24 @@ mod tests {
         let (text, code) = render(&rows);
         assert_eq!(code, 1);
         assert!(text.contains("✗ mkisofs") && text.contains("error"));
+    }
+
+    #[test]
+    fn firewalld_hosts_get_a_zone_for_the_taps_and_doctor_flags_its_absence() {
+        let mut h = Fake::default();
+        h.tools.insert("firewall-cmd".into(), ("/usr/bin/firewall-cmd".into(), true));
+        let o = SetupOpts { install_dir: "/usr/local/bin".into(), ..Default::default() };
+        let steps = plan(&h, &o, "/x/msksd", true);
+        let all: String = steps.iter().map(describe).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("write: /etc/firewalld/zones/msks.xml"));
+        assert!(FIREWALLD_ZONE_XML.contains("msks-+") && FIREWALLD_ZONE_XML.contains("\"67\""));
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert_eq!(rows.iter().find(|r| r.name == "firewalld").unwrap().level, Level::Err);
+        h.files.insert(FIREWALLD_ZONE.into(), String::new());
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert!(rows.iter().all(|r| r.name != "firewalld"));
+        let un = plan(&h, &SetupOpts { uninstall: true, ..o }, "x", true);
+        assert!(un.iter().any(|s| describe(s) == format!("remove: {FIREWALLD_ZONE}")));
     }
 
     #[test]
