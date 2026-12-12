@@ -3,6 +3,7 @@
 pub mod artifacts;
 pub mod balloon;
 pub mod chapi;
+pub mod console;
 pub mod config;
 pub mod driver;
 pub mod fsproc;

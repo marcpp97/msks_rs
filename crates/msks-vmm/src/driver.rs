@@ -56,6 +56,7 @@ pub struct LocalCloudHypervisor {
     children: std::sync::Mutex<HashMap<String, Child>>,
     net: Option<Arc<msks_net::manager::NetManager>>,
     balloon: crate::balloon::Registry,
+    pumps: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
 }
 
 impl LocalCloudHypervisor {
@@ -66,6 +67,7 @@ impl LocalCloudHypervisor {
             children: Default::default(),
             net: None,
             balloon: Default::default(),
+            pumps: Default::default(),
         }
     }
 
@@ -127,7 +129,8 @@ impl LocalCloudHypervisor {
         let dir = paths::vm_dir(&self.settings.state_dir, id);
         let sock = self.sock(id);
         let console = paths::console_socket(&self.settings.state_dir, id);
-        for p in [&sock, &console] {
+        let front = paths::console_front(&self.settings.state_dir, id);
+        for p in [&sock, &console, &front] {
             if p.as_os_str().len() > MAX_SOCKET_PATH {
                 return Err(MicrovmError::failed(format!(
                     "socket path too long ({} > {MAX_SOCKET_PATH}): {} — shorten MSKSD_STATE_DIR",
@@ -327,6 +330,9 @@ impl LocalCloudHypervisor {
         );
         let state = &self.settings.state_dir;
         let snap = crate::snapshot::dir(state, &spec.workspace_id);
+        // Attach the console pump before the guest runs: the VMM's serial
+        // socket drops output nobody reads.
+        self.start_console_pump(&spec.workspace_id, console);
         let mut resumed = false;
         if allow_resume {
             match crate::snapshot::check(&snap, &cfg) {
@@ -369,6 +375,18 @@ impl LocalCloudHypervisor {
             );
         }
         Ok(resumed)
+    }
+
+    fn start_console_pump(&self, id: &str, serial: &Path) {
+        let st = &self.settings.state_dir;
+        let h = tokio::spawn(crate::console::pump(
+            serial.to_path_buf(),
+            paths::console_front(st, id),
+            paths::console_log(st, id),
+        ));
+        if let Some(old) = self.pumps.lock().unwrap().insert(id.to_string(), h) {
+            old.abort();
+        }
     }
 
     /// Whether the guest of a running workspace uses its balloon
@@ -589,9 +607,13 @@ impl LocalCloudHypervisor {
         self.balloon.clear(id);
         self.net_detach(id).await;
         crate::fsproc::stop_shares(&paths::vm_dir(&self.settings.state_dir, id)).await;
+        if let Some(h) = self.pumps.lock().unwrap().remove(id) {
+            h.abort();
+        }
         for p in [
             self.sock(id),
             paths::console_socket(&self.settings.state_dir, id),
+            paths::console_front(&self.settings.state_dir, id),
             paths::pid_file(&self.settings.state_dir, id),
         ] {
             let _ = std::fs::remove_file(p);
@@ -630,16 +652,20 @@ impl LocalCloudHypervisor {
     /// console wait deadline: the VMM opens it a moment after boot).
     pub async fn console(&self, id: &str) -> Result<UnixStream> {
         check_id(id)?;
-        let path = paths::console_socket(&self.settings.state_dir, id);
+        let front = paths::console_front(&self.settings.state_dir, id);
+        let serial = paths::console_socket(&self.settings.state_dir, id);
         let deadline =
             Instant::now() + Duration::from_secs_f64(self.settings.console_wait_timeout_s);
         loop {
-            match UnixStream::connect(&path).await {
+            match UnixStream::connect(&front).await {
                 Ok(s) => return Ok(s),
-                Err(e) if Instant::now() >= deadline => {
-                    return Err(MicrovmError::failed(format!(
-                        "console unavailable for {id} (is the VM running?): {e}"
-                    )));
+                Err(_) if Instant::now() >= deadline => {
+                    // No pump (a VM started by another process): the VMM's own socket.
+                    return UnixStream::connect(&serial).await.map_err(|e| {
+                        MicrovmError::failed(format!(
+                            "console unavailable for {id} (is the VM running?): {e}"
+                        ))
+                    });
                 }
                 Err(_) => tokio::time::sleep(POLL).await,
             }

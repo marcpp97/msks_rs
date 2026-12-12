@@ -25,6 +25,14 @@ pub fn api_socket(state_dir: &Path, id: &str) -> PathBuf {
 pub fn console_socket(state_dir: &Path, id: &str) -> PathBuf {
     vm_dir(state_dir, id).join("console.sock")
 }
+/// Where clients attach (the pump's socket; the VMM's own is `console_socket`).
+pub fn console_front(state_dir: &Path, id: &str) -> PathBuf {
+    vm_dir(state_dir, id).join("con.sock")
+}
+/// What the guest printed (the last 256 KiB), kept by the pump.
+pub fn console_log(state_dir: &Path, id: &str) -> PathBuf {
+    vm_dir(state_dir, id).join("console.log")
+}
 pub fn pid_file(state_dir: &Path, id: &str) -> PathBuf {
     vm_dir(state_dir, id).join("vmm.pid")
 }

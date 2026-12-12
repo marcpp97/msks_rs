@@ -81,6 +81,21 @@ async fn create_start_console_stop() {
     let n = con.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b"hi");
     drop(con);
+    // A second console, attached later, still gets the boot output (the
+    // daemon keeps the serial log) and the first one's typing.
+    let mut con2 = fx.driver.console(id).await.unwrap();
+    let mut all = Vec::new();
+    let mut b2 = [0u8; 256];
+    while !String::from_utf8_lossy(&all).contains("hi") {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), con2.read(&mut b2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0);
+        all.extend_from_slice(&b2[..n]);
+    }
+    assert!(String::from_utf8_lossy(&all).contains("login:"), "{all:?}");
+    drop(con2);
 
     fx.driver.shutdown(id, None).await.unwrap();
     assert_eq!(fx.driver.info(id).await.unwrap().status, VmStatus::Stopped);
