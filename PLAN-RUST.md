@@ -438,6 +438,14 @@ Coordinación: `real-vm-test.sh` PASS sobre fccc8a6 (rc=0): arranque 0,68 s, ssh
 - `msks uninstall` como alias de `msksd setup --uninstall` (el usuario preguntó por él).
 - `KillMode` de la unidad (VMs que sobrevivan a un restart): sigue sin decidir; requiere OK del usuario.
 
+**Hecho después (cbef7f7…651c715):**
+- `msks image pull [name[:ver]] [--catalog URL] [--list]`: el daemon baja `images.json` (release `latest` de `marcpp97/msks_rs`, o `MSKSD_IMAGE_CATALOG`) y comprueba el sha256. `scripts/publish-images.sh` lo genera; el dueño sube la release con `gh`. *Sin comprobar contra GitHub* (no hay release).
+- Consola: el daemon bombea el serial desde antes del boot a `console.log` (256 KiB) y lo sirve en `con.sock` (varios clientes, repite 64 KiB). Los tres scripts de KVM pasan de `console.sock` a `con.sock`. *Sin comprobar en KVM real.*
+- `doctor`: fila `ufw` (aviso). `nftables` con `drop` sigue sin tratar.
+- `msks uninstall` = `msksd setup --uninstall` vía sudo (comprobado solo con `--dry-run`).
+- Autocompletado bash dinámico (`msks __names`): `stop/suspend/console/ssh/exec` solo activos, `start/resume` solo parados; `setup` lo instala. zsh/fish solo estático. Comprobado con stub y e2e; sin probar en el Fedora.
+- Sigue pendiente: `msks logs`, completado de imágenes/secretos, nftables drop.
+
 **Requiere el PC del usuario (no hecho aquí):** ejecutar `setup --uninstall` real; probar la política firewalld con la salida a internet del guest; reprobar `msks run shell`; `ufw`/Ubuntu; rpm/Fedora Server.
 
 ## Pendiente
