@@ -602,6 +602,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             &helper.display().to_string(),
             HELPER_PATH,
         ]));
+        v.push(sh(&helper_selftest()));
     }
     if pkg == Pkg::Dnf {
         // Fedora keeps conntrack and friends in /usr/sbin, which a normal
@@ -671,6 +672,19 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         )
     }));
     v
+}
+
+/// Shell that runs the freshly installed helper once (`--realpath 0 -- /`)
+/// and warns when it does not answer: an old build lacks `--realpath`.
+fn helper_selftest() -> String {
+    format!(
+        "out=$({HELPER_PATH} --realpath 0 -- / 2>&1); \
+         case \"$out\" in \
+         OK*) ;; \
+         *) echo \"msks: WARNING: the installed helper {HELPER_PATH} is old or broken ($out). \
+         Rebuild all three binaries: cargo build --release -p msks -p msksd -p virtiofsd-as, then run msksd setup again\" >&2 ;; \
+         esac"
+    )
 }
 
 /// Who gets the groups: `--user`, else `SUDO_USER`, else the logind session
@@ -1031,6 +1045,10 @@ mod tests {
         assert!(!has(&plan(&h, &o, &exe.to_string_lossy(), true)));
         std::fs::write(d.path().join("virtiofsd-as"), "x").unwrap();
         assert!(has(&plan(&h, &o, &exe.to_string_lossy(), true)));
+        // ...and then runs it once to catch an old build without --realpath.
+        assert!(plan(&h, &o, &exe.to_string_lossy(), true).iter().any(
+            |s| matches!(s, Step::Run(a) if a.iter().any(|x| x.contains("--realpath 0 -- /") && x.contains("old or broken")))
+        ));
     }
 
     #[test]

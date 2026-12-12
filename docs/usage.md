@@ -5,7 +5,7 @@
 On Debian/Ubuntu (Fedora supported; a NixOS module is in `dist/nixos/`, untested):
 
 ```
-cargo build --release -p msksd -p msks
+cargo build --release -p msks -p msksd -p virtiofsd-as   # all three: the helper is a separate crate
 sudo target/release/msksd setup      # user, group, directories, systemd unit, virtiofsd-as helper
 ```
 

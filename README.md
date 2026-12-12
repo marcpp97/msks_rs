@@ -53,7 +53,7 @@ does not: [docs/sbx-parity.md](docs/sbx-parity.md).
 ## Build and test
 
 ```
-cargo build -p msksd -p msks
+cargo build -p msks -p msksd -p virtiofsd-as   # the helper is a separate crate; building only msks/msksd leaves a stale one
 cargo test -p msks-core     # one crate at a time; needs qemu-img and mkfs.ext4
 ```
 

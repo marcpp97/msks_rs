@@ -43,13 +43,28 @@ if [ -x "$ROOT/bin/msksd" ]; then
   SRC=$ROOT/bin
 else
   SRC=$ROOT/target/$PROFILE
-  if [ ! -x "$SRC/msksd" ] || [ ! -x "$SRC/msks" ]; then
-    command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://rustup.rs) or use a release tarball" >&2; exit 1; }
+  if command -v cargo >/dev/null; then
+    # Always build all three (cargo is incremental): `-p msksd -p msks` alone
+    # leaves a stale target/$PROFILE/virtiofsd-as, which would be installed.
     echo "== building ($PROFILE profile, one job at a time to stay light on memory)"
     (cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-1} cargo build --profile "$PROFILE" -p msks -p msksd -p virtiofsd-as)
+  elif [ ! -x "$SRC/msksd" ] || [ ! -x "$SRC/msks" ]; then
+    echo "cargo not found: install Rust (https://rustup.rs) or use a release tarball" >&2; exit 1
   fi
 fi
 [ -x "$SRC/msksd" ] || SRC=$ROOT/target/release
+
+# Refuse binaries older than the sources (a stale helper lacks newer flags).
+if [ -d "$ROOT/crates" ] && [ "$SRC" = "$ROOT/target/$PROFILE" ] || [ "$SRC" = "$ROOT/target/release" ]; then
+  for b in msks msksd virtiofsd-as; do
+    [ -x "$SRC/$b" ] || continue
+    if [ -n "$(find "$ROOT/crates" -name '*.rs' -newer "$SRC/$b" -print -quit 2>/dev/null)" ]; then
+      echo "$SRC/$b is older than the sources: build all three with" >&2
+      echo "  cargo build --profile $PROFILE -p msks -p msksd -p virtiofsd-as" >&2
+      exit 1
+    fi
+  done
+fi
 
 echo "== installing binaries into $BIN (needs root)"
 $SUDO install -d "$BIN"
