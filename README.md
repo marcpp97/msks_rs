@@ -26,7 +26,7 @@ Five commands from nothing to an agent working in a microVM (no ssh setup: msks 
 ```
 packaging/install.sh                       # 1. build, install, create accounts, start the service
 msks doctor                                # 2. kvm, cloud-hypervisor, virtiofsd, nft, groups: what is missing and how to fix it
-msks image import <archive-or-url> --sha256 <hash>   # 3. an image (docs/images.md); the Alpine ones boot in ~1.5 s
+msks image pull                            # 3. download the base image (docs/images.md; or `image import`); Alpine boots in ~1.5 s
 msks secret set anthropic                  # 4. the key stays on the host; the guest gets a placeholder
 msks run claude                            # 5. an agent in its own microVM, current directory mounted
 ```
@@ -34,7 +34,10 @@ msks run claude                            # 5. an agent in its own microVM, cur
 Then: `msks ls`, `msks exec <name> -w /tmp ls`, `msks cp ./f <name>:/tmp/`,
 `msks policy deny evil.example` (live; `msks policy log` shows decisions),
 `msks port add <name> -L 8080:localhost:80`, `msks prune -f`,
-`msks completion bash`. `msks doctor` exits 1 if something needed is missing and
+`msks logs <name>` (what the guest printed while booting, also after it stopped),
+`msks uninstall` (removes everything `setup` added; asks first; `--dry-run` shows the plan).
+Tab completes workspace, image and secret names (bash installed by `setup`;
+`msks completion zsh|fish` for the others). `msks doctor` exits 1 if something needed is missing and
 prints the command that fixes each item (`✓` ok, `⚠` optional, `✗` required).
 
 Packages: `packaging/build-deb.sh` (.deb), `packaging/msks.spec` (rpm),

@@ -45,13 +45,16 @@ running (a restart stops them hard, `KillMode=mixed`); otherwise they say so and
 daemon falls back to path imports and tells you to restart it.
 
 ```
-msks image import <archive>     # or a URL with --sha256
+msks image pull                 # the base image from the catalog (sha256 checked); or:
+msks image import <archive>     # an archive or a URL with --sha256
 msks create <name>              # new workspace
 msks start <name>
 msks ls                         # list; also: info, stop, reset, rename, clone, resize, rm
 msks ssh <name>                 # ssh through the daemon (no open port needed)
 msks rsync -a src/ <name>:/dst  # rsync into a workspace
 msks console <name>             # serial console
+msks logs <name> [-n 50] [-f]   # what the guest printed on the console (saved; works after it stopped)
+msks uninstall                  # remove what `msksd setup` added (asks first; --dry-run)
 msks proxy ...                  # -R / -L port proxies
 msks secret mint|ls|unlock|renew|revoke
 msks egress ...                 # mode, allow list, decider
@@ -66,8 +69,10 @@ Run `msks --help` and `msks <command> --help` for every flag.
 
 Commands print the daemon's answer as text: a list of records is a table
 (`NAME`, `ID` and `STATUS` first, then the other fields), a single record is
-`key  value` lines, an empty list prints nothing. `msks ls` keeps its plain
-`name status id` lines. `--json` (global, anywhere before the subcommand) prints
+`key  value` lines, an empty list prints nothing. On a terminal `ls`, `info`,
+`image ls` and `proxy ls` show a compact view (a coloured dot per state: green running, yellow
+changing, red failed, grey stopped; `msks --json info <name>` has everything); piped,
+with `--json` or with `NO_COLOR` set they print the plain lines/tables (`ls` is `name status id`). `--json` (global, anywhere before the subcommand) prints
 the answer as JSON instead, the form for scripts: `msks --json create …`,
 `msks --json image import …`, `msks --json egress show w1`. `secret mint`/`ls`
 also keep their own `--json`. `events` streams JSON lines either way. Set
@@ -187,8 +192,8 @@ firewalld puts every new interface in its default zone, which drops DHCP (udp 67
 
 ### Console history
 
-`msksd` keeps its own connection to each VM's serial port from before the boot and saves what the guest prints (`<state>/vms/<id>/console.log`, the last 256 KiB). `msks console <name>` replays the last 64 KiB first, so a guest that boots without a network or without sshd can still be diagnosed after the fact; several consoles may attach at once. The websocket console goes through the same socket.
+`msksd` keeps its own connection to each VM's serial port from before the boot and saves what the guest prints (`<state>/vms/<id>/console.log`, the last 256 KiB). `msks console <name>` replays the last 64 KiB first, so a guest that boots without a network or without sshd can still be diagnosed after the fact; several consoles may attach at once. The websocket console goes through the same socket. `msks logs <name>` prints that file without attaching (`-n N` the last N lines, `-f` keeps following it).
 
 ### Tab completion
 
-`msksd setup` installs the bash completion (`/usr/share/bash-completion/completions/msks`, when bash-completion is present; `msks completion bash` prints it, other shells get the static script). After `msks start`, `stop`, `suspend`, `ssh`, `console`, `rm`, `info`, `proxy add`… Tab lists your workspaces: `stop`, `suspend`, `console` only the running ones, `start` only the stopped ones. It calls the hidden `msks __names` (2 s limit, silent on errors). Open a new terminal (or `source /usr/share/bash-completion/completions/msks`) after installing.
+`msksd setup` installs the bash completion (`/usr/share/bash-completion/completions/msks`, when bash-completion is present; `msks completion bash` prints it; `msks completion zsh` and `fish` print scripts with the same dynamic names, written but not tried in those shells: `source <(msks completion zsh)` / `msks completion fish | source`). After `msks start`, `stop`, `suspend`, `ssh`, `console`, `rm`, `info`, `proxy add`… Tab lists your workspaces: `stop`, `suspend`, `console` only the running ones, `start` only the stopped ones. Image references (`image info`, `image default`) and secret names (`secret revoke|renew --name`) complete too, and `--workspace` takes workspace names. It calls the hidden `msks __names [active|stopped|images|secrets]` (2 s limit, silent on errors). Open a new terminal (or `source /usr/share/bash-completion/completions/msks`) after installing.
