@@ -225,14 +225,23 @@ async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Installs Node and npm in the guest only when `npm` is missing (the `dev`
+/// image has neither), with whichever package manager the distro has.
+const NODE_ON_DEMAND: &str = "command -v npm >/dev/null 2>&1 || { \
+if command -v apk >/dev/null 2>&1; then sudo apk add --no-cache nodejs npm; \
+elif command -v apt-get >/dev/null 2>&1; then sudo apt-get update -qq && sudo apt-get install -y nodejs npm; \
+elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y nodejs npm; \
+else echo 'no apk, apt-get or dnf: cannot install Node' >&2; false; fi; } && ";
+
 /// The command `run` sends: install the agent when missing, go to the
 /// workspace directory and start it.
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     let mut s = String::new();
     if let Some(p) = a.package {
         s.push_str(&format!(
-            "command -v {c} >/dev/null 2>&1 || sudo npm install -g {p} || exit 1; ",
+            "command -v {c} >/dev/null 2>&1 || {{ {node}sudo npm install -g {p}; }} || exit 1; ",
             c = a.command,
+            node = NODE_ON_DEMAND,
             p = p
         ));
     }
@@ -341,7 +350,21 @@ mod tests {
         assert!(agent("claude").is_ok());
         assert!(agent("nope").is_err());
         let l = run_line(agent("codex").unwrap(), "/w", &["--help".into()]);
-        assert!(l.contains("npm install -g @openai/codex") && l.ends_with("cd /w && exec codex --help"));
+        assert!(l.contains("sudo npm install -g @openai/codex") && l.ends_with("cd /w && exec codex --help"));
+        // Node first (only if npm is missing), then the agent's npm package, only if the agent is missing.
+        let (agent_check, node, npm) = (
+            l.find("command -v codex").unwrap(),
+            l.find("command -v npm").unwrap(),
+            l.find("sudo npm install").unwrap(),
+        );
+        assert!(agent_check < node && node < npm);
+        assert!(l.contains("sudo apk add --no-cache nodejs npm"));
+        assert!(l.contains("sudo apt-get install -y nodejs npm"));
+        assert!(l.contains("sudo dnf install -y nodejs npm"));
+        let ok = std::process::Command::new("sh").args(["-n", "-c", &l]).status().unwrap();
+        assert!(ok.success(), "the line is not valid shell: {l}");
+        // Claude and shell need no Node.
+        assert!(!run_line(agent("claude").unwrap(), "/w", &[]).contains("nodejs"));
         assert_eq!(run_line(agent("claude").unwrap(), "/w", &[]), "cd /w && exec claude");
     }
 }
