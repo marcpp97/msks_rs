@@ -1268,9 +1268,15 @@ async fn run(mut cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
             }
+            let pretty = tabular::color_on();
+            if pretty && v.as_array().is_some_and(|a| !a.is_empty()) {
+                println!("{}", tabular::pretty_ls(v.as_array().unwrap()));
+            }
             for w in v.as_array().into_iter().flatten() {
                 let s = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
-                println!("{:<24} {:<10} {}", s("name"), s("status"), s("id"));
+                if !pretty {
+                    println!("{:<24} {:<10} {}", s("name"), s("status"), s("id"));
+                }
                 for line in w["warnings"].as_array().into_iter().flatten() {
                     eprintln!("warning: {}: {}", s("name"), line.as_str().unwrap_or(""));
                 }
@@ -1289,7 +1295,14 @@ async fn run(mut cli: Cli) -> Result<()> {
             println!("{}", v["public_key"].as_str().unwrap_or_default());
             return Ok(());
         }
-        Cmd::Info { workspace } => call(&c, Method::GET, &ws(&workspace, ""), None).await?,
+        Cmd::Info { workspace } => {
+            let v = call(&c, Method::GET, &ws(&workspace, ""), None).await?;
+            if !cli.json && tabular::color_on() {
+                println!("{}", tabular::pretty_info(&v));
+                return Ok(());
+            }
+            v
+        }
         Cmd::Start { workspace, cold } => {
             let path = if cold { "/start?cold=1" } else { "/start" };
             call(&c, Method::POST, &ws(&workspace, path), None).await?

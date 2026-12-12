@@ -171,7 +171,11 @@ pub fn print(v: &Value, json: bool) -> anyhow::Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(v)?);
     } else {
-        let t = render(v, terminal_width());
+        let t = if color_on() {
+            pretty_generic(v, terminal_width())
+        } else {
+            render(v, terminal_width())
+        };
         if !t.is_empty() {
             println!("{t}");
         }
@@ -215,10 +219,189 @@ pub fn framed_text(headers: &[&str], rows: &[Vec<String>], width: Option<usize>)
     out.join("\n")
 }
 
+// ---- Terminal-only presentation -------------------------------------------
+// Everything below runs only when stdout is a terminal and NO_COLOR is unset;
+// pipes, scripts and `--json` keep the plain output above, byte for byte.
+
+const RESET: &str = "\x1b[0m";
+const DIM: &str = "\x1b[2m";
+const BOLD: &str = "\x1b[1m";
+
+pub fn color_on() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && std::env::var("TERM").map(|t| t != "dumb").unwrap_or(true)
+}
+
+fn status_color(status: &str) -> &'static str {
+    match status {
+        "running" | "ok" | "ready" => "\x1b[32m",
+        "starting" | "stopping" | "suspending" | "resuming" | "suspended" | "pending" => "\x1b[33m",
+        "failed" | "error" | "dead" => "\x1b[31m",
+        _ => "\x1b[90m", // stopped, created, unknown
+    }
+}
+
+/// `●` in the status colour, then the status.
+fn status_cell(status: &str) -> String {
+    format!("{}●{RESET} {status}", status_color(status))
+}
+
+fn mem_text(mib: u64) -> String {
+    if mib >= 1024 && mib % 1024 == 0 {
+        format!("{} GiB", mib / 1024)
+    } else {
+        format!("{mib} MiB")
+    }
+}
+
+fn s_of(w: &Value, k: &str) -> Option<String> {
+    w.get(k)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn display_name(w: &Value) -> String {
+    s_of(w, "name")
+        .or_else(|| s_of(w, "id"))
+        .unwrap_or_else(|| "-".into())
+}
+
+/// The `ls` view: one line per workspace, only what you scan for.
+pub fn pretty_ls(rows: &[Value]) -> String {
+    let heads = ["NAME", "STATUS", "CPUS", "MEMORY", "ID"];
+    let body: Vec<[String; 5]> = rows
+        .iter()
+        .map(|w| {
+            [
+                display_name(w),
+                s_of(w, "status").unwrap_or_else(|| "-".into()),
+                w["cpus"].as_u64().map(|n| n.to_string()).unwrap_or("-".into()),
+                w["mem_mib"].as_u64().map(mem_text).unwrap_or("-".into()),
+                s_of(w, "id").unwrap_or_else(|| "-".into()),
+            ]
+        })
+        .collect();
+    let mut wd: [usize; 5] = heads.map(|h| h.len());
+    for r in &body {
+        for (i, c) in r.iter().enumerate() {
+            wd[i] = wd[i].max(c.chars().count());
+        }
+    }
+    let mut out = vec![format!(
+        "  {DIM}{}{RESET}",
+        heads
+            .iter()
+            .zip(wd)
+            .map(|(h, w)| pad(h, w))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+    )];
+    for r in &body {
+        let c = status_color(&r[1]);
+        out.push(format!(
+            "{c}●{RESET} {BOLD}{}{RESET}  {c}{}{RESET}  {}  {}  {DIM}{}{RESET}",
+            pad(&r[0], wd[0]),
+            pad(&r[1], wd[1]),
+            pad(&r[2], wd[2]),
+            pad(&r[3], wd[3]),
+            r[4]
+        ));
+    }
+    out.join("\n")
+}
+
+/// The `info` view: the essentials in two columns, a hint for the rest.
+pub fn pretty_info(w: &Value) -> String {
+    let status = s_of(w, "status").unwrap_or_else(|| "-".into());
+    let name = display_name(w);
+    let mut rows: Vec<(&str, String)> = vec![];
+    if let Some(id) = s_of(w, "id") {
+        rows.push(("id", id));
+    }
+    if let (Some(c), Some(m)) = (w["cpus"].as_u64(), w["mem_mib"].as_u64()) {
+        rows.push(("resources", format!("{c} CPUs · {}", mem_text(m))));
+    }
+    if let (Some(r), Some(h)) = (w["root_mib"].as_u64(), w["home_mib"].as_u64()) {
+        rows.push(("disks", format!("root {} · home {}", mem_text(r), mem_text(h))));
+    }
+    if let Some(h) = s_of(w, "image_hash") {
+        rows.push(("image", h.chars().take(12).collect()));
+    }
+    if let Some(m) = s_of(w, "egress_mode") {
+        let on = w["egress"].as_bool().unwrap_or(false);
+        rows.push(("network", format!("{m}{}", if on { "" } else { " (egress off)" })));
+    }
+    if let Some(n) = w["mounts"].as_array().filter(|a| !a.is_empty()) {
+        rows.push(("mounts", n.len().to_string()));
+    }
+    if let Some(c) = s_of(w, "created_at") {
+        rows.push(("created", c));
+    }
+    let kw = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    let mut out = vec![format!(
+        "{}●{RESET} {BOLD}{name}{RESET}  {}{status}{RESET}",
+        status_color(&status),
+        status_color(&status)
+    )];
+    for (k, v) in rows {
+        out.push(format!("  {DIM}{}{RESET}  {v}", pad(k, kw)));
+    }
+    for line in w["warnings"].as_array().into_iter().flatten() {
+        out.push(format!("  \x1b[33m!{RESET} {}", line.as_str().unwrap_or("")));
+    }
+    out.push(format!("{DIM}  everything else: msks --json info {name}{RESET}"));
+    out.join("\n")
+}
+
+/// Generic answers on a terminal: a `status` field gets its coloured dot.
+fn pretty_generic(v: &Value, width: Option<usize>) -> String {
+    fn mark(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| match (k.as_str(), x) {
+                        ("status", Value::String(s)) => (k.clone(), Value::String(format!("● {s}"))),
+                        _ => (k.clone(), x.clone()),
+                    })
+                    .collect(),
+            ),
+            Value::Array(a) if a.iter().all(Value::is_object) => {
+                Value::Array(a.iter().map(mark).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    let mut t = render(&mark(v), width);
+    for s in [
+        "running", "ok", "ready", "starting", "stopping", "suspending", "resuming", "suspended",
+        "pending", "failed", "error", "dead", "stopped", "created",
+    ] {
+        t = t.replace(&format!("● {s}"), &status_cell(s));
+    }
+    t
+}
+
 /// Same inputs and expected results as the original's `test_client_tabular.py`.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pretty_views_show_a_coloured_dot_and_the_essentials() {
+        let w = serde_json::json!({"id": "701f0da725", "name": "w1", "status": "running",
+            "cpus": 4, "mem_mib": 4096, "root_mib": 8192, "home_mib": 2048});
+        let ls = pretty_ls(&[w.clone()]);
+        assert!(ls.contains("\x1b[32m●"), "{ls}");
+        assert!(ls.contains("4 GiB") && ls.contains("701f0da725"));
+        let info = pretty_info(&w);
+        assert!(info.contains("4 CPUs · 4 GiB") && info.contains("--json info w1"));
+        let g = pretty_generic(&serde_json::json!({"id": "x", "status": "stopped"}), None);
+        assert!(g.contains("\x1b[90m●"), "{g}");
+    }
 
     fn rows(r: &[&[&str]]) -> Vec<Vec<String>> {
         r.iter()
