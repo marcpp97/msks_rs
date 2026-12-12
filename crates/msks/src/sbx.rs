@@ -263,42 +263,39 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
 pub const AGENT_FILE: &str = "/etc/msks/agent";
 
 /// Remote command for `msks agent`, after `exports` (placeholders, `--env`):
-/// the image's environment, the home directory, then the chosen agent, or
-/// the one named in `/etc/msks/agent` (claude when the file is missing or
-/// unknown), with the user's arguments quoted.
-pub fn agent_line(exports: &str, chosen: Option<&Agent>, extra: &[String]) -> String {
-    let args: String = extra.iter().map(|e| format!(" {}", quote(e))).collect();
-    let mut s = format!("{exports}. /etc/profile.d/claude.sh 2>/dev/null; cd \"$HOME\" || exit 1; ");
-    let branch = |a: &Agent| format!("{}exec {}{args}", install_part(a), a.command);
-    match chosen {
-        Some(a) => s.push_str(&branch(a)),
-        None => {
-            s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
-            for a in AGENTS.iter().filter(|a| a.name != "claude") {
-                s.push_str(&format!("{}) {};; ", a.name, branch(a)));
-            }
-            s.push_str(&format!("*) {};; esac", branch(agent("claude").unwrap())));
-        }
+/// the image's environment, the home directory, then the agent named in
+/// `/etc/msks/agent`. Without that file (or with an unknown name) it prints a
+/// notice and exits: nothing is installed and no agent is guessed.
+pub fn agent_line(exports: &str) -> String {
+    let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
+    s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
+    for a in AGENTS.iter().filter(|a| a.name != "shell") {
+        s.push_str(&format!("{n}) command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} is not installed' >&2; exit 1; }}; exec {c};; ", n = a.name, c = a.command));
     }
+    s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn agent_line_follows_the_image_or_the_flag() {
-        use super::{agent, agent_line};
-        let x = ["--resume".to_string(), "a b".to_string()];
-        let l = agent_line("export K=v; ", None, &x);
-        assert!(l.starts_with("export K=v; . /etc/profile.d/claude.sh"), "{l}");
-        assert!(l.contains("case \"$(cat /etc/msks/agent 2>/dev/null)\" in "));
+    fn agent_line_follows_the_image_and_installs_nothing() {
+        let l = super::agent_line("export K=v; ");
+        assert!(l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"), "{l}");
+        assert!(l.contains("claude) command -v claude"));
         assert!(l.contains("codex) command -v codex"));
-        assert!(l.contains("sudo npm install -g @openai/codex"));
-        assert!(l.ends_with("*) exec claude --resume 'a b';; esac"), "{l}");
-        let ok = std::process::Command::new("sh").args(["-n", "-c", &l]).status().unwrap();
-        assert!(ok.success(), "not valid shell: {l}");
-        let g = agent_line("", Some(agent("gemini").unwrap()), &[]);
-        assert!(!g.contains("case") && g.ends_with("exec gemini"), "{g}");
+        assert!(!l.contains("npm") && !l.contains("apk"), "{l}");
+        assert!(l.contains("does not declare an agent"));
+        let sh = |script: &str| {
+            std::process::Command::new("sh").args(["-c", script]).output().unwrap()
+        };
+        assert!(sh(&format!("sh -n -c '{}'", l.replace('\'', "'\\''"))).status.success());
+        // No agent file here (the tests run on a host without /etc/msks/agent): notice, exit 1.
+        if !std::path::Path::new("/etc/msks/agent").exists() {
+            let o = std::process::Command::new("sh").args(["-c", &l]).env("HOME", "/").output().unwrap();
+            assert_eq!(o.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&o.stderr).contains("does not declare an agent"), "{:?}", o);
+        }
     }
 
     #[test]
@@ -438,8 +435,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let args = exec_ssh_args(user.as_deref(), workdir.as_deref(), &env, tty, &cmd);
             Ok(Cmd::Ssh { workspace, args })
         }
-        Cmd::Agent { workspace, agent: name, args } => {
-            let chosen = name.as_deref().map(agent).transpose()?;
+        Cmd::Agent { workspace } => {
             let id = call(c, Method::GET, &format!("/api/v1/workspaces/{workspace}"), None)
                 .await?["id"]
                 .as_str()
@@ -449,7 +445,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let exports = sentinel_exports(c, &id).await?;
             Ok(Cmd::Ssh {
                 workspace,
-                args: vec!["-t".into(), agent_line(&exports, chosen, &args)],
+                args: vec!["-t".into(), agent_line(&exports)],
             })
         }
         Cmd::Cp { src, dst, follow_link } => Ok(Cmd::Rsync {

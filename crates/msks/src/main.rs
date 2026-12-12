@@ -208,16 +208,9 @@ enum Cmd {
     },
     /// Open the workspace's agent (claude, codex, gemini...) in a terminal
     /// session in its home. The image names its agent in `/etc/msks/agent`
-    /// (the `dev` image: claude); `--agent` overrides it. Arguments after the
-    /// name go to the agent. Use `msks ssh` for a plain shell.
-    Agent {
-        workspace: String,
-        /// Agent to open instead of the image's own.
-        #[arg(short, long)]
-        agent: Option<String>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    /// (the `dev` image: claude); without it nothing opens and nothing is
+    /// installed. Use `msks ssh` for a plain shell.
+    Agent { workspace: String },
     /// Rsync to/from a workspace; a remote path's host names the workspace
     /// (`alpha:/dst`, `root@alpha:/x`). Arguments go to rsync verbatim.
     Rsync {

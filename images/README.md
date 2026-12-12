@@ -17,7 +17,7 @@ Sizes (`.tar.zst` download / ext4 rootfs):
 | `dev` | not measured | not measured | measured only before dropping Node and Python (eb2cb36): 358 MiB / 1445 MiB; the new one is smaller, by how much is unknown |
 
 Enter a workspace in two ways: `msks agent <name>` opens the image's agent (`/etc/msks/agent`; `dev`: Claude Code) in its
-home (`-a codex` picks another; arguments go to the agent), `msks ssh <name>` gives a plain shell.
+home (without that file it only warns), `msks ssh <name>` gives a plain shell.
 
 `common/` is copied over every rootfs: the init (`/etc/inittab`,
 `/etc/msks/rc.sysinit`), DHCP script, ACPI power button handler and a small
