@@ -344,6 +344,9 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
     if let Some(r) = ufw_row(h) {
         rows.push(r);
     }
+    if let Some(r) = nft_row(h) {
+        rows.push(r);
+    }
     rows.push(match h.unit_active() {
         Some(true) => row("msksd-unit", Level::Ok, "msksd.service is active", vec![]),
         _ => row(
@@ -399,6 +402,35 @@ fn ufw_row(h: &dyn Host) -> Option<Row> {
             vec![
                 "if `msks ssh` times out right after start: sudo ufw allow in on msks+  \
                  (ufw takes the `+` wildcard of iptables; not verified by msks yet), then restart the workspace"
+                    .into(),
+            ],
+        )
+    })
+}
+
+/// A hand-written nftables ruleset (`nftables.service`) whose input chain has
+/// `policy drop` drops the DHCP from the workspaces too. Only the usual config
+/// files are read (the live ruleset needs root); a rule accepting `msks-*`
+/// in the same chain is taken as the answer.
+fn nft_row(h: &dyn Host) -> Option<Row> {
+    let text = ["/etc/nftables.conf", "/etc/sysconfig/nftables.conf"]
+        .iter()
+        .find_map(|p| h.read(p))?;
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let drops = lines.iter().enumerate().any(|(i, l)| {
+        l.contains("hook input")
+            && lines[i..(i + 3).min(lines.len())]
+                .iter()
+                .any(|n| n.contains("policy drop"))
+    });
+    (drops && !text.contains("msks")).then(|| {
+        row(
+            "nftables",
+            Level::Warn,
+            "your nftables ruleset drops incoming traffic by default: workspaces may never get an address (DHCP, udp 67)",
+            vec![
+                "if `msks ssh` times out right after start, add to the input chain of your ruleset: \
+                 iifname \"msks-*\" accept   (not verified by msks), then reload nftables"
                     .into(),
             ],
         )
@@ -1026,6 +1058,20 @@ mod tests {
         let (text, code) = render(&rows);
         assert_eq!(code, 1);
         assert!(text.contains("✗ mkisofs") && text.contains("error"));
+    }
+
+    #[test]
+    fn doctor_warns_about_an_nftables_input_policy_drop() {
+        let mut h = Fake::default();
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert!(rows.iter().all(|r| r.name != "nftables"));
+        let conf = "table inet filter {\n  chain input {\n    type filter hook input priority 0; policy drop;\n  }\n}\n";
+        h.files.insert("/etc/nftables.conf".into(), conf.into());
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert_eq!(rows.iter().find(|r| r.name == "nftables").unwrap().level, Level::Warn);
+        h.files.insert("/etc/nftables.conf".into(), conf.replace("policy drop", "policy accept"));
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert!(rows.iter().all(|r| r.name != "nftables"));
     }
 
     #[test]
