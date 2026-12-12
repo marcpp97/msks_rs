@@ -99,6 +99,7 @@ directory. So:
 | `msks image import <file>` | the **client** streams it (`POST /api/v1/images/upload`); works from any folder. A URL is fetched by the daemon. An old daemon without the route gets the path instead. |
 | `msks home/root import`, `export` | the client streams the body (as in the original) |
 | `msks workspace export/import` (bundles) | the client |
+| `msks run` | mounts the current directory at the same guest path; if that is reserved (`/home…`, `/proc`, `/sys`, `/dev`, `/run`) it mounts at `/workspace/<name>`, says so, and starts the shell there. `--share` with a reserved guest path fails with a suggested `/workspace/<name>` |
 | `create --kernel/--rootfs <path>` | the **daemon**: the path must be readable by `msksd` (prefer `--image`) |
 | `--share host:guest` | virtiofsd runs as the workspace owner, so your own permissions apply. The daemon (user `msksd`) also resolves and checks the path *as you*, through the setuid `virtiofsd-as --realpath` helper, so shares under a 0700 home work. Needs the helper from `msksd setup` (re-run setup after upgrading) |
 

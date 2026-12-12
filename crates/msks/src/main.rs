@@ -776,6 +776,14 @@ fn mount_spec(spec: &str) -> Result<Value> {
         [h, g, m] => (*h, *g, Some(*m)),
         _ => anyhow::bail!("a mount is HOST_PATH:GUEST_PATH[:ro|rw], got {spec:?}"),
     };
+    if let Some(r) = sbx::reserved_guest_root(guest) {
+        anyhow::bail!(
+            "guest path {guest:?} sits at or under {r}, which the guest reserves{}; use another path, e.g. {}:{}",
+            if r == "/home" { " (/home is the home volume)" } else { "" },
+            host,
+            sbx::alternate_guest_path(host)
+        );
+    }
     let mut m = json!({"host": expand_home(host), "guest": guest});
     if let Some(mode) = mode {
         m["mode"] = mode.into();

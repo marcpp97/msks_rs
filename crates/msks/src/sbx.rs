@@ -118,6 +118,48 @@ pub fn sandbox_name(agent: &str, dir: &str) -> String {
     if t.len() < 2 { format!("{agent}-sandbox") } else { t }
 }
 
+/// Guest roots a mount may not sit at or under (the daemon refuses them).
+const RESERVED_GUEST: [&str; 5] = ["/home", "/proc", "/sys", "/dev", "/run"];
+
+/// The reserved root `guest` sits at or under, if any.
+pub fn reserved_guest_root(guest: &str) -> Option<&'static str> {
+    RESERVED_GUEST
+        .iter()
+        .copied()
+        .find(|r| guest == *r || guest.starts_with(&format!("{r}/")))
+}
+
+/// A valid guest path for a host directory: `/workspace/<basename>`.
+pub fn alternate_guest_path(host: &str) -> String {
+    let base = host.rsplit('/').find(|s| !s.is_empty()).unwrap_or("work");
+    let clean: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .collect();
+    let clean = clean.trim_matches('.');
+    format!("/workspace/{}", if clean.is_empty() { "work" } else { clean })
+}
+
+/// Where `msks run` mounts `dir` in the guest: the same path, or
+/// `/workspace/<name>` when that path is reserved (with the reason to print).
+pub fn guest_dir_for(dir: &str) -> (String, Option<String>) {
+    match reserved_guest_root(dir) {
+        None => (dir.to_string(), None),
+        Some(r) => {
+            let alt = alternate_guest_path(dir);
+            let mut note = format!("mounted at {alt} because {r} is reserved in the guest");
+            let home = std::env::var("HOME").unwrap_or_default();
+            if !home.is_empty() && dir.trim_end_matches('/') == home.trim_end_matches('/') {
+                note.push_str(
+                    "; WARNING: this is your whole home directory (ssh keys, tokens...): \
+                     run from a project directory to share less",
+                );
+            }
+            (alt, Some(note))
+        }
+    }
+}
+
 /// Where `run --clone` mounts the host repository and where it clones it.
 pub const CLONE_SOURCE: &str = "/run/sandbox/source";
 pub const CLONE_DIR: &str = "$HOME/workspace";
@@ -205,6 +247,19 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reserved_guest_paths_get_an_alternate() {
+        assert_eq!(guest_dir_for("/srv/proj"), ("/srv/proj".to_string(), None));
+        let (g, n) = guest_dir_for("/home/marc/my proj");
+        assert_eq!(g, "/workspace/my-proj");
+        assert!(n.unwrap().contains("because /home is reserved"));
+        assert_eq!(guest_dir_for("/home/marc").0, "/workspace/marc");
+        assert_eq!(guest_dir_for("/run/x").0, "/workspace/x");
+        assert_eq!(guest_dir_for("/homework/a").1, None);
+        assert_eq!(reserved_guest_root("/home"), Some("/home"));
+        assert_eq!(alternate_guest_path("/"), "/workspace/work");
+    }
+
     use super::*;
 
     #[test]
@@ -359,17 +414,21 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 .to_string_lossy()
                 .into_owned();
             let name = name.unwrap_or_else(|| sandbox_name(ag.name, &dir));
+            let (gdir, gnote) = guest_dir_for(&dir);
             let row = match call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None).await {
                 Ok(r) => Some(r),
                 Err(e) if e.to_string().contains("404") => None,
                 Err(e) => return Err(e),
             };
             if row.is_none() {
-                eprintln!("== creating {name} from {image}, {dir} mounted at the same path");
+                match &gnote {
+                    Some(n) => eprintln!("== creating {name} from {image}, {dir} {n}"),
+                    None => eprintln!("== creating {name} from {image}, {dir} mounted at the same path"),
+                }
                 let mut args = vec![
                     "create".to_string(), name.clone(), "--image".into(), image,
                     "--share".into(),
-                    if clone { format!("{dir}:{CLONE_SOURCE}:ro") } else { format!("{dir}:{dir}:rw") },
+                    if clone { format!("{dir}:{CLONE_SOURCE}:ro") } else { format!("{dir}:{gdir}:rw") },
                 ];
                 for (flag, v) in [("--cpus", cpus), ("--mem-mib", mem_mib)] {
                     if let Some(v) = v {
@@ -409,7 +468,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 line.push_str(&clone_line());
                 CLONE_DIR.to_string()
             } else {
-                dir
+                gdir
             };
             line.push_str(&run_line(ag, &wd, &agent_args));
             Ok(Cmd::Ssh { workspace: name, args: vec!["-t".into(), line] })
