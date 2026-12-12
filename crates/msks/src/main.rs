@@ -1708,8 +1708,38 @@ fn main() {
     }
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     if let Err(e) = rt.block_on(run(cli)) {
-        eprintln!("msks: {e:#}");
+        eprintln!("{}", friendly_error(&format!("{e:#}"), stderr_is_tty()));
         std::process::exit(1);
+    }
+}
+
+fn stderr_is_tty() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+}
+
+/// On a terminal an API error reads as the daemon's own sentence ("no such
+/// workspace"), without the `msks:` prefix or the HTTP status. Piped output
+/// keeps `msks: 404: …` so scripts can match it.
+fn friendly_error(msg: &str, tty: bool) -> String {
+    if !tty {
+        return format!("msks: {msg}");
+    }
+    let rest = match msg.split_once(": ") {
+        Some((code, rest)) if code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()) => rest,
+        _ => return format!("msks: {msg}"),
+    };
+    rest.to_string()
+}
+
+#[cfg(test)]
+mod friendly_tests {
+    use super::friendly_error;
+    #[test]
+    fn terminal_errors_drop_the_prefix_and_status() {
+        assert_eq!(friendly_error("404: no such workspace", true), "no such workspace");
+        assert_eq!(friendly_error("404: no such workspace", false), "msks: 404: no such workspace");
+        assert_eq!(friendly_error("connection refused", true), "msks: connection refused");
     }
 }
 
