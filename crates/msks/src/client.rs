@@ -76,6 +76,17 @@ fn default_socket() -> PathBuf {
     pick_socket(&user, &system)
 }
 
+/// `systemctl is-active msksd` ("" when systemctl is missing or fails to run).
+fn unit_state() -> String {
+    std::process::Command::new("systemctl")
+        .args(["is-active", "msksd"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 /// Error text for a failed default-socket connection.
 fn socket_failure(user: &Path, system: &Path, err: &std::io::Error) -> String {
     if err.kind() == std::io::ErrorKind::PermissionDenied {
@@ -129,8 +140,20 @@ impl Client {
                         Ok(s) => return Ok((Box::new(s), "localhost".into())),
                         Err(e) => {
                             let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
-                            if denied || waited >= 3000 {
+                            if denied {
                                 bail!("{}", socket_failure(&user, &system, &e));
+                            }
+                            if waited >= 3000 {
+                                // A unit that is still starting (or stopping for a
+                                // restart) gets up to 15 s; anything else fails now.
+                                let state = unit_state();
+                                if waited >= 15000 || !matches!(state.as_str(), "activating" | "deactivating" | "reloading") {
+                                    let mut m = socket_failure(&user, &system, &e);
+                                    if !state.is_empty() {
+                                        m.push_str(&format!(" [msksd unit: {state}]"));
+                                    }
+                                    bail!("{m}");
+                                }
                             }
                         }
                     }
