@@ -440,8 +440,17 @@ pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
     )
 }
 
-/// Host-share gate (identity mode): the realpath of `host` must sit
-/// under one of the allowed roots (themselves resolved) and exist.
+/// Host paths a share may never cover (or contain): the daemon's own state
+/// and sockets, the kernel's pseudo filesystems and the filesystem root.
+const DENIED_HOST: [&str; 6] = ["/proc", "/sys", "/dev", "/run/msks", "/var/lib/msksd", "/etc/msks"];
+
+/// Host-share gate (identity mode). The share path is resolved, and must be
+/// openable as a directory, with the *owner's* rights (`resolve`), so no
+/// allow-list is needed by default: the owner can only share what they can
+/// already read. `roots`, when the administrator sets any
+/// (`MSKSD_MOUNT_HOST_ROOTS`), restricts shares to those trees. Dangerous
+/// system paths (`/`, `/proc`, `/sys`, `/dev`, the daemon's state dir and
+/// sockets) are refused either way, and so is any directory that contains one.
 pub fn check_host_share(roots: &[String], host: &str) -> Res<std::path::PathBuf> {
     check_host_share_with(roots, host, &|p| {
         std::fs::canonicalize(p).map_err(|e| e.to_string())
@@ -458,19 +467,40 @@ pub fn check_host_share_with(
     host: &str,
     resolve: Resolver,
 ) -> Res<std::path::PathBuf> {
+    check_host_share_denying(roots, &[], host, resolve)
+}
+
+/// As `check_host_share_with`, also refusing `extra_denied` (the daemon's state dir).
+pub fn check_host_share_denying(
+    roots: &[String],
+    extra_denied: &[String],
+    host: &str,
+    resolve: Resolver,
+) -> Res<std::path::PathBuf> {
     let canon = canonical_host_path(host)?;
     let real = resolve(&canon).map_err(|e| format!("host path {canon:?} cannot be used: {e}"))?;
-    let allowed = roots.iter().any(|r| {
-        resolve(r)
-            .map(|rr| real.starts_with(&rr))
-            .unwrap_or(false)
-    });
-    if !allowed {
-        return Err(format!(
-            "host path {host:?} is outside the allowed host-share roots; add it \
-             (or a parent directory) to the daemon's config (MSKSD_MOUNT_HOST_ROOTS) \
-             and reload"
-        ));
+    if real == std::path::Path::new("/") {
+        return Err("host path \"/\" cannot be shared: it is the whole filesystem".into());
+    }
+    for d in DENIED_HOST.iter().map(|d| d.to_string()).chain(extra_denied.iter().cloned()) {
+        let d = std::fs::canonicalize(&d).unwrap_or_else(|_| std::path::PathBuf::from(&d));
+        if real.starts_with(&d) || d.starts_with(&real) {
+            return Err(format!(
+                "host path {host:?} cannot be shared: it is, contains or sits under {} (the daemon's or the system's own files)",
+                d.display()
+            ));
+        }
+    }
+    if !roots.is_empty() {
+        let allowed = roots
+            .iter()
+            .any(|r| resolve(r).map(|rr| real.starts_with(&rr)).unwrap_or(false));
+        if !allowed {
+            return Err(format!(
+                "host path {host:?} is outside the allowed host-share roots (set by the \
+                 administrator in MSKSD_MOUNT_HOST_ROOTS)"
+            ));
+        }
     }
     Ok(real)
 }
@@ -493,9 +523,15 @@ pub fn plan_mounts(
     daemon_uid: u32,
     helper: bool,
 ) -> MountPlan {
-    plan_mounts_with(roots, mounts, owner_uid, daemon_uid, helper, &|p| {
-        std::fs::canonicalize(p).map_err(|e| e.to_string())
-    })
+    plan_mounts_with(
+        roots,
+        mounts,
+        owner_uid,
+        daemon_uid,
+        helper,
+        &|p| std::fs::canonicalize(p).map_err(|e| e.to_string()),
+        &[],
+    )
 }
 
 /// `plan_mounts` resolving paths through `resolve` (the owner's view).
@@ -506,6 +542,7 @@ pub fn plan_mounts_with(
     daemon_uid: u32,
     helper: bool,
     resolve: Resolver,
+    denied: &[String],
 ) -> MountPlan {
     let mut plan = MountPlan::default();
     for m in mounts {
@@ -516,7 +553,7 @@ pub fn plan_mounts_with(
                  which is not installed"
             ))
         } else {
-            check_host_share_with(roots, &m.host, resolve).map(|_| ())
+            check_host_share_denying(roots, denied, &m.host, resolve).map(|_| ())
         };
         match verdict {
             Ok(()) => plan.attach.push(m.clone()),
@@ -684,7 +721,25 @@ mod tests {
                 .contains("outside the allowed host-share roots")
         );
         assert!(check_host_share(&roots, root.join("nope").to_str().unwrap()).is_err());
-        assert!(check_host_share(&[], root.to_str().unwrap()).is_err());
+        // No roots configured: any directory the owner can open is allowed...
+        assert!(check_host_share(&[], root.to_str().unwrap()).is_ok());
+        assert!(check_host_share(&[], root.join("nope").to_str().unwrap()).is_err());
+        // ...except the system's and the daemon's own paths, or a parent of them.
+        for bad in ["/", "/proc", "/proc/1", "/sys", "/dev", "/dev/shm", "/run", "/run/msks", "/var/lib/msksd", "/var/lib/msksd/vms", "/etc/msks"] {
+            let r = check_host_share(&[], bad);
+            assert!(r.is_err(), "{bad} was allowed");
+        }
+        let state = root.join("state").to_string_lossy().into_owned();
+        std::fs::create_dir_all(root.join("state/vms")).unwrap();
+        let denied = vec![state];
+        let ok = |p: &str| {
+            check_host_share_denying(&[], &denied, p, &|p| {
+                std::fs::canonicalize(p).map_err(|e| e.to_string())
+            })
+        };
+        assert!(ok(root.join("sub").to_str().unwrap()).is_ok());
+        assert!(ok(root.join("state/vms").to_str().unwrap()).is_err());
+        assert!(ok(root.to_str().unwrap()).is_err(), "a parent of the state dir");
         // a symlink escaping the root is refused
         std::os::unix::fs::symlink(dir.join("other"), root.join("link")).unwrap();
         assert!(check_host_share(&roots, root.join("link").to_str().unwrap()).is_err());

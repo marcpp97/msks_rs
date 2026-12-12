@@ -622,6 +622,7 @@ pub(crate) fn mount_plan(st: &AppState, w: &Workspace) -> msks_core::mounts::Mou
         w.owner_uid != msks_store::daemon_uid()
             && msks_vmm::fsproc::resolve_helper(&st.vmm.virtiofsd_as).is_some(),
         &resolve,
+        &[st.vmm.state_dir.to_string_lossy().into_owned()],
     )
 }
 
@@ -656,8 +657,13 @@ fn checked_mounts(st: &AppState, raw: &Value, owner: u32) -> ApiResult<Vec<msks_
     m::validate_mounts(&mounts).map_err(bad)?;
     let resolve = msks_vmm::fsproc::owner_resolver(&st.vmm, owner);
     for mount in &mounts {
-        m::check_host_share_with(&st.vmm.mount_host_roots, &mount.host, &resolve)
-            .map_err(bad)?;
+        m::check_host_share_denying(
+            &st.vmm.mount_host_roots,
+            &[st.vmm.state_dir.to_string_lossy().into_owned()],
+            &mount.host,
+            &resolve,
+        )
+        .map_err(bad)?;
     }
     Ok(mounts)
 }

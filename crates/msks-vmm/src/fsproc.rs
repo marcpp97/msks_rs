@@ -8,7 +8,7 @@
 //! `virtiofsd-as`), which drops to the owner's uid and execs the one fixed
 //! virtiofsd path.
 
-use msks_core::mounts::{MountSpec, check_host_share_with, mount_tag};
+use msks_core::mounts::{MountSpec, check_host_share_denying, mount_tag};
 use msks_core::settings::VmmSettings;
 use msks_core::{MicrovmError, Result};
 use std::os::fd::AsRawFd;
@@ -267,8 +267,13 @@ pub async fn start_share(
     owner_uid: u32,
 ) -> Result<PathBuf> {
     let resolve = owner_resolver(settings, owner_uid);
-    let real = check_host_share_with(&settings.mount_host_roots, &mount.host, &resolve)
-        .map_err(MicrovmError::failed)?;
+    let real = check_host_share_denying(
+        &settings.mount_host_roots,
+        &[settings.state_dir.to_string_lossy().into_owned()],
+        &mount.host,
+        &resolve,
+    )
+    .map_err(MicrovmError::failed)?;
     let tag = mount_tag(mount);
     let sock = socket_path(dir, &tag);
     let _ = std::fs::remove_file(&sock);
@@ -384,6 +389,7 @@ pub async fn stop_shares(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use msks_core::mounts::check_host_share_with;
 
     #[test]
     fn versions_parse() {
