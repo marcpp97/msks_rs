@@ -102,7 +102,7 @@ out=$(msks create imgtest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pu
 VMID=$(echo "$out" | grep -o '"id": "[0-9a-f]*"' | head -n1 | grep -o '[0-9a-f]\{10\}')
 [ -n "$VMID" ] || fail "create gave no id: $out"
 : >"$WORK/console-in"
-( for _ in $(seq 1 300); do s="$STATE/vms/$VMID/console.sock"; [ -S "$s" ] && break; sleep 0.1; done
+( for _ in $(seq 1 300); do s="$STATE/vms/$VMID/con.sock"; [ -S "$s" ] && break; sleep 0.1; done
   tail -f "$WORK/console-in" | exec socat - "UNIX-CONNECT:$s" ) >"$WORK/console.log" 2>&1 &
 T0=$(now)
 msks start imgtest | grep -q running || fail "start"

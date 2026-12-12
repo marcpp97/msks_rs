@@ -272,12 +272,13 @@ create_vm() {  # name -> sets VMID
   VMID=$(echo "$out" | grep -o '"id": "[0-9a-f]*"' | head -n1 | grep -o '[0-9a-f]\{10\}')
   [ -n "$VMID" ] || fail "no id in create output"
 }
-# The serial console socket only carries output while someone is connected:
-# attach as soon as it appears. Input comes from the file console-in-<name>.
+# msksd holds the VMM's own serial socket (console.sock) from before the boot
+# and serves clients on con.sock, replaying what the guest printed (the last
+# 64 KiB), so attaching late loses nothing. Input comes from console-in-<name>.
 attach_console() {  # name id log
   : >"$WORK/console-in-$1"
   ( for _ in $(seq 1 300); do
-      s="$STATE/vms/$2/console.sock"; [ -S "$s" ] && break; sleep 0.1; done
+      s="$STATE/vms/$2/con.sock"; [ -S "$s" ] && break; sleep 0.1; done
     tail -f "$WORK/console-in-$1" | exec socat - "UNIX-CONNECT:$s" ) >"$3" 2>&1 &
 }
 create_vm real1; ID1=$VMID

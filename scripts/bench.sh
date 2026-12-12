@@ -142,7 +142,7 @@ run_one() {
   cs=$(tree_cpu $DP)
   if [ -n "${DIAG:-}" ]; then
     # the serial socket exists only once the VMM is up: retry in the background
-    ( for _ in $(seq 1 400); do [ -S "$STATE/vms/$VMID/console.sock" ] && exec socat -u "UNIX-CONNECT:$STATE/vms/$VMID/console.sock" - >"$WORK/console.txt" 2>/dev/null; sleep 0.05; done ) &
+    ( for _ in $(seq 1 400); do [ -S "$STATE/vms/$VMID/con.sock" ] && exec socat -u "UNIX-CONNECT:$STATE/vms/$VMID/con.sock" - >"$WORK/console.txt" 2>/dev/null; sleep 0.05; done ) &
   fi
   T0=$(now); msks start bench >/dev/null 2>&1; T1=$(now)
   # The host-side "ssh ready" probe. A failed authentication costs a penalty in
