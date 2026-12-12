@@ -314,6 +314,110 @@ pub fn pretty_ls(rows: &[Value]) -> String {
     out.join("\n")
 }
 
+/// A compact table with a coloured dot in front of each row. `dots[i]` is the
+/// colour code of row i (or `None` for a blank); the first column is bold, the
+/// last dim.
+fn dotted(heads: &[&str], rows: &[Vec<String>], dots: &[Option<&str>]) -> String {
+    let mut wd: Vec<usize> = heads.iter().map(|h| h.len()).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate() {
+            wd[i] = wd[i].max(c.chars().count());
+        }
+    }
+    let last = heads.len() - 1;
+    let mut out = vec![format!(
+        "  {DIM}{}{RESET}",
+        heads
+            .iter()
+            .enumerate()
+            .map(|(i, h)| pad(h, wd[i]))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+    )];
+    for (r, d) in rows.iter().zip(dots) {
+        let dot = d.map(|c| format!("{c}●{RESET}")).unwrap_or_else(|| " ".into());
+        let cells: Vec<String> = r
+            .iter()
+            .enumerate()
+            .map(|(i, c)| match i {
+                0 => format!("{BOLD}{}{RESET}", pad(c, wd[i])),
+                i if i == last => format!("{DIM}{c}{RESET}"),
+                _ => pad(c, wd[i]),
+            })
+            .collect();
+        out.push(format!("{dot} {}", cells.join("  ")));
+    }
+    out.join("\n")
+}
+
+/// `image ls`: reference, short hash, architecture; a green dot marks the default.
+pub fn pretty_images(rows: &[Value]) -> String {
+    let body: Vec<Vec<String>> = rows
+        .iter()
+        .map(|i| {
+            vec![
+                format!(
+                    "{}:{}",
+                    s_of(i, "name").unwrap_or_default(),
+                    s_of(i, "version").unwrap_or_default()
+                ),
+                s_of(i, "arch").unwrap_or_else(|| "-".into()),
+                s_of(i, "hash").unwrap_or_default().chars().take(12).collect(),
+            ]
+        })
+        .collect();
+    let dots: Vec<Option<&str>> = rows
+        .iter()
+        .map(|i| i["default"].as_bool().unwrap_or(false).then_some("\x1b[32m"))
+        .collect();
+    let mut t = dotted(&["IMAGE", "ARCH", "HASH"], &body, &dots);
+    if dots.iter().any(Option::is_some) {
+        t.push_str(&format!("\n{DIM}  ● default image · details: msks image info <image>{RESET}"));
+    }
+    t
+}
+
+/// `proxy ls`: state dot, id, workspace, direction, `listen → target`, label.
+pub fn pretty_proxies(rows: &[Value]) -> String {
+    let host = |r: &Value, k: &str, port: &str| {
+        format!(
+            "{}:{}",
+            s_of(r, k).unwrap_or_else(|| "localhost".into()),
+            r[port].as_i64().unwrap_or(0)
+        )
+    };
+    let body: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| {
+            vec![
+                r["id"].to_string(),
+                s_of(r, "workspace_id").unwrap_or_else(|| "-".into()),
+                s_of(r, "direction").unwrap_or_default(),
+                format!(
+                    "{} → {}",
+                    host(r, "listen_host", "listen_port"),
+                    host(r, "target_host", "target_port")
+                ),
+                s_of(r, "label").unwrap_or_default(),
+            ]
+        })
+        .collect();
+    let dots: Vec<Option<&str>> = rows
+        .iter()
+        .map(|r| Some(status_color(r["status"].as_str().unwrap_or(""))))
+        .collect();
+    let mut t = dotted(&["ID", "WORKSPACE", "DIRECTION", "LISTEN → TARGET", "LABEL"], &body, &dots);
+    for r in rows {
+        if let (Some(st), Some(why)) = (s_of(r, "status"), s_of(r, "reason"))
+            && st == "failed"
+        {
+            t.push_str(&format!("\n  \x1b[31m!{RESET} proxy {}: {why}", r["id"]));
+        }
+    }
+    t
+}
+
 /// The `info` view: the essentials in two columns, a hint for the rest.
 pub fn pretty_info(w: &Value) -> String {
     let status = s_of(w, "status").unwrap_or_else(|| "-".into());
@@ -401,6 +505,12 @@ mod tests {
         assert!(info.contains("4 CPUs · 4 GiB") && info.contains("--json info w1"));
         let g = pretty_generic(&serde_json::json!({"id": "x", "status": "stopped"}), None);
         assert!(g.contains("\x1b[90m●"), "{g}");
+        let im = pretty_images(&[serde_json::json!({"name": "alpine-base", "version": "3.22",
+            "arch": "x86_64", "hash": "0123456789abcdef", "default": true})]);
+        assert!(im.contains("alpine-base:3.22") && im.contains("0123456789ab") && im.contains("\x1b[32m●"));
+        let px = pretty_proxies(&[serde_json::json!({"id": 3, "workspace_id": "w1", "direction": "forward",
+            "listen_port": 2201, "target_port": 22, "status": "failed", "reason": "port busy"})]);
+        assert!(px.contains("localhost:2201 → localhost:22") && px.contains("port busy"), "{px}");
     }
 
     fn rows(r: &[&[&str]]) -> Vec<Vec<String>> {

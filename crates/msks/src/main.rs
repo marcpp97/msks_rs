@@ -325,6 +325,9 @@ enum Cmd {
         /// Only the last N lines.
         #[arg(long, short = 'n')]
         tail: Option<usize>,
+        /// Keep printing what the guest writes (Ctrl-C to stop).
+        #[arg(long, short = 'f')]
+        follow: bool,
     },
     /// Persistent proxies owned by the daemon (sbx: port).
     #[command(subcommand, visible_alias = "port")]
@@ -549,6 +552,25 @@ static JSON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// `--json` was given: answers print as JSON instead of a table.
 pub(crate) fn as_json() -> bool {
     JSON.get().copied().unwrap_or(false)
+}
+
+/// What `now` has beyond `seen` (the daemon keeps only the last 256 KiB, so
+/// the old text may have lost its head): the part after the old tail.
+fn log_news<'a>(seen: &str, now: &'a str) -> &'a str {
+    if seen.is_empty() || seen == now {
+        return if seen.is_empty() { now } else { "" };
+    }
+    if let Some(rest) = now.strip_prefix(seen) {
+        return rest;
+    }
+    let mut tail = seen.len().saturating_sub(64);
+    while !seen.is_char_boundary(tail) {
+        tail += 1;
+    }
+    match now.rfind(&seen[tail..]) {
+        Some(i) => &now[i + seen.len() - tail..],
+        None => now,
+    }
 }
 
 async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -990,10 +1012,20 @@ async fn run(mut cli: Cli) -> Result<()> {
                 };
                 call(&c, Method::POST, &ws(&workspace, "/proxies"), Some(body)).await?
             }
-            ProxyCmd::Ls { workspace } => match workspace {
-                Some(w) => call(&c, Method::GET, &ws(&w, "/proxies"), None).await?,
-                None => call(&c, Method::GET, "/api/v1/proxies", None).await?,
-            },
+            ProxyCmd::Ls { workspace } => {
+                let v = match workspace {
+                    Some(w) => call(&c, Method::GET, &ws(&w, "/proxies"), None).await?,
+                    None => call(&c, Method::GET, "/api/v1/proxies", None).await?,
+                };
+                if let Some(rows) = v.as_array().filter(|a| !a.is_empty())
+                    && !as_json()
+                    && tabular::color_on()
+                {
+                    println!("{}", tabular::pretty_proxies(rows));
+                    return Ok(());
+                }
+                v
+            }
             ProxyCmd::Rm { workspace, id } => {
                 call(
                     &c,
@@ -1142,13 +1174,30 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Tui = &cli.cmd {
         return tui::run(&c).await;
     }
-    if let Cmd::Logs { workspace, tail } = &cli.cmd {
+    if let Cmd::Logs { workspace, tail, follow } = &cli.cmd {
         let q = tail.map(|n| format!("?tail={n}")).unwrap_or_default();
-        let v = call(&c, Method::GET, &ws(workspace, &format!("/logs{q}")), None).await?;
+        let path = ws(workspace, &format!("/logs{q}"));
+        let v = call(&c, Method::GET, &path, None).await?;
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&v)?);
-        } else {
-            print!("{}", v["log"].as_str().unwrap_or_default());
+            return Ok(());
+        }
+        let mut seen = v["log"].as_str().unwrap_or_default().to_string();
+        print!("{seen}");
+        if *follow {
+            use std::io::Write;
+            let full = ws(workspace, "/logs");
+            loop {
+                std::io::stdout().flush().ok();
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let Ok(v) = call(&c, Method::GET, &full, None).await else {
+                    continue;
+                };
+                let now = v["log"].as_str().unwrap_or_default().to_string();
+                print!("{}", log_news(&seen, &now));
+                // Remember only the end: the daemon trims the head of the file.
+                seen = now;
+            }
         }
         return Ok(());
     }
@@ -1414,6 +1463,13 @@ async fn run(mut cli: Cli) -> Result<()> {
                 let v = call(&c, Method::GET, "/api/v1/images", None).await?;
                 if v.as_array().is_some_and(|a| a.is_empty()) && !as_json() {
                     eprintln!("msks: no images yet. Get one with: msks image pull   (or build one: scripts/build-image.sh base)");
+                }
+                if let Some(rows) = v.as_array().filter(|a| !a.is_empty())
+                    && !as_json()
+                    && tabular::color_on()
+                {
+                    println!("{}", tabular::pretty_images(rows));
+                    return Ok(());
                 }
                 v
             }
@@ -1826,6 +1882,18 @@ mod proxy_spec_tests {
         assert!(err(parse_local_spec("[::1:2201:localhost:22")).contains("bracket closed"));
         assert!(err(parse_local_spec("0:localhost:22")).contains("out of range"));
         assert!(err(parse_remote_spec("0:localhost:22")).contains("out of range"));
+    }
+
+    #[test]
+    fn log_news_prints_only_what_is_new() {
+        assert_eq!(log_news("", "abc"), "abc");
+        assert_eq!(log_news("abc", "abc"), "");
+        assert_eq!(log_news("abc", "abcdef"), "def");
+        // the head was trimmed away
+        let old = format!("{}abc", "x".repeat(600));
+        let now = format!("{}abcdef", "x".repeat(500));
+        assert_eq!(log_news(&old, &now), "def");
+        assert_eq!(log_news("abc", "xyz"), "xyz");
     }
 
     #[test]
