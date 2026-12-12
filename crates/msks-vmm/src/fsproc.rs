@@ -143,13 +143,20 @@ pub fn resolve_helper(name: &str) -> Option<String> {
     if name.contains('/') {
         return Some(name.into());
     }
-    HELPER_NAMES
+    // The setup-installed copy is setuid root; a plain copy on PATH (from a
+    // package or install.sh) is not, and would refuse at run time. Prefer a
+    // setuid one, then any executable.
+    let mut cands: Vec<PathBuf> = vec![PathBuf::from(HELPER_LOCATION)];
+    cands.extend(HELPER_NAMES.iter().filter_map(|n| on_path(n)));
+    cands.retain(|p| is_executable_file(p));
+    let setuid = |p: &PathBuf| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o4000 != 0)
+    };
+    cands
         .iter()
-        .find_map(|n| on_path(n))
-        .or_else(|| {
-            let p = PathBuf::from(HELPER_LOCATION);
-            is_executable_file(&p).then_some(p)
-        })
+        .find(|p| setuid(p))
+        .or_else(|| cands.first())
         .map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -235,7 +242,7 @@ pub fn owner_resolver(
             .map_err(|e| format!("cannot run {h}: {e}"))?;
         if !out.status.success() {
             return Err(format!(
-                "{h} failed: {}",
+                "{h} failed: {} (an old helper has no --realpath: reinstall it with `sudo msksd setup`)",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
@@ -579,6 +586,15 @@ mod tests {
         assert_eq!(r("/home/u/p").unwrap(), PathBuf::from("/home/u/p"));
         let e = r("/locked/x").unwrap_err();
         assert!(e.contains("Permission denied") && e.contains("as uid"), "{e}");
+        // The 400's text names the path and the uid when the owner cannot read it.
+        let roots = vec!["/locked".to_string(), "/home".to_string()];
+        let r = owner_resolver(&s, 4_000_000_000);
+        let e = check_host_share_with(&roots, "/locked/proj", &r).unwrap_err();
+        assert!(
+            e.contains("/locked/proj") && e.contains("Permission denied") && e.contains("4000000000"),
+            "{e}"
+        );
+        assert!(check_host_share_with(&roots, "/home/u/p", &r).is_ok());
         // The daemon's own uid never calls the helper.
         let own = unsafe { libc::geteuid() };
         let r = owner_resolver(&s, own);
@@ -603,6 +619,7 @@ mod tests {
             &helper,
             &format!(
                 "[ \"$1\" = --print-target ] && echo {} && exit 0\n\
+                 [ \"$1\" = --realpath ] && printf 'OK\\t%s\\n' \"$4\" && exit 0\n\
                  echo \"$@\" > \"$0.out\"\nsleep 30\n",
                 vfs.display()
             ),
