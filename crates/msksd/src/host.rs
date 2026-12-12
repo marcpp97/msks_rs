@@ -341,6 +341,9 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
             vec!["sudo msksd setup".into()],
         ));
     }
+    if let Some(r) = ufw_row(h) {
+        rows.push(r);
+    }
     rows.push(match h.unit_active() {
         Some(true) => row("msksd-unit", Level::Ok, "msksd.service is active", vec![]),
         _ => row(
@@ -371,6 +374,35 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
         )
     });
     rows
+}
+
+/// ufw (Ubuntu/Debian desktops) enabled with a default that drops incoming
+/// traffic also drops the workspaces' DHCP, like firewalld's default zone.
+/// Only the world-readable config is looked at: the rules themselves need
+/// root, so this cannot tell whether an allow rule is already there.
+fn ufw_row(h: &dyn Host) -> Option<Row> {
+    let on = h
+        .read("/etc/ufw/ufw.conf")?
+        .lines()
+        .any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes"));
+    let drops = h.read("/etc/default/ufw").is_some_and(|t| {
+        t.lines().any(|l| {
+            let l = l.trim().replace('"', "");
+            l == "DEFAULT_INPUT_POLICY=DROP" || l == "DEFAULT_INPUT_POLICY=REJECT"
+        })
+    });
+    (on && drops).then(|| {
+        row(
+            "ufw",
+            Level::Warn,
+            "ufw is enabled and drops incoming traffic: workspaces may never get an address (DHCP, udp 67)",
+            vec![
+                "if `msks ssh` times out right after start: sudo ufw allow in on msks+  \
+                 (ufw takes the `+` wildcard of iptables; not verified by msks yet), then restart the workspace"
+                    .into(),
+            ],
+        )
+    })
 }
 
 /// The printable report and the exit code (1 when any row errors).
@@ -988,6 +1020,20 @@ mod tests {
         let (text, code) = render(&rows);
         assert_eq!(code, 1);
         assert!(text.contains("✗ mkisofs") && text.contains("error"));
+    }
+
+    #[test]
+    fn doctor_warns_about_an_enabled_ufw_that_drops_incoming() {
+        let mut h = Fake::default();
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert!(rows.iter().all(|r| r.name != "ufw"));
+        h.files.insert("/etc/ufw/ufw.conf".into(), "# x\nENABLED=yes\n".into());
+        h.files.insert("/etc/default/ufw".into(), "DEFAULT_INPUT_POLICY=\"DROP\"\n".into());
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert_eq!(rows.iter().find(|r| r.name == "ufw").unwrap().level, Level::Warn);
+        h.files.insert("/etc/ufw/ufw.conf".into(), "ENABLED=no\n".into());
+        let rows = doctor(&h, &VmmSettings::default(), &net_on());
+        assert!(rows.iter().all(|r| r.name != "ufw"));
     }
 
     #[test]

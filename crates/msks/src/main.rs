@@ -300,6 +300,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Remove msks from this host: `sudo msksd setup --uninstall` (asks first; -y, --keep-data, --dry-run).
+    Uninstall {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Terminal UI: workspaces, secrets, images, egress.
     Tui,
     /// Desktop window: workspaces, secrets, images, egress.
@@ -1013,6 +1018,27 @@ async fn run(mut cli: Cli) -> Result<()> {
             .with_context(|| format!("cannot run {}", prog.display()))?;
         std::process::exit(st.code().unwrap_or(1));
     }
+    if let Cmd::Uninstall { args } = &cli.cmd {
+        let exe = std::env::current_exe()?;
+        let sib = exe.with_file_name("msksd");
+        let prog = if sib.exists() { sib } else { "msksd".into() };
+        // SAFETY: plain identity query.
+        let root = unsafe { client_euid() } == 0;
+        let mut cmd = if root {
+            std::process::Command::new(&prog)
+        } else {
+            eprintln!("msks: removing msks needs root; running it through sudo");
+            let mut s = std::process::Command::new("sudo");
+            s.arg(&prog);
+            s
+        };
+        let st = cmd
+            .args(["setup", "--uninstall"])
+            .args(args)
+            .status()
+            .with_context(|| format!("cannot run {}", prog.display()))?;
+        std::process::exit(st.code().unwrap_or(1));
+    }
     if let Cmd::Workspace(wc) = &cli.cmd {
         return workspace_bundle(&c, wc).await;
     }
@@ -1090,6 +1116,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Root(_)
         | Cmd::Workspace(_)
         | Cmd::Doctor { .. }
+        | Cmd::Uninstall { .. }
         | Cmd::GuiShortcut
         | Cmd::Rsync { .. }
         | Cmd::Tui
@@ -1734,4 +1761,11 @@ mod proxy_spec_tests {
                 .is_none()
         );
     }
+}
+
+unsafe fn client_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
 }
