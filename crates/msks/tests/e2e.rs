@@ -1185,6 +1185,28 @@ fn image_pull_from_a_catalog() {
     assert!(out.contains("web"), "{out}");
 }
 
+#[test]
+fn completion_lists_workspace_names_by_state() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks_text(&url, None, None, a);
+    plain_workspace(dir, "alpha", false);
+    plain_workspace(dir, "beta", false);
+    let (ok, _, err) = run(&["start", "alpha"]);
+    assert!(ok, "{err}");
+    let names = |f: &str| {
+        let (_, out, _) = run(&["__names", f]);
+        out.split_whitespace().map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(names("active"), ["alpha"]);
+    assert_eq!(names("stopped"), ["beta"]);
+    assert_eq!(names("any").len(), 2);
+    // The generated script wires the names in after `stop`.
+    let (_, script, _) = run(&["completion", "bash"]);
+    assert!(script.contains("\"stop\") f=\"active\""), "{script}");
+}
+
 fn walk(p: &Path) -> Vec<PathBuf> {
     let mut v = vec![];
     if let Ok(rd) = std::fs::read_dir(p) {

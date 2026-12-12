@@ -188,3 +188,7 @@ firewalld puts every new interface in its default zone, which drops DHCP (udp 67
 ### Console history
 
 `msksd` keeps its own connection to each VM's serial port from before the boot and saves what the guest prints (`<state>/vms/<id>/console.log`, the last 256 KiB). `msks console <name>` replays the last 64 KiB first, so a guest that boots without a network or without sshd can still be diagnosed after the fact; several consoles may attach at once. The websocket console goes through the same socket.
+
+### Tab completion
+
+`msksd setup` installs the bash completion (`/usr/share/bash-completion/completions/msks`, when bash-completion is present; `msks completion bash` prints it, other shells get the static script). After `msks start`, `stop`, `suspend`, `ssh`, `console`, `rm`, `info`, `proxy add`… Tab lists your workspaces: `stop`, `suspend`, `console` only the running ones, `start` only the stopped ones. It calls the hidden `msks __names` (2 s limit, silent on errors). Open a new terminal (or `source /usr/share/bash-completion/completions/msks`) after installing.

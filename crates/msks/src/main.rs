@@ -300,6 +300,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Workspace names for shell completion (`active` or `stopped` filters by state).
+    #[command(name = "__names", hide = true)]
+    Names {
+        filter: Option<String>,
+    },
     /// Remove msks from this host: `sudo msksd setup --uninstall` (asks first; -y, --keep-data, --dry-run).
     Uninstall {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -909,6 +914,31 @@ async fn run(mut cli: Cli) -> Result<()> {
         use std::io::Write;
         // A closed pipe is not an error here (`msks completion bash | head`).
         let _ = std::io::stdout().write_all(&buf);
+        if matches!(shell, clap_complete::Shell::Bash) {
+            let _ = std::io::stdout().write_all(bash_dynamic(&Cli::command()).as_bytes());
+        }
+        return Ok(());
+    }
+    if let Cmd::Names { filter } = &cli.cmd {
+        // Tab completion: quiet and quick whatever goes wrong.
+        let Ok(c) = Client::from_env() else {
+            return Ok(());
+        };
+        let call = call(&c, Method::GET, "/api/v1/workspaces", None);
+        if let Ok(Ok(v)) = tokio::time::timeout(std::time::Duration::from_secs(2), call).await {
+            for w in v.as_array().into_iter().flatten() {
+                let status = w["status"].as_str().unwrap_or("");
+                let keep = match filter.as_deref() {
+                    Some("stopped") => matches!(status, "stopped" | "created"),
+                    Some("active") => !matches!(status, "stopped" | "created" | "absent"),
+                    _ => true,
+                };
+                let name = w["name"].as_str().filter(|n| !n.is_empty()).or(w["id"].as_str());
+                if keep && let Some(n) = name {
+                    println!("{n}");
+                }
+            }
+        }
         return Ok(());
     }
     let c = Client::from_env()?;
@@ -1117,6 +1147,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Workspace(_)
         | Cmd::Doctor { .. }
         | Cmd::Uninstall { .. }
+        | Cmd::Names { .. }
         | Cmd::GuiShortcut
         | Cmd::Rsync { .. }
         | Cmd::Tui
@@ -1768,4 +1799,62 @@ unsafe fn client_euid() -> u32 {
         fn geteuid() -> u32;
     }
     unsafe { geteuid() }
+}
+
+/// Command paths (`stop`, `proxy add`…) whose first positional is a workspace,
+/// with the state filter that makes sense for it.
+fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
+    fn walk(c: &clap::Command, prefix: &str, out: &mut Vec<(String, &'static str)>) {
+        for s in c.get_subcommands().filter(|s| !s.is_hide_set()) {
+            let path = if prefix.is_empty() {
+                s.get_name().to_string()
+            } else {
+                format!("{prefix} {}", s.get_name())
+            };
+            if s.get_positionals().next().is_some_and(|p| p.get_id() == "workspace") {
+                let filter = match path.as_str() {
+                    "stop" | "suspend" | "console" | "ssh" | "exec" => "active",
+                    "start" | "resume" => "stopped",
+                    _ => "",
+                };
+                out.push((path.clone(), filter));
+            }
+            walk(s, &path, out);
+        }
+    }
+    let mut v = Vec::new();
+    walk(cmd, "", &mut v);
+    v
+}
+
+/// Bash glue appended to the generated completion: after a command that takes
+/// a workspace, Tab lists the workspaces (`msks __names`) instead of files.
+fn bash_dynamic(cmd: &clap::Command) -> String {
+    let mut cases = String::new();
+    for (path, filter) in workspace_paths(cmd) {
+        cases.push_str(&format!("    \"{path}\") f={filter:?} ;;\n"));
+    }
+    format!(
+        r#"
+# workspace names after the commands that take one
+_msks_dyn() {{
+    local cur=${{COMP_WORDS[COMP_CWORD]}} i f= skip=0
+    local -a w=()
+    for ((i = 1; i < COMP_CWORD; i++)); do
+        if ((skip)); then skip=0; continue; fi
+        case ${{COMP_WORDS[i]}} in
+            --owner|--daemon|--config) skip=1 ;;
+            -*) ;;
+            *) w+=("${{COMP_WORDS[i]}}") ;;
+        esac
+    done
+    case "${{w[*]}}" in
+{cases}    *) _msks "$@"; return ;;
+    esac
+    [[ $cur == -* ]] && {{ _msks "$@"; return; }}
+    COMPREPLY=($(compgen -W "$(command msks __names $f 2>/dev/null)" -- "$cur"))
+}}
+complete -F _msks_dyn -o bashdefault -o default msks
+"#
+    )
 }

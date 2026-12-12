@@ -583,6 +583,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(Step::Remove(HELPER_PATH.into()));
         v.push(Step::Remove(FEDORA_PATH_FILE.into()));
         v.push(sh("rmdir /usr/local/libexec/msks 2>/dev/null || true"));
+        v.push(Step::Remove("/usr/share/bash-completion/completions/msks".into()));
         v.push(Step::Remove(FIREWALLD_ZONE.into()));
         v.push(Step::Remove(FIREWALLD_POLICY.into()));
         v.push(sh("command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1 || true"));
@@ -690,6 +691,11 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             &format!("{}/msks", o.install_dir),
         ]));
     }
+    // Tab completion (with workspace names) for bash, wherever bash-completion looks.
+    v.push(sh(&format!(
+        "d=/usr/share/bash-completion/completions; [ -d $d ] && [ -x {dir}/msks ] && {dir}/msks completion bash > $d/msks 2>/dev/null || true",
+        dir = o.install_dir
+    )));
     // The owner-exec helper for other owners' host shares: setuid root, only
     // the daemon's group may exec it. Only when built beside this binary.
     if let Some(helper) = Path::new(current_exe)
