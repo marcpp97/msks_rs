@@ -118,6 +118,13 @@ impl FromRequestParts<Arc<AppState>> for Caller {
             .unwrap_or("");
         let (scheme, token) = auth.split_once(' ').unwrap_or(("", ""));
         if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+            if matches!(transport, Transport::Unix { .. }) {
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "missing bearer token (your user is not in the `msks` group: \
+                     `sudo usermod -aG msks $USER`, it applies at once)",
+                ));
+            }
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "missing bearer token",

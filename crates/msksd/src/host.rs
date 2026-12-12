@@ -118,15 +118,24 @@ impl Host for RealHost {
             .nth(2)?
             .parse::<u32>()
             .ok()?;
-        // SAFETY: getgroups with a sized buffer.
-        let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
-        if n < 0 {
-            return None;
+        // Membership as the daemon sees it (account database), not this
+        // session's groups: those only refresh at login and do not matter.
+        // SAFETY: getpwuid result is read at once; the buffer holds `n` entries.
+        unsafe {
+            let pw = libc::getpwuid(libc::geteuid());
+            if pw.is_null() {
+                return None;
+            }
+            let mut n: libc::c_int = 256;
+            let mut buf = vec![0 as libc::gid_t; n as usize];
+            let rc = libc::getgrouplist(
+                (*pw).pw_name,
+                (*pw).pw_gid,
+                buf.as_mut_ptr(),
+                &mut n,
+            );
+            Some(rc >= 0 && buf[..n as usize].contains(&(gid as libc::gid_t)))
         }
-        let mut buf = vec![0 as libc::gid_t; n as usize];
-        // SAFETY: the buffer holds `n` entries.
-        let n = unsafe { libc::getgroups(n, buf.as_mut_ptr()) };
-        Some(n >= 0 && buf[..n as usize].contains(&gid))
     }
     fn unit_active(&self) -> Option<bool> {
         let out = std::process::Command::new("systemctl")
@@ -260,9 +269,9 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
     rows.push(if h.exists("/dev/kvm") && !h.can_open_rw("/dev/kvm") {
         row(
             "kvm",
-            Level::Err,
+            Level::Warn,
             "/dev/kvm exists but this account cannot open it",
-            vec!["sudo usermod -aG kvm $USER  (then log in again); the service account needs it too: `sudo msksd setup`".into()],
+            vec!["fine for the client: the msksd service account has the kvm group (`sudo msksd setup`). Only `msksd serve` run by hand needs `sudo usermod -aG kvm $USER`".into()],
         )
     } else if h.exists("/dev/kvm") {
         row("kvm", Level::Ok, "/dev/kvm present and accessible", vec![])
@@ -314,7 +323,7 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
             Level::Warn,
             format!("not in `{ACCESS_GROUP}`"),
             vec![format!(
-                "sudo usermod -aG {ACCESS_GROUP} $USER  (then log in again)"
+                "sudo usermod -aG {ACCESS_GROUP} $USER  (applies at once)"
             )],
         ),
         None => row(
@@ -340,9 +349,9 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
         row(
             "shared-socket",
             Level::Warn,
-            format!("permission denied in {dir} (session without the `{ACCESS_GROUP}` group?)"),
+            format!("permission denied in {dir} (old msksd; its socket directory is group-only)"),
             vec![format!(
-                "sudo usermod -aG {ACCESS_GROUP} $USER, then log in again (or run `newgrp {ACCESS_GROUP}`); the daemon itself may be fine"
+                "the daemon is older than this client: run `sudo msksd setup` (or restart msksd) to open the socket directory"
             )],
         )
     } else {
@@ -561,7 +570,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         .filter(|u| !u.is_empty() && *u != "root")
         .collect();
     for u in &users {
-        v.push(argv(&["usermod", "-aG", &format!("{ACCESS_GROUP},kvm"), u]));
+        v.push(argv(&["usermod", "-aG", ACCESS_GROUP, u]));
     }
     let dest = format!("{}/msksd", o.install_dir);
     // Already installed there (a package, or install.sh): nothing to copy, and
@@ -661,13 +670,12 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
     }
     v.push(Step::Note(if users.is_empty() {
         format!(
-            "no user to add to the `{ACCESS_GROUP}` and `kvm` groups (no --user, SUDO_USER or logged-in session found): \
-             run `sudo usermod -aG {ACCESS_GROUP},kvm <your-user>`, then log out and back in (or `newgrp {ACCESS_GROUP}`)"
+            "no user to add to the `{ACCESS_GROUP}` group (no --user, SUDO_USER or logged-in session found): \
+             run `sudo usermod -aG {ACCESS_GROUP} <your-user>`; no new login is needed"
         )
     } else {
         format!(
-            "added {} to the `{ACCESS_GROUP}` and `kvm` groups: LOG OUT AND BACK IN (or run `newgrp {ACCESS_GROUP}`) \
-             for it to apply, then run `msks doctor`",
+            "added {} to the `{ACCESS_GROUP}` group: it applies at once, no new login or newgrp needed. Run `msks doctor`",
             users.join(", ")
         )
     }));
@@ -897,7 +905,7 @@ mod tests {
         h.kvm_denied = true;
         let rows = doctor(&h, &VmmSettings::default(), &net_on());
         let k = rows.iter().find(|r| r.name == "kvm").unwrap();
-        assert_eq!(k.level, Level::Err);
+        assert_eq!(k.level, Level::Warn);
         assert!(k.hint[0].contains("usermod -aG kvm"));
         h.kvm_denied = false;
         let rows = doctor(&h, &VmmSettings::default(), &net_on());
@@ -1065,7 +1073,7 @@ mod tests {
         assert!(
             steps
                 .iter()
-                .any(|s| matches!(s, Step::Run(a) if a.contains(&format!("{ACCESS_GROUP},kvm"))))
+                .any(|s| matches!(s, Step::Run(a) if a.contains(&ACCESS_GROUP.to_string())))
         );
         let d = std::env::temp_dir().join(format!("msks-setup-{}", std::process::id()));
         execute(&steps, Some(&d), false).unwrap();

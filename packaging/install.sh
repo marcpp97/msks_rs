@@ -77,7 +77,7 @@ if [ "$SETUP" = 1 ]; then
   echo "   preview any time with: msksd setup --dry-run"
   $SUDO "$BIN/msksd" setup --user "${SUDO_USER:-$USER}"
   echo
-  echo "Done. Log out and in (the msks and kvm groups), then:"
+  echo "Done (the msks group applies at once, no new login). Then:"
   echo "  msks doctor"
   echo "  msks image import <archive-or-url>   # see docs/images.md"
   echo "  msks run claude                       # an agent in its own microVM"

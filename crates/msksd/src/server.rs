@@ -86,9 +86,12 @@ pub async fn serve_unix(state: Arc<AppState>, path: &Path) -> anyhow::Result<()>
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
     let mut socket_gid = std::fs::metadata(path)?.gid();
     if let Some(group) = &state.server.socket_group {
-        socket_gid = chgrp(path, group, 0o660)?;
+        // Connectable by anyone: the kernel checks the *session's* groups, which
+        // only refresh at login. Authorization is the peer uid's group
+        // membership, read from /etc/group on every request (auth.rs).
+        socket_gid = chgrp(path, group, 0o666)?;
         if let Some(dir) = path.parent() {
-            chgrp(dir, group, 0o750)?;
+            chgrp(dir, group, 0o755)?;
         }
     }
     tracing::info!("serving the API on unix:{}", path.display());

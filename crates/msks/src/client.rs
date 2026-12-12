@@ -97,8 +97,8 @@ fn perm_denied(p: &Path) -> bool {
 fn socket_failure(user: &Path, system: &Path, err: &std::io::Error) -> String {
     if err.kind() == std::io::ErrorKind::PermissionDenied {
         return format!(
-            "no permission in /run/msks ({err}): your user is not in the msks group. \
-             Run `sudo usermod -aG msks $USER` and log in again (or `newgrp msks`)"
+            "no permission in /run/msks ({err}): that msksd is older than this client and keeps the socket directory group-only. \
+             Run `sudo msksd setup` (or `sudo systemctl restart msksd`); or `sudo usermod -aG msks $USER` and log in again"
         );
     }
     format!(
