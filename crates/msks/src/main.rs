@@ -931,17 +931,29 @@ async fn run(mut cli: Cli) -> Result<()> {
         let Ok(c) = Client::from_env() else {
             return Ok(());
         };
-        let call = call(&c, Method::GET, "/api/v1/workspaces", None);
+        let f = filter.as_deref();
+        let path = match f {
+            Some("images") => "/api/v1/images",
+            Some("secrets") => "/api/v1/secrets",
+            _ => "/api/v1/workspaces",
+        };
+        let call = call(&c, Method::GET, path, None);
         if let Ok(Ok(v)) = tokio::time::timeout(std::time::Duration::from_secs(2), call).await {
+            let mut seen = std::collections::BTreeSet::new();
             for w in v.as_array().into_iter().flatten() {
                 let status = w["status"].as_str().unwrap_or("");
-                let keep = match filter.as_deref() {
+                let keep = match f {
                     Some("stopped") => matches!(status, "stopped" | "created"),
                     Some("active") => !matches!(status, "stopped" | "created" | "absent"),
                     _ => true,
                 };
-                let name = w["name"].as_str().filter(|n| !n.is_empty()).or(w["id"].as_str());
-                if keep && let Some(n) = name {
+                let name = w["name"].as_str().filter(|n| !n.is_empty());
+                let name = if matches!(f, Some("images" | "secrets")) {
+                    name
+                } else {
+                    name.or(w["id"].as_str())
+                };
+                if keep && let Some(n) = name && seen.insert(n.to_string()) {
                     println!("{n}");
                 }
             }
@@ -1842,7 +1854,11 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
             } else {
                 format!("{prefix} {}", s.get_name())
             };
-            if s.get_positionals().next().is_some_and(|p| p.get_id() == "workspace") {
+            if prefix == "image"
+                && s.get_positionals().next().is_some_and(|p| p.get_id() == "reference")
+            {
+                out.push((path.clone(), "images"));
+            } else if s.get_positionals().next().is_some_and(|p| p.get_id() == "workspace") {
                 let filter = match path.as_str() {
                     "stop" | "suspend" | "console" | "ssh" | "exec" => "active",
                     "start" | "resume" => "stopped",
@@ -1874,11 +1890,19 @@ _msks_dyn() {{
     for ((i = 1; i < COMP_CWORD; i++)); do
         if ((skip)); then skip=0; continue; fi
         case ${{COMP_WORDS[i]}} in
-            --owner|--daemon|--config) skip=1 ;;
+            --owner|--daemon|--config|--workspace|--name) skip=1 ;;
             -*) ;;
             *) w+=("${{COMP_WORDS[i]}}") ;;
         esac
     done
+    case ${{COMP_WORDS[COMP_CWORD-1]}} in
+        --workspace) COMPREPLY=($(compgen -W "$(command msks __names 2>/dev/null)" -- "$cur")); return ;;
+        --name)
+            case "${{w[*]}}" in
+                "secret revoke"|"secret rm"|"secret renew")
+                    COMPREPLY=($(compgen -W "$(command msks __names secrets 2>/dev/null)" -- "$cur")); return ;;
+            esac ;;
+    esac
     case "${{w[*]}}" in
 {cases}    *) _msks "$@"; return ;;
     esac

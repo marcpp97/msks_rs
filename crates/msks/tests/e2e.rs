@@ -1205,6 +1205,10 @@ fn completion_lists_workspace_names_by_state() {
     // The generated script wires the names in after `stop`.
     let (_, script, _) = run(&["completion", "bash"]);
     assert!(script.contains("\"stop\") f=\"active\""), "{script}");
+    assert!(script.contains("\"image info\") f=\"images\""), "{script}");
+    assert!(script.contains("secret revoke"), "{script}");
+    let (ok, out, _) = run(&["__names", "secrets"]);
+    assert!(ok && out.trim() == "probe", "{ok} {out:?}");
 }
 
 #[test]
