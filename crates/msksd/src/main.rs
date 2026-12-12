@@ -66,7 +66,7 @@ enum Cmd {
         /// Reverse the install (state and accounts are kept).
         #[arg(long)]
         uninstall: bool,
-        /// Account to add to the msks and kvm groups (default: SUDO_USER).
+        /// Account to add to the msks and kvm groups (default: SUDO_USER, else the logged-in session owners, else the only regular account).
         #[arg(long)]
         user: Option<String>,
         /// Uplink interface for guest egress (default: the default route's).
@@ -150,7 +150,12 @@ async fn main() -> Result<()> {
                 no_packages,
                 no_service,
                 uninstall,
-                user: user.or_else(|| std::env::var("SUDO_USER").ok()),
+                user: host::pick_setup_users(
+                    user,
+                    std::env::var("SUDO_USER").ok(),
+                    &host::logind_users(),
+                    &host::regular_users(),
+                ),
                 uplink: uplink.or_else(host::detect_uplink),
                 // Run from a system bin directory (package, install.sh): stay there.
                 install_dir: match std::path::Path::new(&exe).parent().and_then(|p| p.to_str()) {

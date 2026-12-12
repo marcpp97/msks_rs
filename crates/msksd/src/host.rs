@@ -552,9 +552,15 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
     v.push(sh(&format!(
         "id {DAEMON_USER} >/dev/null 2>&1 || useradd --system --user-group --create-home --home-dir {DAEMON_HOME} --shell /usr/sbin/nologin {DAEMON_USER}"
     )));
-    if let Some(u) = &o.user
-        && u != "root"
-    {
+    let users: Vec<&str> = o
+        .user
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && *u != "root")
+        .collect();
+    for u in &users {
         v.push(argv(&["usermod", "-aG", &format!("{ACCESS_GROUP},kvm"), u]));
     }
     let dest = format!("{}/msksd", o.install_dir);
@@ -652,10 +658,85 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
              else echo 'no systemctl: msksd.service was written but not started; run `msksd serve` yourself' >&2; fi",
         ));
     }
-    v.push(Step::Note(
-        "log out and back in so the new group membership applies, then run `msksd doctor`".into(),
-    ));
+    v.push(Step::Note(if users.is_empty() {
+        format!(
+            "no user to add to the `{ACCESS_GROUP}` and `kvm` groups (no --user, SUDO_USER or logged-in session found): \
+             run `sudo usermod -aG {ACCESS_GROUP},kvm <your-user>`, then log out and back in (or `newgrp {ACCESS_GROUP}`)"
+        )
+    } else {
+        format!(
+            "added {} to the `{ACCESS_GROUP}` and `kvm` groups: LOG OUT AND BACK IN (or run `newgrp {ACCESS_GROUP}`) \
+             for it to apply, then run `msks doctor`",
+            users.join(", ")
+        )
+    }));
     v
+}
+
+/// Who gets the groups: `--user`, else `SUDO_USER`, else the logind session
+/// owners, else the only regular login account. Packages run setup as root
+/// with no SUDO_USER, so the fallbacks are what reach the person who
+/// installed. Comma-separated; `None` when nobody can be told.
+pub fn pick_setup_users(
+    explicit: Option<String>,
+    sudo_user: Option<String>,
+    sessions: &[String],
+    regular: &[String],
+) -> Option<String> {
+    let clean = |s: &str| !s.is_empty() && s != "root";
+    if let Some(u) = explicit.filter(|u| !u.is_empty()) {
+        return Some(u);
+    }
+    if let Some(u) = sudo_user.filter(|u| clean(u)) {
+        return Some(u);
+    }
+    let mut s: Vec<String> = sessions.iter().filter(|u| clean(u)).cloned().collect();
+    s.sort();
+    s.dedup();
+    if !s.is_empty() {
+        return Some(s.join(","));
+    }
+    (regular.len() == 1).then(|| regular[0].clone())
+}
+
+/// Owners of logind sessions (uid >= 1000), from `loginctl list-sessions`.
+pub fn logind_users() -> Vec<String> {
+    let Ok(o) = std::process::Command::new("loginctl")
+        .args(["list-sessions", "--no-legend"])
+        .output()
+    else {
+        return vec![];
+    };
+    parse_sessions(&String::from_utf8_lossy(&o.stdout))
+}
+
+pub fn parse_sessions(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() >= 3 && f[1].parse::<u32>().is_ok_and(|u| u >= 1000)).then(|| f[2].to_string())
+        })
+        .collect()
+}
+
+/// Accounts with a uid in 1000..60000 and a real login shell.
+pub fn regular_users() -> Vec<String> {
+    parse_regular(&std::fs::read_to_string("/etc/passwd").unwrap_or_default())
+}
+
+pub fn parse_regular(passwd: &str) -> Vec<String> {
+    passwd
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            let uid: u32 = f.get(2)?.parse().ok()?;
+            let shell = f.get(6)?;
+            ((1000..60000).contains(&uid)
+                && !shell.ends_with("nologin")
+                && !shell.ends_with("false"))
+            .then(|| f[0].to_string())
+        })
+        .collect()
 }
 
 /// The default-route interface (`ip route show default`).
@@ -896,6 +977,41 @@ mod tests {
         };
         assert_eq!(copies("/usr/bin/msksd"), 0);
         assert_eq!(copies("/tmp/build/msksd"), 1);
+    }
+
+    #[test]
+    fn setup_users_fall_back_when_sudo_user_is_missing() {
+        let sess = vec!["marc".to_string(), "marc".to_string()];
+        let reg = vec!["marc".to_string(), "ana".to_string()];
+        let pick = |e: Option<&str>, s: Option<&str>, se: &[String], r: &[String]| {
+            pick_setup_users(e.map(Into::into), s.map(Into::into), se, r)
+        };
+        assert_eq!(pick(Some("x"), Some("y"), &sess, &reg).as_deref(), Some("x"));
+        assert_eq!(pick(None, Some("y"), &sess, &reg).as_deref(), Some("y"));
+        // a package scriptlet: root, no SUDO_USER -> the logged-in user
+        assert_eq!(pick(None, Some("root"), &sess, &reg).as_deref(), Some("marc"));
+        assert_eq!(pick(None, None, &[], &reg), None);
+        assert_eq!(pick(None, None, &[], &["solo".to_string()]).as_deref(), Some("solo"));
+        assert_eq!(
+            parse_sessions("  3 1000 marc seat0 tty2\n c1 0 root - -\n 5 1001 ana - pts/0\n"),
+            vec!["marc", "ana"]
+        );
+        assert_eq!(
+            parse_regular("root:x:0:0::/root:/bin/bash\nmarc:x:1000:1000::/home/marc:/bin/bash\nnobody:x:65534:65534::/:/sbin/nologin\nsvc:x:1001:1001::/:/usr/sbin/nologin\n"),
+            vec!["marc"]
+        );
+        // two users -> two usermod steps
+        let h = Fake::default();
+        let o = SetupOpts {
+            user: Some("marc,ana".into()),
+            install_dir: "/usr/local/bin".into(),
+            ..Default::default()
+        };
+        let n = plan(&h, &o, "/usr/local/bin/msksd", true)
+            .iter()
+            .filter(|s| matches!(s, Step::Run(a) if a.first().map(String::as_str) == Some("usermod")))
+            .count();
+        assert_eq!(n, 2);
     }
 
     #[test]

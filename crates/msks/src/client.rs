@@ -87,11 +87,18 @@ fn unit_state() -> String {
         .unwrap_or_default()
 }
 
+/// Whether stat of `p` is refused (EACCES): the directory exists but this
+/// session cannot enter it. That must win over the other socket's ENOENT.
+fn perm_denied(p: &Path) -> bool {
+    std::fs::metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 /// Error text for a failed default-socket connection.
 fn socket_failure(user: &Path, system: &Path, err: &std::io::Error) -> String {
     if err.kind() == std::io::ErrorKind::PermissionDenied {
         return format!(
-            "permission denied connecting to the msksd socket ({err}); is this session missing the msks group? (log out and in again after `usermod -aG msks $USER`)"
+            "no permission in /run/msks ({err}): your user is not in the msks group. \
+             Run `sudo usermod -aG msks $USER` and log in again (or `newgrp msks`)"
         );
     }
     format!(
@@ -139,8 +146,11 @@ impl Client {
                     match tokio::net::UnixStream::connect(&path).await {
                         Ok(s) => return Ok((Box::new(s), "localhost".into())),
                         Err(e) => {
-                            let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
+                            let denied = e.kind() == std::io::ErrorKind::PermissionDenied
+                                || perm_denied(&user)
+                                || perm_denied(&system);
                             if denied {
+                                let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
                                 bail!("{}", socket_failure(&user, &system, &e));
                             }
                             if waited >= 3000 {
@@ -408,7 +418,19 @@ mod tests {
         assert!(m.contains("/nonexistent/u.sock") && m.contains("/nonexistent/s.sock"));
         assert!(m.contains("systemctl status msksd"));
         let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert!(socket_failure(u, s, &e).contains("msks group"));
+        assert!(socket_failure(u, s, &e).contains("usermod -aG msks"));
+        // A directory that cannot be entered: stat of the socket inside is EACCES.
+        if unsafe { libc_uid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("msks");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("msksd.sock"), "").unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0)).unwrap();
+            assert!(perm_denied(&dir.join("msksd.sock")));
+            assert!(!perm_denied(Path::new("/nonexistent/x")));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     #[test]
