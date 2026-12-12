@@ -1207,6 +1207,30 @@ fn completion_lists_workspace_names_by_state() {
     assert!(script.contains("\"stop\") f=\"active\""), "{script}");
 }
 
+#[test]
+fn logs_shows_the_saved_console_output() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks_text(&url, None, None, a);
+    plain_workspace(dir, "alpha", false);
+    let (_, out, _) = run(&["--json", "info", "alpha"]);
+    let id = serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let vm = dir.join("vms").join(&id);
+    std::fs::create_dir_all(&vm).unwrap();
+    std::fs::write(vm.join("console.log"), "one\ntwo\nthree\n").unwrap();
+    let (ok, out, err) = run(&["logs", "alpha"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "one\ntwo\nthree\n");
+    let (_, out, _) = run(&["logs", "alpha", "-n", "2"]);
+    assert_eq!(out, "two\nthree\n");
+    let (ok, _, _) = run(&["logs", "nope"]);
+    assert!(!ok);
+}
+
 fn walk(p: &Path) -> Vec<PathBuf> {
     let mut v = vec![];
     if let Ok(rd) = std::fs::read_dir(p) {

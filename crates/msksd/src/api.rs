@@ -151,6 +151,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             axum::routing::put(crate::secrets::set_coverage),
         )
         .route("/api/v1/workspaces/{id}/ssh-key", get(workspace_ssh_key))
+        .route("/api/v1/workspaces/{id}/logs", get(workspace_logs))
         .route(
             "/api/v1/workspaces/{id}/egress",
             get(crate::egress_api::get_egress),
@@ -737,6 +738,29 @@ async fn get_workspace(
 }
 
 /// The workspace's ssh identity row: public half only (original: `workspace_ssh_key`).
+/// msks-rs extension: what the guest printed on its serial console (the last
+/// 256 KiB, kept by the console pump), also after it stopped or crashed.
+/// `?tail=N` keeps the last N lines.
+async fn workspace_logs(
+    State(st): Shared,
+    scope: Scoped,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let w = workspace_or_404(&st, id, scope.0).await?;
+    let path = msks_vmm::paths::console_log(&st.vmm.state_dir, &w.id);
+    let bytes = tokio::fs::read(&path).await.unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(n) = q.get("tail").and_then(|t| t.parse::<usize>().ok()) {
+        let lines: Vec<&str> = text.lines().collect();
+        text = lines[lines.len().saturating_sub(n)..].join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+    }
+    Ok(Json(json!({"id": w.id, "log": text})))
+}
+
 async fn workspace_ssh_key(
     State(st): Shared,
     scope: Scoped,

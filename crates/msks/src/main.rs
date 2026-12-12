@@ -319,6 +319,13 @@ enum Cmd {
     Console {
         workspace: String,
     },
+    /// What the guest printed on its serial console, also after it stopped.
+    Logs {
+        workspace: String,
+        /// Only the last N lines.
+        #[arg(long, short = 'n')]
+        tail: Option<usize>,
+    },
     /// Persistent proxies owned by the daemon (sbx: port).
     #[command(subcommand, visible_alias = "port")]
     Proxy(ProxyCmd),
@@ -1117,6 +1124,16 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Tui = &cli.cmd {
         return tui::run(&c).await;
     }
+    if let Cmd::Logs { workspace, tail } = &cli.cmd {
+        let q = tail.map(|n| format!("?tail={n}")).unwrap_or_default();
+        let v = call(&c, Method::GET, &ws(workspace, &format!("/logs{q}")), None).await?;
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        } else {
+            print!("{}", v["log"].as_str().unwrap_or_default());
+        }
+        return Ok(());
+    }
     if let Cmd::Console { workspace } = &cli.cmd {
         return forward::console(c, ws(workspace, "/console")).await;
     }
@@ -1151,7 +1168,8 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::GuiShortcut
         | Cmd::Rsync { .. }
         | Cmd::Tui
-        | Cmd::Console { .. } => {
+        | Cmd::Console { .. }
+        | Cmd::Logs { .. } => {
             unreachable!()
         }
         #[cfg(feature = "gui")]
