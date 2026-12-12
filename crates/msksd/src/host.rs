@@ -962,7 +962,65 @@ pub fn describe(s: &Step) -> String {
     }
 }
 
+/// The heading a step is shown under in the compact (terminal) view.
+fn phase(s: &Step) -> &'static str {
+    let d = describe(s);
+    let has = |ks: &[&str]| ks.iter().any(|k| d.contains(k));
+    if has(&["dnf ", "apt-get ", "pacman ", "zypper ", "apk "]) {
+        "Installing packages"
+    } else if has(&["groupadd", "useradd", "usermod", "userdel", "groupdel"]) {
+        "Account and group"
+    } else if has(&["firewall", "ufw"]) {
+        "Firewall"
+    } else if has(&["sysctl", "modules-load", "modprobe"]) {
+        "Network and kernel modules"
+    } else if has(&["systemctl", "systemd"]) {
+        "Service"
+    } else if has(&["install ", "completion", "virtiofsd-as", "libexec", "profile.d", "/usr/local/bin"]) {
+        "Binaries"
+    } else if d.starts_with("remove:") {
+        "Removing files"
+    } else {
+        "Configuration"
+    }
+}
+
+struct Spinner {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    label: &'static str,
+}
+
+impl Spinner {
+    fn start(label: &'static str) -> Self {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let mut i = 0;
+            while !flag.load(Ordering::Relaxed) {
+                print!("\r\x1b[2K{} {label}…", frames[i % frames.len()]);
+                let _ = std::io::stdout().flush();
+                i += 1;
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        });
+        Spinner { stop, handle: Some(handle), label }
+    }
+
+    fn finish(mut self, ok: bool) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        println!("\r\x1b[2K{} {}", if ok { "\x1b[32m✓\x1b[0m" } else { "\x1b[31m✗\x1b[0m" }, self.label);
+    }
+}
+
 pub fn execute(steps: &[Step], root: Option<&Path>, dry_run: bool) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
     use std::os::unix::fs::PermissionsExt;
     let under = |p: &str| -> PathBuf {
         match root {
@@ -970,21 +1028,71 @@ pub fn execute(steps: &[Step], root: Option<&Path>, dry_run: bool) -> anyhow::Re
             None => PathBuf::from(p),
         }
     };
+    // On a terminal: one line per phase with a spinner, and the commands'
+    // own output hidden unless they fail. MSKSD_SETUP_VERBOSE=1 keeps the old log.
+    let quiet = std::io::stdout().is_terminal()
+        && !dry_run
+        && root.is_none()
+        && std::env::var_os("MSKSD_SETUP_VERBOSE").is_none_or(|v| v.is_empty());
+    let mut current: Option<(&'static str, Spinner)> = None;
+    let close = |cur: &mut Option<(&'static str, Spinner)>, ok: bool| {
+        if let Some((_, sp)) = cur.take() {
+            sp.finish(ok);
+        }
+    };
     for s in steps {
+        if quiet {
+            let ph = phase(s);
+            if matches!(s, Step::Note(_)) {
+                close(&mut current, true);
+            } else if current.as_ref().is_none_or(|(p, _)| *p != ph) {
+                close(&mut current, true);
+                current = Some((ph, Spinner::start(ph)));
+            }
+        }
         match s {
-            Step::Note(n) => println!("note: {n}"),
+            Step::Note(n) => {
+                if quiet {
+                    println!("{n}");
+                } else {
+                    println!("note: {n}");
+                }
+            }
             Step::Run(a) => {
-                println!("run: {}", a.join(" "));
+                if !quiet {
+                    println!("run: {}", a.join(" "));
+                }
                 if dry_run || root.is_some() {
                     continue;
                 }
-                let st = std::process::Command::new(&a[0]).args(&a[1..]).status()?;
-                if !st.success() {
-                    anyhow::bail!("`{}` failed ({st})", a.join(" "));
+                if quiet {
+                    let out = std::process::Command::new(&a[0]).args(&a[1..]).output()?;
+                    if !out.status.success() {
+                        close(&mut current, false);
+                        print!("{}", String::from_utf8_lossy(&out.stdout));
+                        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                        anyhow::bail!("`{}` failed ({})", a.join(" "), out.status);
+                    }
+                    // Warnings the steps print on purpose (`msks: …`) still show.
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    let warn: Vec<&str> = err.lines().filter(|l| l.starts_with("msks:")).collect();
+                    if !warn.is_empty() {
+                        close(&mut current, true);
+                        for l in warn {
+                            eprintln!("{l}");
+                        }
+                    }
+                } else {
+                    let st = std::process::Command::new(&a[0]).args(&a[1..]).status()?;
+                    if !st.success() {
+                        anyhow::bail!("`{}` failed ({st})", a.join(" "));
+                    }
                 }
             }
             Step::Remove(p) => {
-                println!("remove: {p}");
+                if !quiet {
+                    println!("remove: {p}");
+                }
                 if !dry_run {
                     let _ = std::fs::remove_file(under(p));
                 }
@@ -997,21 +1105,33 @@ pub fn execute(steps: &[Step], root: Option<&Path>, dry_run: bool) -> anyhow::Re
             } => {
                 let t = under(path);
                 if *keep_existing && t.exists() {
-                    println!("keep: {path}");
+                    if !quiet {
+                        println!("keep: {path}");
+                    }
                     continue;
                 }
-                println!("write: {path}");
+                if !quiet {
+                    println!("write: {path}");
+                }
                 if dry_run {
                     continue;
                 }
-                if let Some(d) = t.parent() {
-                    std::fs::create_dir_all(d)?;
+                let r = (|| -> anyhow::Result<()> {
+                    if let Some(d) = t.parent() {
+                        std::fs::create_dir_all(d)?;
+                    }
+                    std::fs::write(&t, content)?;
+                    std::fs::set_permissions(&t, std::fs::Permissions::from_mode(*mode))?;
+                    Ok(())
+                })();
+                if r.is_err() {
+                    close(&mut current, false);
                 }
-                std::fs::write(&t, content)?;
-                std::fs::set_permissions(&t, std::fs::Permissions::from_mode(*mode))?;
+                r?;
             }
         }
     }
+    close(&mut current, true);
     Ok(())
 }
 
@@ -1133,6 +1253,17 @@ mod tests {
         assert!(rows.iter().all(|r| r.name != "firewalld"));
         let un = plan(&h, &SetupOpts { uninstall: true, ..o }, "x", true);
         assert!(un.iter().any(|s| describe(s) == format!("remove: {FIREWALLD_ZONE}")));
+    }
+
+    #[test]
+    fn every_setup_step_has_a_heading_for_the_compact_view() {
+        let h = Fake::default();
+        let o = SetupOpts { install_dir: "/usr/local/bin".into(), ..Default::default() };
+        let steps = plan(&h, &o, "/x/msksd", true);
+        let heads: std::collections::BTreeSet<_> = steps.iter().filter(|s| !matches!(s, Step::Note(_))).map(phase).collect();
+        assert!(heads.contains("Service") && heads.contains("Network and kernel modules"));
+        assert!(heads.len() <= 7, "{heads:?}");
+        assert_eq!(phase(&Step::Run(vec!["dnf".into(), "install".into(), "-y".into()])), "Installing packages");
     }
 
     #[test]
