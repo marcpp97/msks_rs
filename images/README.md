@@ -8,7 +8,7 @@ Recipes for workspace images (see `docs/images.md`). Build with
 | --- | --- |
 | `base` | Alpine, busybox init, guest agent (`msks-guestd`), sudo, acpid. Smallest image that meets the guest contract. No build tools, no Docker, no agent. |
 | `dev` | The complete image (like sbx, Docker inside): `base` plus git, gh, GNU grep, ripgrep, curl, jq, bash, less, nano, strace, build tools (`build-base`), Docker (daemon off by default) and Claude Code (native binary). No Node or Python: Node is installed only during the build to fetch Claude Code and removed before the check. |
-| `nixos` | NixOS with systemd, `msks-guestd`, sshd and a live nix: `sudo nixos-rebuild switch` works in the workspace. Built with Nix, not Docker: see [`nixos/README.md`](nixos/README.md). |
+| `nixos` | NixOS with systemd, `msks-guestd`, sshd and a live nix: `sudo nixos-rebuild switch` works in the workspace. Built with Nix, not Docker: see [`nixos/README.md`](nixos/README.md). `--arg dev true` gives `nixos-dev`: the same plus the `dev` tools (no Docker) and Claude Code as the image's agent. |
 
 Sizes (`.tar.zst` download / ext4 rootfs):
 
@@ -17,6 +17,7 @@ Sizes (`.tar.zst` download / ext4 rootfs):
 | `base` | 51 MiB (53 128 657 B) | 118 MiB, 50 used | measured |
 | `dev` | not measured | not measured | measured only before dropping Node and Python (eb2cb36): 358 MiB / 1445 MiB; the new one is smaller, by how much is unknown |
 | `nixos` (`nixos-base`) | 479 MiB | auto + 1 GiB free, grows to the overlay | measured (13/12, nixos-mf) |
+| `nixos` (`nixos-dev`) | 663 MiB (694 970 892 B) | auto + 1 GiB free, grows to the overlay | measured (13/12, nixos-mf) |
 
 Enter a workspace in two ways: `msks agent <name>` opens the image's agent (`/etc/msks/agent`; `dev`: Claude Code) in its
 home (without that file it only warns), `msks ssh <name>` gives a plain shell.
