@@ -210,6 +210,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(crate::clone::clone_workspace),
         )
         .merge(crate::images_api::routes())
+        .merge(crate::stats::routes())
         .with_state(state)
 }
 

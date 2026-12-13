@@ -13,6 +13,7 @@ mod fetch;
 mod forward;
 mod host;
 mod images_api;
+mod stats;
 mod interceptor;
 mod host_tools;
 mod policy;

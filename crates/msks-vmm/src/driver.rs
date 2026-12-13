@@ -405,6 +405,11 @@ impl LocalCloudHypervisor {
         self.pid(id).is_some()
     }
 
+    /// Pid of the live VMM for this workspace, if any.
+    pub fn vmm_pid(&self, id: &str) -> Option<u32> {
+        self.pid(id)
+    }
+
     /// The pid from the pid file, only when it is a live VMM for this socket.
     fn pid(&self, id: &str) -> Option<u32> {
         let pid: u32 = std::fs::read_to_string(paths::pid_file(&self.settings.state_dir, id))
