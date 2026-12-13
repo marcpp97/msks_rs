@@ -879,6 +879,18 @@ impl Interceptor {
                 tokio::spawn(async move {
                     let Ok(t) = acc.accept(s).await else { return };
                     let svc = service_fn(|req: Request<Incoming>| async move {
+                        // `POST /body`: the credential must arrive in the body (not a header);
+                        // the answer echoes the body, so a guest can check what the proxy
+                        // swapped on the way in and scrubbed on the way back.
+                        if req.method() == hyper::Method::POST && req.uri().path() == "/body" {
+                            let b = req.into_body().collect().await.map(|c| c.to_bytes()).unwrap_or_default();
+                            let real = base64::engine::general_purpose::STANDARD.encode(b"msks:msks");
+                            return Ok::<_, Infallible>(if String::from_utf8_lossy(&b).contains(&real) {
+                                text(200, &format!("got:{}", String::from_utf8_lossy(&b)))
+                            } else {
+                                text(401, "unauthorized")
+                            });
+                        }
                         let want = format!(
                             "Basic {}",
                             base64::engine::general_purpose::STANDARD.encode(b"msks:msks")
@@ -887,7 +899,7 @@ impl Interceptor {
                             .headers()
                             .get(hyper::header::AUTHORIZATION)
                             .is_some_and(|v| v.as_bytes() == want.as_bytes());
-                        Ok::<_, Infallible>(if ok {
+                        Ok(if ok {
                             text(200, "ok")
                         } else {
                             let mut r = text(401, "unauthorized");
@@ -2378,13 +2390,18 @@ mod tests {
             assert_eq!(&body[..], b"ok");
             return;
         }
+        // The credential only in the body (no Authorization): swapped on the way in,
+        // and the probe's echo comes back scrubbed to the sentinel.
+        let body = format!("token={SENT}");
         let req = format!(
-            "GET / HTTP/1.1\r\nHost: {PROBE_HOST}\r\nAuthorization: Basic {SENT}\r\nConnection: close\r\n\r\n"
+            "POST /body HTTP/1.1\r\nHost: {PROBE_HOST}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
         );
         t.write_all(req.as_bytes()).await.unwrap();
         let mut out = String::new();
         let _ = t.read_to_string(&mut out).await;
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
-        assert!(out.contains("\r\nok") && !out.contains("s3cret"), "{out}");
+        assert!(out.contains(&format!("got:token={SENT}")), "{out}");
+        assert!(!out.contains("bXNrczptc2tz"), "{out}");
     }
 }
