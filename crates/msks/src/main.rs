@@ -2206,7 +2206,7 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
             } else {
                 format!("{prefix} {}", s.get_name())
             };
-            if prefix == "image"
+            if prefix == "template"
                 && s.get_positionals().next().is_some_and(|p| p.get_id() == "reference")
             {
                 out.push((path.clone(), "images"));
