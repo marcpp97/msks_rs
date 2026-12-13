@@ -57,7 +57,7 @@ msks secret mint|ls|unlock|renew|revoke
 msks egress ...                 # mode, allow list, decider
 msks mount|umount               # share host folders (virtiofs)
 msks tui                        # terminal UI
-msks gui                        # native window (build with --features gui)
+msks                            # full-screen view (TUI); same as `msks tui`
 ```
 
 Run `msks --help` and `msks <command> --help` for every flag.
@@ -162,7 +162,6 @@ Resource-friendly commands (the test machine is small):
 export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0
 cargo build -p msksd -p msks -p msks-testkit
 cargo test -p msks-core -- --test-threads=1     # one crate at a time
-cargo test -p msks --features gui --bins -- --test-threads=1
 ```
 
 `cargo test` does not rebuild binaries: build `msksd`, `msks` and

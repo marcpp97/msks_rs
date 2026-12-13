@@ -676,3 +676,11 @@ Pendiente / necesita OK del usuario: una allow-list activa POR DEFECTO (cambia e
 ### F6 y F7 (13/12)
 F6: preparado, no medido. `scripts/perf-targets.sh` (lanza `real-image-test.sh` y `real-vm-test.sh`, compara con los objetivos, `MISSING` si falta la medida) y `docs/performance.md` (objetivos, lo que ya existe, diseño de clones instantáneos NO implementado). `real-vm-test.sh` instala `tmux` en el rootfs de real5, así que el paso de sesión de agente ya no se salta.
 F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasiados argumentos); no había código muerto. README: sesiones de agente, host-tool, presets; enlaces a host-tools y performance. NO hecho: revisión línea a línea de `docs/` y `parity.md`.
+
+## TUI propia y fin de la GUI (13/12)
+- `msks` sin argumentos abre la TUI en un terminal (sin tty, la ayuda); `msks tui` sigue. Código en `crates/msks/src/tui/` (`screen` buffer con diff, `input` teclas y ratón SGR, `app` estado y teclas, `view` dibujo, `mod` bucle y API). Sin `ratatui` ni `crossterm`; usa `forward::RawTty`.
+- Pantalla: tarjetas (estado, agente, ruta, CPU·RAM·disco·uptime, botones start/stop, exec, remove, info), a la derecha pestañas Network Log / Network Rules / Filesystem Rules, `c` asistente de creación (lanza `msks run`), `n` reglas globales, `Ctrl+s` = `msks diagnose`. En el log: `a` permite (resuelve el pendiente o añade a la lista), `b` bloquea (regla `deny` del workspace).
+- Nuevo `GET /api/v1/stats` en `msksd` (RSS, CPU, uptime, disco asignado por VM en marcha; el cliente calcula el %).
+- Comprobado: 15 tests de render, teclas y ratón sin terminal; una prueba con pty real (dibuja, abre el asistente, Esc, `^c`, restaura el terminal) sin demonio.
+- No comprobado: contra un demonio vivo con VMs, `Enter` → agente y vuelta, allow/block reales, redimensionar, terminales distintos. El diseño sale de la descripción del usuario (la captura no llegó).
+- Eliminados: `gui.rs`, `guiterm.rs`, `term.rs`, feature `gui`, `iced`, `alacritty_terminal`, `ratatui`, `crossterm`, `gui-shortcut`.

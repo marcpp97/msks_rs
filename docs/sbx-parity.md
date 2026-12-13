@@ -34,7 +34,7 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `--cpus` / `--memory` | `--cpus` / `--mem-mib` | hecho (MiB, no `8g`) |
 | `-e/--env`, `--env-file` | en `run` y `exec` | hecho |
 | `tui` | `msks tui` | hecho |
-| GUI | `msks gui` (iced, feature `gui`) | hecho; sin `screenshot`/dictado |
+| TUI sin argumentos | `msks` (TUI propia: tarjetas, log de red, reglas, carpetas) | hecho; sin comprobar contra el sbx real |
 | `completion` | `msks completion bash\|zsh\|fish` | hecho |
 | `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
 | `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |
@@ -124,7 +124,7 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 | ttl, schedule, kit, skills, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
-tienen descripción; `gui-shortcut` oculto (sigue funcionando; `setup` no lo instala).
+tienen descripción; `gui-shortcut` y la GUI se han eliminado.
 
 ### Segunda revisión (13/12, tras `msks --help` de la instalación del usuario)
 

@@ -4,15 +4,12 @@
 mod bundle;
 mod client;
 mod config;
+mod cp;
 mod daemon;
 mod egress;
 mod envfile;
 mod forward;
-#[cfg(feature = "gui")]
-mod gui;
 mod help;
-#[cfg(feature = "gui")]
-mod guiterm;
 mod host_tool;
 mod identity;
 mod mcp;
@@ -21,11 +18,8 @@ mod sbx;
 mod secret;
 mod session;
 mod settings;
-mod cp;
 mod sshsessions;
 mod tabular;
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-mod term;
 mod tui;
 
 use anyhow::{Context, Result, bail};
@@ -298,9 +292,7 @@ enum Cmd {
         follow_link: bool,
     },
     /// Print a shell completion script (bash, zsh, fish, elvish, powershell).
-    Completion {
-        shell: clap_complete::Shell,
-    },
+    Completion { shell: clap_complete::Shell },
     /// Remove every stopped workspace (sbx prune); `--all` removes running ones too (sbx reset).
     Prune {
         /// List what would be removed.
@@ -350,10 +342,6 @@ enum Cmd {
     /// Move a whole workspace between installs (both disks and config in one tar).
     #[command(subcommand)]
     Workspace(WsCmd),
-    /// Install the desktop entry and icon for the GUI window (Linux).
-    #[command(hide = true)]
-    #[command(hide = true)]
-    GuiShortcut,
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
@@ -376,9 +364,7 @@ enum Cmd {
     },
     /// Workspace names for shell completion (`active` or `stopped` filters by state).
     #[command(name = "__names", hide = true)]
-    Names {
-        filter: Option<String>,
-    },
+    Names { filter: Option<String> },
     /// Install msks on this host: `sudo msksd setup` (packages, service, firewall; asks first).
     Setup {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -391,15 +377,10 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Terminal UI: workspaces, secrets, images, egress.
+    /// Full-screen view of the sandboxes (what plain `msks` opens on a terminal).
     Tui,
-    /// Desktop window: workspaces, secrets, images, egress.
-    #[cfg(feature = "gui")]
-    Gui,
     /// Attach to the workspace's serial console (Ctrl-] then q to leave).
-    Console {
-        workspace: String,
-    },
+    Console { workspace: String },
     /// What the guest printed on its serial console, also after it stopped.
     Logs {
         workspace: String,
@@ -488,10 +469,7 @@ enum Cmd {
         spec: String,
     },
     /// Stop sharing a host path with a workspace.
-    Umount {
-        workspace: String,
-        host: String,
-    },
+    Umount { workspace: String, host: String },
     /// List workspaces.
     #[command(visible_alias = "list")]
     Ls {
@@ -501,9 +479,7 @@ enum Cmd {
     },
     /// Show one workspace as JSON.
     #[command(name = "inspect", alias = "info")]
-    Info {
-        workspace: String,
-    },
+    Info { workspace: String },
     /// Start a workspace; resumes from a snapshot when one is valid.
     #[command(visible_alias = "resume")]
     Start {
@@ -532,18 +508,11 @@ enum Cmd {
     },
     /// Return a workspace to its image: root disk back to pristine, home kept
     /// (for sbx's reset-everything use `msks prune --all`).
-    Reset {
-        workspace: String,
-    },
+    Reset { workspace: String },
     /// Delete a workspace.
-    Rm {
-        workspace: String,
-    },
+    Rm { workspace: String },
     /// Rename a workspace.
-    Rename {
-        workspace: String,
-        new_name: String,
-    },
+    Rename { workspace: String, new_name: String },
     /// Copy a stopped workspace into a new one.
     Clone {
         workspace: String,
@@ -569,9 +538,7 @@ enum Cmd {
     Storage,
     /// Show a workspace's public ssh key line (the one planted at create).
     #[command(hide = true)]
-    Key {
-        workspace: String,
-    },
+    Key { workspace: String },
     /// The image catalog: ls, pull, import, save, prune… (sbx template).
     #[command(name = "template", alias = "image")]
     Image {
@@ -598,9 +565,7 @@ enum ImageCmd {
         version: Option<String>,
     },
     /// Check an archive's layout offline (the daemon's import checks, no VM boot).
-    Check {
-        archive: String,
-    },
+    Check { archive: String },
     /// Remove the images no workspace uses and that are not the default (sbx template prune).
     Prune {
         /// List what would be removed.
@@ -609,9 +574,7 @@ enum ImageCmd {
     },
     /// One image's full record: ref, origin, hash, kernel, cmdline, default.
     #[command(visible_alias = "inspect")]
-    Info {
-        reference: String,
-    },
+    Info { reference: String },
     /// Import an archive readable by the daemon (sbx template load).
     #[command(visible_alias = "load")]
     Import {
@@ -651,9 +614,7 @@ enum ImageCmd {
         version: Option<String>,
     },
     /// Remove an image from the catalog (by digest or reference).
-    Rm {
-        digest: String,
-    },
+    Rm { digest: String },
 }
 
 #[derive(Subcommand)]
@@ -923,7 +884,11 @@ fn mount_spec(spec: &str) -> Result<Value> {
     if let Some(r) = sbx::reserved_guest_root(guest) {
         anyhow::bail!(
             "guest path {guest:?} sits at or under {r}, which the guest reserves{}; use another path, e.g. {}:{}",
-            if r == "/home" { " (/home is the home volume)" } else { "" },
+            if r == "/home" {
+                " (/home is the home volume)"
+            } else {
+                ""
+            },
             host,
             sbx::alternate_guest_path(host)
         );
@@ -1049,7 +1014,9 @@ async fn run(mut cli: Cli) -> Result<()> {
                 let _ = std::io::stdout().write_all(bash_dynamic(&Cli::command()).as_bytes());
             }
             clap_complete::Shell::Zsh => {
-                let t = String::from_utf8_lossy(&buf).replace(":workspace:_default", ":workspace:_msks_ws").replace(":reference:_default", ":reference:_msks_images");
+                let t = String::from_utf8_lossy(&buf)
+                    .replace(":workspace:_default", ":workspace:_msks_ws")
+                    .replace(":reference:_default", ":reference:_msks_images");
                 let mut out = std::io::stdout();
                 let _ = out.write_all(t.as_bytes());
                 let _ = out.write_all(ZSH_DYNAMIC.as_bytes());
@@ -1088,7 +1055,10 @@ async fn run(mut cli: Cli) -> Result<()> {
                 } else {
                     name.or(w["id"].as_str())
                 };
-                if keep && let Some(n) = name && seen.insert(n.to_string()) {
+                if keep
+                    && let Some(n) = name
+                    && seen.insert(n.to_string())
+                {
                     println!("{n}");
                 }
             }
@@ -1104,7 +1074,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             | Cmd::Run { .. }
             | Cmd::Prune { .. }
             | Cmd::Agent { .. }
-        | Cmd::Attach { .. }
+            | Cmd::Attach { .. }
     ) {
         cli.cmd = sbx::translate(&c, std::mem::replace(&mut cli.cmd, Cmd::Health)).await?;
     }
@@ -1138,10 +1108,22 @@ async fn run(mut cli: Cli) -> Result<()> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .find(|r| r["direction"] == "forward" && r["listen_port"] == host && r["target_port"] == sb)
+                    .find(|r| {
+                        r["direction"] == "forward"
+                            && r["listen_port"] == host
+                            && r["target_port"] == sb
+                    })
                     .and_then(|r| r["id"].as_i64())
-                    .ok_or_else(|| anyhow::anyhow!("no published port {host}:{sb} on {workspace}"))?;
-                call(&c, Method::DELETE, &ws(&workspace, &format!("/proxies/{id}")), None).await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("no published port {host}:{sb} on {workspace}")
+                    })?;
+                call(
+                    &c,
+                    Method::DELETE,
+                    &ws(&workspace, &format!("/proxies/{id}")),
+                    None,
+                )
+                .await?
             }
             ProxyCmd::Ls { workspace } => {
                 let v = match workspace {
@@ -1178,8 +1160,12 @@ async fn run(mut cli: Cli) -> Result<()> {
     }
     if let Cmd::HostTool(hc) = cli.cmd {
         return match hc {
-            host_tool::HostToolCmd::Shim { workspace, tools } => host_tool::shim(&c, &workspace, &tools, false).await,
-            host_tool::HostToolCmd::Unshim { workspace, tools } => host_tool::shim(&c, &workspace, &tools, true).await,
+            host_tool::HostToolCmd::Shim { workspace, tools } => {
+                host_tool::shim(&c, &workspace, &tools, false).await
+            }
+            host_tool::HostToolCmd::Unshim { workspace, tools } => {
+                host_tool::shim(&c, &workspace, &tools, true).await
+            }
             other => host_tool::run(&c, other).await,
         };
     }
@@ -1204,32 +1190,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         eprintln!(
             "msks: only the archive layout was checked; booting the image (the guest contract) needs KVM and is not done"
         );
-        return Ok(());
-    }
-    if let Cmd::GuiShortcut = &cli.cmd {
-        let data = match std::env::var("XDG_DATA_HOME") {
-            Ok(d) if !d.is_empty() => std::path::PathBuf::from(d),
-            _ => std::path::PathBuf::from(std::env::var("HOME").context("HOME is not set")?)
-                .join(".local/share"),
-        };
-        let exe = std::env::current_exe()?;
-        let apps = data.join("applications");
-        let icons = data.join("icons/hicolor/scalable/apps");
-        std::fs::create_dir_all(&apps)?;
-        std::fs::create_dir_all(&icons)?;
-        std::fs::write(
-            icons.join("msks.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#1f2937"/><text x="32" y="43" font-size="30" font-family="monospace" font-weight="bold" text-anchor="middle" fill="#e5e7eb">ms</text></svg>"##,
-        )?;
-        let entry = apps.join("msks.desktop");
-        std::fs::write(
-            &entry,
-            format!(
-                "[Desktop Entry]\nType=Application\nName=msks\nComment=MicroVM workspaces\nExec=\"{}\" gui\nIcon=msks\nTerminal=false\nCategories=Development;\nStartupWMClass=msks\n",
-                exe.display()
-            ),
-        )?;
-        println!("{}", entry.display());
         return Ok(());
     }
     if let Cmd::Mcp(mc) = &cli.cmd
@@ -1265,10 +1225,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 .with_context(|| format!("cannot run {}", prog.display()))?;
             let text = String::from_utf8_lossy(&o.stdout).into_owned()
                 + &String::from_utf8_lossy(&o.stderr);
-            let text: String = text
-                .chars()
-                .filter(|c| *c != '\u{1b}')
-                .collect();
+            let text: String = text.chars().filter(|c| *c != '\u{1b}').collect();
             println!(
                 "<!-- msks diagnose --format github-issue -->\n**msks** {}\n\n<details><summary>msks doctor</summary>\n\n```\n{}\n```\n</details>",
                 env!("CARGO_PKG_VERSION"),
@@ -1293,7 +1250,12 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Uninstall { args } = &cli.cmd {
         return run_msksd_as_root("removing msks", &["setup", "--uninstall"], args);
     }
-    if let Cmd::Cp { src, dst, follow_link } = &cli.cmd {
+    if let Cmd::Cp {
+        src,
+        dst,
+        follow_link,
+    } = &cli.cmd
+    {
         return cp::run(&c, src, dst, *follow_link).await;
     }
     if let Cmd::Workspace(wc) = &cli.cmd {
@@ -1326,7 +1288,12 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Tui = &cli.cmd {
         return tui::run(&c).await;
     }
-    if let Cmd::Logs { workspace, tail, follow } = &cli.cmd {
+    if let Cmd::Logs {
+        workspace,
+        tail,
+        follow,
+    } = &cli.cmd
+    {
         let q = tail.map(|n| format!("?tail={n}")).unwrap_or_default();
         let path = ws(workspace, &format!("/logs{q}"));
         let v = call(&c, Method::GET, &path, None).await?;
@@ -1392,14 +1359,9 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Setup { .. }
         | Cmd::Version
         | Cmd::Names { .. }
-        | Cmd::GuiShortcut
         | Cmd::Tui
         | Cmd::Console { .. }
         | Cmd::Logs { .. } => {
-            unreachable!()
-        }
-        #[cfg(feature = "gui")]
-        Cmd::Gui => {
             unreachable!()
         }
         Cmd::Mcp(mc) => {
@@ -1417,7 +1379,9 @@ async fn run(mut cli: Cli) -> Result<()> {
                 _ => unreachable!(),
             };
             if !session::quiet(&c, &ws, &script).await {
-                bail!("could not apply the MCP servers in {ws} (is it running, with an agent that supports MCP?)");
+                bail!(
+                    "could not apply the MCP servers in {ws} (is it running, with an agent that supports MCP?)"
+                );
             }
             json!({"workspace": ws, "result": verb})
         }
@@ -1496,7 +1460,10 @@ async fn run(mut cli: Cli) -> Result<()> {
                 Some(Value::Object(m)),
             )
             .await?;
-            if !cli.json && v["egress_mode"] == "static" && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            if !cli.json
+                && v["egress_mode"] == "static"
+                && std::io::IsTerminal::is_terminal(&std::io::stderr())
+            {
                 eprintln!(
                     "network: closed except {} hosts (packages, GitHub, LLM APIs); more: msks egress allow {} <host>",
                     v["egress_allowlist"].as_array().map_or(0, Vec::len),
@@ -1658,7 +1625,9 @@ async fn run(mut cli: Cli) -> Result<()> {
             ImageCmd::Ls => {
                 let v = call(&c, Method::GET, "/api/v1/images", None).await?;
                 if v.as_array().is_some_and(|a| a.is_empty()) && !as_json() {
-                    eprintln!("msks: no images yet. Get one with: msks image pull   (or build one: scripts/build-image.sh base)");
+                    eprintln!(
+                        "msks: no images yet. Get one with: msks image pull   (or build one: scripts/build-image.sh base)"
+                    );
                 }
                 if let Some(rows) = v.as_array().filter(|a| !a.is_empty())
                     && !as_json()
@@ -1740,8 +1709,16 @@ async fn run(mut cli: Cli) -> Result<()> {
                     let mut m = serde_json::Map::new();
                     opt(&mut m, "name", name);
                     opt(&mut m, "catalog", catalog);
-                    eprintln!("msks: downloading the image (the daemon fetches and checks its sha256)…");
-                    call(&c, Method::POST, "/api/v1/images/pull", Some(Value::Object(m))).await?
+                    eprintln!(
+                        "msks: downloading the image (the daemon fetches and checks its sha256)…"
+                    );
+                    call(
+                        &c,
+                        Method::POST,
+                        "/api/v1/images/pull",
+                        Some(Value::Object(m)),
+                    )
+                    .await?
                 }
             }
             ImageCmd::Default { reference, clear } => {
@@ -1758,7 +1735,11 @@ async fn run(mut cli: Cli) -> Result<()> {
                     .await?
                 }
             }
-            ImageCmd::Save { workspace, name, version } => {
+            ImageCmd::Save {
+                workspace,
+                name,
+                version,
+            } => {
                 let mut b = json!({"workspace": workspace, "name": name});
                 if let Some(v) = version {
                     b["version"] = json!(v);
@@ -1800,7 +1781,9 @@ async fn run(mut cli: Cli) -> Result<()> {
                     if i["default"].as_bool().unwrap_or(false) || used.contains(&r) {
                         continue;
                     }
-                    let Some(h) = i["hash"].as_str() else { continue };
+                    let Some(h) = i["hash"].as_str() else {
+                        continue;
+                    };
                     if !dry_run {
                         call(&c, Method::DELETE, &format!("/api/v1/images/{h}"), None).await?;
                     }
@@ -1910,19 +1893,6 @@ fn main() {
         std::process::exit(1);
     }
     settings::apply();
-    // iced owns the main thread and brings its own tokio runtime, so the
-    // GUI runs before (not inside) ours.
-    #[cfg(feature = "gui")]
-    if let Cmd::Gui = cli.cmd {
-        if let Some(o) = cli.owner.clone() {
-            let _ = OWNER.set(o);
-        }
-        if let Err(e) = Client::from_env().and_then(gui::run) {
-            eprintln!("msks: {e:#}");
-            std::process::exit(1);
-        }
-        return;
-    }
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     if let Err(e) = rt.block_on(run(cli)) {
         eprintln!("{}", friendly_error(&format!("{e:#}"), stderr_is_tty()));
@@ -1977,9 +1947,18 @@ mod friendly_tests {
     use super::friendly_error;
     #[test]
     fn terminal_errors_drop_the_prefix_and_status() {
-        assert_eq!(friendly_error("404: no such workspace", true), "no such workspace");
-        assert_eq!(friendly_error("404: no such workspace", false), "msks: 404: no such workspace");
-        assert_eq!(friendly_error("connection refused", true), "msks: connection refused");
+        assert_eq!(
+            friendly_error("404: no such workspace", true),
+            "no such workspace"
+        );
+        assert_eq!(
+            friendly_error("404: no such workspace", false),
+            "msks: 404: no such workspace"
+        );
+        assert_eq!(
+            friendly_error("connection refused", true),
+            "msks: connection refused"
+        );
     }
 }
 
@@ -2207,10 +2186,16 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
                 format!("{prefix} {}", s.get_name())
             };
             if prefix == "template"
-                && s.get_positionals().next().is_some_and(|p| p.get_id() == "reference")
+                && s.get_positionals()
+                    .next()
+                    .is_some_and(|p| p.get_id() == "reference")
             {
                 out.push((path.clone(), "images"));
-            } else if s.get_positionals().next().is_some_and(|p| p.get_id() == "workspace") {
+            } else if s
+                .get_positionals()
+                .next()
+                .is_some_and(|p| p.get_id() == "workspace")
+            {
                 let filter = match path.as_str() {
                     "stop" | "suspend" | "console" | "ssh" | "exec" => "active",
                     "start" | "resume" => "stopped",
@@ -2309,8 +2294,14 @@ mod publish_tests {
     fn publish_follows_the_sbx_forms() {
         assert_eq!(parse_publish("8080").unwrap(), (None, 8080, 8080));
         assert_eq!(parse_publish("9000:8080/tcp").unwrap(), (None, 9000, 8080));
-        assert_eq!(parse_publish("127.0.0.1:9000:8080").unwrap(), (Some("127.0.0.1".into()), 9000, 8080));
-        assert_eq!(parse_publish("[::1]:9000:8080").unwrap(), (Some("::1".into()), 9000, 8080));
+        assert_eq!(
+            parse_publish("127.0.0.1:9000:8080").unwrap(),
+            (Some("127.0.0.1".into()), 9000, 8080)
+        );
+        assert_eq!(
+            parse_publish("[::1]:9000:8080").unwrap(),
+            (Some("::1".into()), 9000, 8080)
+        );
         assert!(parse_publish("8080/udp").is_err());
         assert!(parse_publish("a:b:c:d").is_err());
         assert!(parse_publish("0").is_err());

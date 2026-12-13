@@ -45,7 +45,7 @@ Deliberate differences:
   The original embeds mitmproxy. The CA key is ECDSA P-256 (the original uses ed25519).
 - Extra settings: `MSKSD_UPSTREAM_PROXY`, `MSKSD_HTTP_DENY/ALLOW/HEADERS`, image import by URL.
 - The LLM proxy translates between the Anthropic and OpenAI formats in both directions, also when streaming.
-- The GUI is native (`iced`) and has a serial console tab and an `ssh` terminal tab.
+- There is no GUI: plain `msks` on a terminal opens a built-in TUI (own terminal layer, no TUI crates): sandbox cards with CPU/RAM/disk/uptime, network log, rules, shared folders.
 
 ## Per-workspace layout
 

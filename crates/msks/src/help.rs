@@ -10,8 +10,14 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "Sandbox",
         &[
-            ("run", "Run an agent in a workspace with a directory mounted"),
-            ("agent", "Open the workspace's agent in a persistent session"),
+            (
+                "run",
+                "Run an agent in a workspace with a directory mounted",
+            ),
+            (
+                "agent",
+                "Open the workspace's agent in a persistent session",
+            ),
             ("attach", "Reattach to a running agent session"),
             ("create", "Create a workspace"),
             ("ls", "List workspaces"),
@@ -42,7 +48,10 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("diagnose", "Check this host for what msksd needs"),
             ("policy", "HTTP allow/deny rules and decision log"),
             ("egress", "Network egress: modes, allow lists, decisions"),
-            ("secret", "Secret placeholders (credentials the guest never sees)"),
+            (
+                "secret",
+                "Secret placeholders (credentials the guest never sees)",
+            ),
             ("host-tool", "Host programs a workspace may run (git, gh…)"),
             ("settings", "Client preferences"),
             ("template", "The image catalog (ls, pull, import, save…)"),
@@ -82,7 +91,9 @@ fn template() -> String {
             t.push_str(&format!("  {name:<12}{desc}\n"));
         }
     }
-    t.push_str("\nOptions:\n{options}\n\nUse \"msks <command> --help\" for more about a command.\n");
+    t.push_str(
+        "\nOptions:\n{options}\n\nUse \"msks <command> --help\" for more about a command.\n",
+    );
     t
 }
 
@@ -92,7 +103,18 @@ pub fn command() -> clap::Command {
 }
 
 pub fn parse() -> Cli {
-    let mut m = command().get_matches();
+    // `msks` alone: the interface on a terminal, the help otherwise.
+    let mut m = if std::env::args_os().len() == 1 {
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            command().get_matches_from(["msks", "tui"])
+        } else {
+            let _ = command().print_help();
+            std::process::exit(0);
+        }
+    } else {
+        command().get_matches()
+    };
     Cli::from_arg_matches_mut(&mut m).unwrap_or_else(|e| e.exit())
 }
 
@@ -128,7 +150,7 @@ mod tests {
         for hidden in ["forward", "events", "tokens", "health"] {
             assert!(!h.contains(&format!("  {hidden} ")), "{hidden}");
         }
-        for stale in ["claude", "rsync", "gui-shortcut"] {
+        for stale in ["claude", "rsync", "gui-shortcut", "iced"] {
             assert!(!h.contains(stale), "{stale}");
         }
     }
@@ -136,7 +158,9 @@ mod tests {
     #[test]
     fn sbx_names_are_primary() {
         let c = Cli::command();
-        for n in ["inspect", "port", "template", "diagnose", "df", "version", "setup"] {
+        for n in [
+            "inspect", "port", "template", "diagnose", "df", "version", "setup",
+        ] {
             assert!(c.find_subcommand(n).is_some(), "{n}");
         }
         for old in ["info", "proxy", "image", "doctor", "storage"] {

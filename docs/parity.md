@@ -17,7 +17,7 @@ so the bridge is not needed.
 ## Client (CLI)
 
 Done: workspace lifecycle, `ssh`, `rsync`, proxies, secrets, images
-(`ls`, `import`, `info`), `key`, `doctor` (runs `msksd doctor`), `gui-shortcut` (desktop entry and a plain icon), `image check` (archive layout only, see below), `workspace export/import` (bundle v1; run against a local `msksd` with `fake-ch`, ignored test because of the 2 GiB home floor), TUI, GUI (feature `gui`), client config file
+(`ls`, `import`, `info`), `key`, `doctor` (runs `msksd doctor`), `image check` (archive layout only, see below), `workspace export/import` (bundle v1; run against a local `msksd` with `fake-ch`, ignored test because of the 2 GiB home floor), TUI (own terminal layer; the GUI was dropped), client config file
 (`--daemon`, `--config`, `daemons:` aliases, `active_daemon`, `ssh_options`,
 `MSKSC_*`; unknown keys are rejected).
 
@@ -45,7 +45,7 @@ Status is "ported" (there is Rust code for the area), "partly", "no".
 | `local_driver`, `fake_ch`, `smoke*`, `virtiofsd_as`, `hostshares`, `fsdaemons` | ported (`msks-vmm`, `msks-testkit`, `virtiofsd-as`) |
 | `client_*` (cli, config, ssh, rsync, proxies, forward, console, sshsessions, transfer, unlock, tabular) | mostly ported; `client_bridge`, `client_dictate`, `client_screenshot`, `client_tabular` no |
 | `bridge`, `bridge_api`, `gui_bridge` | no, on purpose (see above) |
-| `gui_*` (≈45 files), `tui_*`, `main_tui` | partly: the GUI has the main views (workspaces, images, secrets, egress, terminal, console); dictation, shortcuts and many panels are not ported |
+| `gui_*` (≈45 files), `tui_*`, `main_tui` | no: the GUI was dropped; the built-in TUI covers workspaces, network log and rules
 | `hostsetup`, `hostsetup_fedora`, `doctor` | ported as `msksd setup` and `msksd doctor`; Fedora 45 build, tests, setup staging and doctor pass in a container (not on a real Fedora host) |
 | `hostsetup_macos*` | no, out of scope |
 | `release_scripts`, `cut_release`, `pkg_mirror`, `ty_gate`, `render_docs_screens`, `devenv.lock` | no, packaging and repo tooling of the original |
