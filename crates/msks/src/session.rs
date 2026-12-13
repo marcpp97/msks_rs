@@ -13,6 +13,18 @@ use crate::client::Client;
 /// The account the guest images give the user.
 pub const DEFAULT_USER: &str = "msks";
 
+/// Who a session logs in as: `-l` (or `user@` in `msks cp`) if given, else the
+/// workspace's own login user (`msks create --user`: `login_user` in a
+/// workspace's row, `user` in the list's), else `None` (the images' `msks`,
+/// [`DEFAULT_USER`]).
+pub fn login_user(explicit: Option<&str>, row: &serde_json::Value) -> Option<String> {
+    explicit
+        .or_else(|| row["login_user"].as_str())
+        .or_else(|| row["user"].as_str())
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Opts {
     pub user: Option<String>,
@@ -345,5 +357,16 @@ mod tests {
         assert_eq!(e.argv, v(&["sh", "-lc", "echo hi"]));
         assert_eq!(e.user.as_deref(), Some("msks"));
         assert!(exec_for(&Opts::default(), true, 30, 100).argv.is_empty());
+    }
+
+    #[test]
+    fn the_login_user_is_the_flag_then_the_workspace_user_then_none() {
+        let row = serde_json::json!({"login_user": "luke"});
+        assert_eq!(login_user(Some("root"), &row).as_deref(), Some("root"));
+        assert_eq!(login_user(None, &row).as_deref(), Some("luke"));
+        assert_eq!(login_user(None, &serde_json::json!({"user": "luke"})).as_deref(), Some("luke"));
+        assert_eq!(login_user(None, &serde_json::json!({"user": null})), None);
+        assert_eq!(login_user(None, &serde_json::json!({"user": ""})), None);
+        assert_eq!(login_user(None, &serde_json::json!({})), None);
     }
 }

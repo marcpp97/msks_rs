@@ -1270,8 +1270,9 @@ async fn run(mut cli: Cli) -> Result<()> {
         return volume(&c, kind, vc).await;
     }
     if let Cmd::Ssh { workspace, args } = &cli.cmd {
-        let opts = session::parse(args)?;
+        let mut opts = session::parse(args)?;
         let row = call(&c, Method::GET, &ws(workspace, ""), None).await?;
+        opts.user = session::login_user(opts.user.as_deref(), &row);
         let id = row["id"].as_str().unwrap_or(workspace).to_string();
         let clock = call(&c, Method::GET, &ws(workspace, "/clock-synced"), None).await;
         if clock.is_ok_and(|v| v["stale"] == true) {
