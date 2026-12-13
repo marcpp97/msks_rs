@@ -67,7 +67,7 @@ does not: [docs/sbx-parity.md](docs/sbx-parity.md).
 
 ```
 cargo build -p msks -p msksd -p virtiofsd-as   # the helper is a separate crate; building only msks/msksd leaves a stale one
-cargo test -p msks-core     # one crate at a time; needs qemu-img and mkfs.ext4
+cargo test -p msks-core     # one crate at a time; needs mkfs.ext4; the tests that compare against real tools also use qemu-img
 ```
 
 A real-VM check (KVM required) is in [`scripts/real-vm-test.sh`](scripts/real-vm-test.sh).

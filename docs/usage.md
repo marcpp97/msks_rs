@@ -9,16 +9,13 @@ cargo build --release -p msks -p msksd -p virtiofsd-as   # all three: the helper
 sudo target/release/msksd setup      # user, group, directories, systemd unit, virtiofsd-as helper
 ```
 
-`msksd` needs `cloud-hypervisor`, `qemu-img` and `mkfs.ext4` on the host, plus KVM. `virtiofsd >= 1.13` is needed
+`msksd` needs `cloud-hypervisor` and `mkfs.ext4` on the host, plus KVM. `virtiofsd >= 1.13` is needed
 only for shared folders. These binaries are not part of this repository.
 
 Package dependencies (the `.deb` and rpm): `curl` and `ca-certificates` (setup
 downloads cloud-hypervisor with curl, checked against a pinned sha256),
-`nftables`, `iproute2`, an ISO tool and `qemu-utils`.
-`qemu-utils` is the heavy one (apt pulls the qemu block drivers with it): it is
-kept on purpose, because the daemon uses `qemu-img` for qcow2 overlays with a
-backing image, resizing and conversion, and a native qcow2 writer is not worth
-the risk now. To keep the install small, install the `.deb` with
+`nftables`. The qcow2 overlays and the seed ISO are written by
+msksd itself (no `qemu-img`, no `mkisofs`). To keep the install small, install the `.deb` with
 `apt install ./msks_*.deb --no-install-recommends` (the Recommend is
 `virtiofsd`). Without systemd (a container) the postinst writes the
 unit but starts nothing and says so; run `msksd serve` by hand.
@@ -139,7 +136,7 @@ is in `crates/msks-core/src/settings.rs`. Common ones:
 | `MSKSD_SOCKET`, `MSKSD_HOST`, `MSKSD_PORT` | where the API listens |
 | `MSKSD_BOOTSTRAP_TOKEN` | first TCP bearer token |
 | `MSKSD_TLS_CERT`, `MSKSD_TLS_KEY` | HTTPS for the TCP listener |
-| `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD`, `MSKSD_QEMU_IMG` | tool paths |
+| `MSKSD_CLOUD_HYPERVISOR`, `MSKSD_VIRTIOFSD` | tool paths |
 | `MSKSD_VIRTIOFSD_SANDBOX` | `namespace`, `chroot` or `none`. Empty = `namespace` when root, else `none`. `chroot` needs only `CAP_SYS_CHROOT` (no `CAP_SYS_ADMIN`), e.g. in a default Docker container |
 | `MSKSD_BALLOON` | `true` by default: the guest returns freed RAM to the host (set `false` to turn off) |
 | `MSKSD_SUSPEND_ON_STOP` | `false`: `stop` snapshots (suspend) when it can; `start` resumes |

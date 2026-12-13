@@ -15,6 +15,8 @@
 
 pub mod storage;
 
+pub mod qcow2;
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -692,6 +694,22 @@ fn import_inner(
     record_from(&cache, &digest, &manifest, Some(now))
 }
 
+/// Whether two files hold the same bytes (size first, then sha256).
+pub fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let h = |p: &Path| -> std::io::Result<[u8; 32]> {
+        let mut d = Sha256::new();
+        std::io::copy(&mut fs::File::open(p)?, &mut d)?;
+        Ok(d.finalize().into())
+    };
+    Ok(h(a)? == h(b)?)
+}
+
 /// Save a stopped workspace's root disk as a new image (sbx template save):
 /// the overlay is flattened over its backing file into a raw ext4 rootfs,
 /// the kernel, initrd and manifest come from the image it was made from.
@@ -700,7 +718,6 @@ pub fn save_template(
     state_dir: &Path,
     base: &ImageRecord,
     overlay: &Path,
-    qemu_img: &str,
     name: &str,
     version: &str,
 ) -> Result<ImageRecord, ImageError> {
@@ -712,7 +729,7 @@ pub fn save_template(
     let root = images_dir(state_dir);
     fs::create_dir_all(&root)?;
     let staging = root.join(format!(".tpl-{}-{:08x}.tmp", std::process::id(), rand_u32()));
-    let result = save_inner(&root, &staging, state_dir, base, overlay, qemu_img, name, version);
+    let result = save_inner(&root, &staging, state_dir, base, overlay, name, version);
     let _ = fs::remove_dir_all(&staging);
     result
 }
@@ -724,23 +741,12 @@ fn save_inner(
     state_dir: &Path,
     base: &ImageRecord,
     overlay: &Path,
-    qemu_img: &str,
     name: &str,
     version: &str,
 ) -> Result<ImageRecord, ImageError> {
     fs::create_dir_all(staging)?;
-    let out = std::process::Command::new(qemu_img)
-        .args(["convert", "-f", "qcow2", "-O", "raw", "-S", "4k"])
-        .arg(overlay)
-        .arg(staging.join("rootfs.ext4"))
-        .output()
-        .map_err(|e| ImageError::Invalid(format!("{qemu_img}: {e}")))?;
-    if !out.status.success() {
-        return bad(format!(
-            "qemu-img convert failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    qcow2::convert_to_raw(overlay, &staging.join("rootfs.ext4"))
+        .map_err(|e| ImageError::Invalid(format!("flattening the root disk: {e}")))?;
     for (src, dst) in [
         (&base.kernel, "kernel"),
         (&base.initrd, "initrd"),
@@ -890,26 +896,18 @@ mod tests {
         let st = d.path().join("state");
         let a = make_archive(d.path(), "dev", "1", true, &vec![0u8; 1 << 20]);
         let base = import_archive(&a, &st, None, None).unwrap();
-        let qi = "qemu-img";
-        // The archive's rootfs is a plain file here: wrap it as raw backing.
         let overlay = d.path().join("root.qcow2");
-        let ok = std::process::Command::new(qi)
-            .args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
-            .arg(&base.rootfs)
-            .arg(&overlay)
-            .status();
-        let Ok(ok) = ok else { return }; // no qemu-img on this host
-        assert!(ok.success());
-        let t = save_template(&st, &base, &overlay, qi, "mine", "1").unwrap();
+        qcow2::create_overlay(&overlay, base.rootfs.to_str().unwrap(), "raw", 1 << 20).unwrap();
+        let t = save_template(&st, &base, &overlay, "mine", "1").unwrap();
         assert_eq!(t.reference(), "mine:1");
         assert_ne!(t.hash, base.hash);
         assert_eq!(fs::metadata(&t.rootfs).unwrap().len(), 1 << 20);
         assert!(t.kernel.is_file() && t.initrd.is_file());
         assert!(matches!(
-            save_template(&st, &base, &overlay, qi, "mine", "1"),
+            save_template(&st, &base, &overlay, "mine", "1"),
             Err(ImageError::Collision(_))
         ));
-        assert!(save_template(&st, &base, &overlay, qi, "bad:name", "1").is_err());
+        assert!(save_template(&st, &base, &overlay, "bad:name", "1").is_err());
         assert_eq!(list_images(&st).len(), 2);
     }
 

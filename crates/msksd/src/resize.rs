@@ -1,6 +1,6 @@
 //! The resize route (original: `server/api/volumes.py::resize_workspace`):
 //! a stopped workspace's disk sizes and topology. The home volume grows or
-//! shrinks (e2fsck + resize2fs), the root overlay only grows (qemu-img), and
+//! shrinks (e2fsck + resize2fs), the root overlay only grows (built-in qcow2), and
 //! cpus/memory become row facts the next boot reads.
 
 use axum::extract::{Path, State};
@@ -9,7 +9,7 @@ use axum::{Json, response::Response};
 use msks_core::spec::VmStatus;
 use msks_vmm::paths::{home_volume_path, overlay_path};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::Path as FsPath;
 
 use crate::api::{
@@ -43,22 +43,10 @@ fn run_tool(argv: &[&str], what: &str) -> Result<String, String> {
     }
 }
 
-/// (virtual size in bytes, format) of an image, from `qemu-img info`.
-fn base_info(qemu_img: &str, p: &FsPath) -> Result<(u64, String), String> {
-    let out = run_tool(
-        &[
-            qemu_img,
-            "info",
-            "--output=json",
-            p.to_str().unwrap_or_default(),
-        ],
-        "qemu-img info",
-    )?;
-    let v: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    Ok((
-        v["virtual-size"].as_u64().unwrap_or(0),
-        v["format"].as_str().unwrap_or("?").to_string(),
-    ))
+/// (virtual size in bytes, format) of an image.
+fn base_info(p: &FsPath) -> Result<(u64, String), String> {
+    let i = msks_images::qcow2::info(p).map_err(|e| e.to_string())?;
+    Ok((i.virtual_size, i.format.to_string()))
 }
 
 pub async fn resize_workspace(
@@ -116,10 +104,10 @@ pub async fn resize_workspace(
         if let Some(r) = root {
             let r = r as u64;
             if overlay_p.is_file() {
-                let (virt, fmt) = base_info(&vmm.qemu_img, &overlay_p).map_err(unavailable)?;
+                let (virt, fmt) = base_info(&overlay_p).map_err(unavailable)?;
                 if fmt != "qcow2" || virt == 0 {
                     return Err(unavailable(format!(
-                        "the root overlay for {id} is not a readable qcow2 image (qemu-img \
+                        "the root overlay for {id} is not a readable qcow2 image (it \
                          reports {fmt}, {virt} bytes) — restore it with msks rm and a fresh \
                          create, or a factory reset"
                     )));
@@ -136,15 +124,8 @@ pub async fn resize_workspace(
                     ));
                 }
                 if r > ceiling {
-                    run_tool(
-                        &[
-                            &vmm.qemu_img,
-                            "resize",
-                            overlay_p.to_str().unwrap_or_default(),
-                            &format!("{r}M"),
-                        ],
-                        "qemu-img resize on the root overlay",
-                    )
+                    msks_images::qcow2::grow(&overlay_p, r * MIB)
+                        .map_err(|e| format!("growing the root overlay: {e}"))
                     .map_err(unavailable)?;
                     moved.push(format!("root grew to {r} MiB"));
                 }

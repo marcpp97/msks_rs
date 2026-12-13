@@ -8,6 +8,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod dnsmsg;
 pub mod flows;
+pub mod link;
 pub mod manager;
 pub mod names;
 pub mod nfq;

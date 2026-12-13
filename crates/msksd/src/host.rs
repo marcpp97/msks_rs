@@ -182,9 +182,7 @@ pub fn detect_pkg(h: &dyn Host) -> Pkg {
 fn package_of(tool: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match tool {
         "virtiofsd" => ("virtiofsd", "virtiofsd", "virtiofsd"),
-        "qemu-img" => ("qemu-utils", "qemu-img", "qemu"),
         "mkfs.ext4" | "resize2fs" | "e2fsck" => ("e2fsprogs", "e2fsprogs", "e2fsprogs"),
-        "ip" => ("iproute2", "iproute", "iproute2"),
         "nft" => ("nftables", "nftables", "nftables"),
         "conntrack" => ("conntrack", "conntrack-tools", "conntrack-tools"),
         _ => return None,
@@ -263,12 +261,13 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
     };
     tool("cloud-hypervisor", &vmm.cloud_hypervisor, Level::Err);
     tool("virtiofsd", &vmm.virtiofsd, Level::Warn);
-    tool("qemu-img", &vmm.qemu_img, Level::Err);
     tool("mkfs.ext4", &vmm.mkfs_ext4, Level::Err);
     tool("resize2fs", &vmm.resize2fs, Level::Err);
     tool("e2fsck", &vmm.e2fsck, Level::Err);
     if net.enabled {
-        tool("ip", &net.ip_tool, Level::Err);
+        if !net.ip_tool.is_empty() {
+            tool("ip", &net.ip_tool, Level::Err);
+        }
         tool("nft", &net.nft_tool, Level::Err);
         tool("conntrack", &net.conntrack_tool, Level::Warn);
     }
@@ -689,9 +688,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
     if !o.no_packages {
         let tools = [
             "virtiofsd",
-            "qemu-img",
             "mkfs.ext4",
-            "ip",
             "nft",
             "conntrack",
         ];
@@ -941,20 +938,9 @@ pub fn parse_regular(passwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// The default-route interface (`ip route show default`).
+/// The default-route interface (from `/proc/net/route`).
 pub fn detect_uplink() -> Option<String> {
-    let out = std::process::Command::new("ip")
-        .args(["route", "show", "default"])
-        .output()
-        .ok()?;
-    let t = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut it = t.split_whitespace();
-    while let Some(w) = it.next() {
-        if w == "dev" {
-            return it.next().map(String::from);
-        }
-    }
-    None
+    msks_net::link::default_uplink()
 }
 
 /// Apply steps. With `root` set, files land under it and commands are only
@@ -1208,7 +1194,7 @@ mod tests {
         h.tools
             .insert("apt-get".into(), ("/usr/bin/apt-get".into(), false));
         h.tools
-            .insert("qemu-img".into(), ("/usr/bin/qemu-img".into(), false));
+            .insert("nft".into(), ("/usr/sbin/nft".into(), false));
         let rows = doctor(&h, &VmmSettings::default(), &net_on());
         let mk = rows.iter().find(|r| r.name == "mkfs.ext4").unwrap();
         assert_eq!(mk.level, Level::Err);
@@ -1216,7 +1202,7 @@ mod tests {
         let ch = rows.iter().find(|r| r.name == "cloud-hypervisor").unwrap();
         assert!(ch.hint[0].contains("static release"));
         assert_eq!(
-            rows.iter().find(|r| r.name == "qemu-img").unwrap().level,
+            rows.iter().find(|r| r.name == "nft").unwrap().level,
             Level::Ok
         );
         let (text, code) = render(&rows);
@@ -1319,8 +1305,8 @@ mod tests {
             Level::Warn
         );
         assert_eq!(
-            rows.iter().find(|r| r.name == "ip").unwrap().hint,
-            vec!["sudo dnf install -y iproute"]
+            rows.iter().find(|r| r.name == "mkfs.ext4").unwrap().hint,
+            vec!["sudo dnf install -y e2fsprogs"]
         );
     }
 
@@ -1330,11 +1316,9 @@ mod tests {
         for t in [
             "cloud-hypervisor",
             "virtiofsd",
-            "qemu-img",
             "mkfs.ext4",
             "resize2fs",
             "e2fsck",
-            "ip",
             "nft",
             "conntrack",
         ] {

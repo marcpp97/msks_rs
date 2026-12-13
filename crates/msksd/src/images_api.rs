@@ -394,7 +394,6 @@ async fn save_template(
     let sd = st.vmm.state_dir.clone();
     let hash = ws.image_hash.clone().unwrap_or_default();
     let overlay = msks_vmm::paths::overlay_path(&sd, &ws.id);
-    let qemu = st.vmm.qemu_img.clone();
     let version = b.version.unwrap_or_else(|| "1".into());
     let name = b.name;
     let rec = tokio::task::spawn_blocking(move || {
@@ -402,7 +401,7 @@ async fn save_template(
             .into_iter()
             .find(|i| i.hash == hash)
             .ok_or_else(|| ImageError::Invalid("the workspace was not made from an image; a template needs one".into()))?;
-        msks_images::save_template(&sd, &base, &overlay, &qemu, &name, &version)
+        msks_images::save_template(&sd, &base, &overlay, &name, &version)
     })
     .await
     .map_err(blocking_err)?

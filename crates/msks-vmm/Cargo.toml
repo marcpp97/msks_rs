@@ -8,6 +8,7 @@ authors.workspace = true
 
 [dependencies]
 msks-core.workspace = true
+msks-images.workspace = true
 msks-net.workspace = true
 msks-agent-proto = { path = "../msks-agent-proto" }
 tracing.workspace = true

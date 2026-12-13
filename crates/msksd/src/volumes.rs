@@ -4,8 +4,7 @@
 //! An import streams to a scratch file, is checked, and lands with one
 //! atomic rename, so a refused or failed upload leaves the old disk alone.
 //! An imported overlay whose backing file is not the workspace's rootfs is
-//! rebased onto it with `qemu-img rebase` (safe when the old base is still on
-//! disk, `-u` otherwise).
+//! relabeled onto it; if the old base is still on disk and differs, refused.
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -182,50 +181,56 @@ async fn import(
                         "the request body is not a qcow2 image (the QFI magic is missing)".into(),
                     ));
                 }
-                let out = tokio::process::Command::new(&st.vmm.qemu_img)
-                    .args(["info", "--output=json"])
-                    .arg(&scratch)
-                    .output()
+                let sp = scratch.clone();
+                let inf = tokio::task::spawn_blocking(move || msks_images::qcow2::info(&sp))
                     .await
-                    .map_err(ApiError::internal)?;
-                let v: serde_json::Value =
-                    serde_json::from_slice(&out.stdout).map_err(|e| bad(e.to_string()))?;
-                if v["format"] != "qcow2" {
-                    return Err(bad("qemu-img does not read the body as qcow2".into()));
+                    .map_err(ApiError::internal)?
+                    .map_err(|e| bad(format!("not a readable qcow2 image: {e}")))?;
+                if inf.format != "qcow2" {
+                    return Err(bad("the body is not read as qcow2".into()));
                 }
-                let backing = v["full-backing-filename"]
-                    .as_str()
-                    .or(v["backing-filename"].as_str());
-                if backing != Some(w.rootfs.as_str()) {
-                    // Rebase onto this workspace's base. If the old backing
-                    // file is still here, merge the difference (safe rebase);
-                    // otherwise relabel (unsafe), which is right when the
-                    // base has the same content under another path.
-                    let (_, fmt) = msks_vmm::artifacts::base_info(
-                        std::path::Path::new(&w.rootfs),
-                        &st.vmm.qemu_img,
-                    )
-                    .await
-                    .map_err(|e| bad(format!("the workspace's base image: {e}")))?;
-                    let old_here = backing.is_some_and(|b| std::path::Path::new(b).is_file());
-                    let mut cmd = tokio::process::Command::new(&st.vmm.qemu_img);
-                    cmd.arg("rebase");
-                    if !old_here {
-                        cmd.arg("-u");
-                    }
-                    let r = cmd
-                        .args(["-b", &w.rootfs, "-F", &fmt])
-                        .arg(&scratch)
-                        .output()
+                let backing = inf.backing_file.clone();
+                if backing.as_deref() != Some(w.rootfs.as_str()) {
+                    // Relabel onto this workspace's base. That is only right when
+                    // the base has the same content under another path: if the old
+                    // backing file is still here and differs, refuse.
+                    let (_, fmt) =
+                        msks_vmm::artifacts::base_info(std::path::Path::new(&w.rootfs))
+                            .await
+                            .map_err(|e| bad(format!("the workspace's base image: {e}")))?;
+                    if let Some(old) = backing
+                        .as_deref()
+                        .map(std::path::Path::new)
+                        .filter(|p| p.is_file())
+                    {
+                        let (a, b) = (old.to_path_buf(), std::path::PathBuf::from(&w.rootfs));
+                        let same = tokio::task::spawn_blocking(move || {
+                            msks_images::same_content(&a, &b)
+                        })
                         .await
+                        .map_err(ApiError::internal)?
                         .map_err(ApiError::internal)?;
-                    if !r.status.success() {
-                        return Err(bad(format!(
-                            "could not rebase the overlay onto {}: {}",
-                            w.rootfs,
-                            String::from_utf8_lossy(&r.stderr).trim()
-                        )));
+                        if !same {
+                            return Err(bad(format!(
+                                "the overlay was made on {}, which differs from this workspace's \
+                                 base image {}; it cannot be moved onto it",
+                                backing.as_deref().unwrap_or_default(),
+                                w.rootfs
+                            )));
+                        }
                     }
+                    let (sp, root, f) = (scratch.clone(), w.rootfs.clone(), fmt);
+                    tokio::task::spawn_blocking(move || {
+                        msks_images::qcow2::relabel_backing(&sp, &root, &f)
+                    })
+                    .await
+                    .map_err(ApiError::internal)?
+                    .map_err(|e| {
+                        bad(format!(
+                            "could not relabel the overlay onto {}: {e}",
+                            w.rootfs
+                        ))
+                    })?;
                 }
             }
         }

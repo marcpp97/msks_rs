@@ -40,10 +40,26 @@ async fn run(tool: &str, args: &[&str], what: &str, absent: Option<&str>) -> Res
     )))
 }
 
+fn wrap(what: &str, e: std::io::Error) -> std::io::Error {
+    std::io::Error::other(format!("{what} failed: {e}"))
+}
+
 /// Create a persistent tap with its address and bring it up. A tap
 /// left by an unclean death is swept first.
 pub async fn create_tap(net: &NetSettings, name: &str, address: &str) -> Result<()> {
     remove_tap(net, name).await?;
+    if net.ip_tool.is_empty() {
+        let (n, a) = (name.to_string(), address.to_string());
+        return tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            use crate::link;
+            link::tap_create(&n).map_err(|e| wrap(&format!("tap create {n}"), e))?;
+            link::addr_add(&n, &a).map_err(|e| wrap(&format!("tap address {n}"), e))?;
+            link::link_up(&n).map_err(|e| wrap(&format!("tap up {n}"), e))
+        })
+        .await
+        .map_err(|e| MicrovmError::failed(e.to_string()))?
+        .map_err(|e| MicrovmError::failed(e.to_string()));
+    }
     let ip = net.ip_tool.as_str();
     run(
         ip,
@@ -70,6 +86,13 @@ pub async fn create_tap(net: &NetSettings, name: &str, address: &str) -> Result<
 
 /// Delete a tap; already gone is success.
 pub async fn remove_tap(net: &NetSettings, name: &str) -> Result<()> {
+    if net.ip_tool.is_empty() {
+        let n = name.to_string();
+        return tokio::task::spawn_blocking(move || crate::link::link_del(&n))
+            .await
+            .map_err(|e| MicrovmError::failed(e.to_string()))?
+            .map_err(|e| MicrovmError::failed(format!("tap remove {name}: {e}")));
+    }
     run(
         &net.ip_tool,
         &["link", "del", "dev", name],

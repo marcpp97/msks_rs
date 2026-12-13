@@ -50,57 +50,41 @@ fn tmp_sibling(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.tmp{}", std::process::id()))
 }
 
-/// The base image's virtual size and format, from `qemu-img info`.
-pub async fn base_info(base: &Path, qemu_img: &str) -> Result<(u64, String)> {
-    let argv = [
-        qemu_img.to_string(),
-        "info".into(),
-        "--output=json".into(),
-        base.to_string_lossy().into_owned(),
-    ];
-    let out = run_tool(&argv, "qemu-img info on the base image").await?;
-    let v: serde_json::Value = serde_json::from_slice(&out).map_err(|e| {
-        MicrovmError::failed(format!(
-            "qemu-img info returned bad JSON for {}: {e}",
-            base.display()
-        ))
-    })?;
-    let size = v["virtual-size"].as_u64().ok_or_else(|| {
-        MicrovmError::failed(format!(
-            "qemu-img info returned no virtual-size for {}",
-            base.display()
-        ))
-    })?;
-    let format = v["format"].as_str().unwrap_or("raw").to_string();
-    Ok((size, format))
+/// The base image's virtual size and format (read from the file itself).
+pub async fn base_info(base: &Path) -> Result<(u64, String)> {
+    let p = base.to_path_buf();
+    let i = tokio::task::spawn_blocking(move || msks_images::qcow2::info(&p))
+        .await
+        .map_err(|e| MicrovmError::failed(e.to_string()))?
+        .map_err(|e| {
+            MicrovmError::failed(format!("reading the base image {}: {e}", base.display()))
+        })?;
+    Ok((i.virtual_size, i.format.to_string()))
 }
 
 /// One qcow2 overlay over the base. Never smaller than the base.
-pub async fn create_overlay(spec: &VmSpec, settings: &VmmSettings, overlay: &Path) -> Result<()> {
+pub async fn create_overlay(spec: &VmSpec, _settings: &VmmSettings, overlay: &Path) -> Result<()> {
     if !spec.rootfs.is_file() {
         return Err(MicrovmError::failed(format!(
             "base image for the overlay not found: {}",
             spec.rootfs.display()
         )));
     }
-    let (size, fmt) = base_info(&spec.rootfs, &settings.qemu_img).await?;
+    let (size, fmt) = base_info(&spec.rootfs).await?;
     if let Some(parent) = overlay.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     let scratch = tmp_sibling(overlay);
-    let argv = [
-        settings.qemu_img.clone(),
-        "create".into(),
-        "-f".into(),
-        "qcow2".into(),
-        "-F".into(),
-        fmt,
-        "-b".into(),
-        spec.rootfs.to_string_lossy().into_owned(),
-        scratch.to_string_lossy().into_owned(),
-        (spec.root_mib * MIB).max(size).to_string(),
-    ];
-    let r = run_tool(&argv, "qemu-img create of the root overlay").await;
+    let (scratch2, base) = (scratch.clone(), spec.rootfs.to_string_lossy().into_owned());
+    let want = (spec.root_mib * MIB).max(size);
+    let r = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_file(&scratch2);
+        msks_images::qcow2::create_overlay(&scratch2, &base, &fmt, want)
+    })
+    .await
+    .map_err(|e| MicrovmError::failed(e.to_string()))?
+    .map(|()| Vec::new())
+    .map_err(|e| MicrovmError::failed(format!("creating the root overlay: {e}")));
     install(r, &scratch, overlay).await
 }
 
