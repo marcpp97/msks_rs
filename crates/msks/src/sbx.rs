@@ -32,6 +32,15 @@ pub fn launch(a: &Agent) -> String {
     if ask || a.auto.is_empty() { a.command.to_string() } else { format!("{} {}", a.command, a.auto) }
 }
 
+/// Guest user the agents run as: root by default (the microVM is the
+/// sandbox). `MSKSC_AGENT_USER=msks` runs them as the unprivileged user.
+pub fn ssh_agent_args(line: String) -> Vec<String> {
+    let user = std::env::var("MSKSC_AGENT_USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "root".into());
+    // Claude Code refuses its no-prompt mode as root unless told it is in a sandbox.
+    let line = format!("export IS_SANDBOX=1; {line}");
+    vec!["-l".into(), user, "-t".into(), line]
+}
+
 pub fn agent(name: &str) -> Result<&'static Agent> {
     AGENTS.iter().find(|a| a.name == name).ok_or_else(|| {
         let known: Vec<&str> = AGENTS.iter().map(|a| a.name).collect();
@@ -274,6 +283,13 @@ pub fn agent_line(exports: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn agents_run_as_root_with_is_sandbox() {
+        let a = super::ssh_agent_args("echo hi".into());
+        assert_eq!(a[..3], ["-l", "root", "-t"]);
+        assert!(a[3].starts_with("export IS_SANDBOX=1; echo hi"));
+    }
+
+    #[test]
     fn agent_line_follows_the_image_and_installs_nothing() {
         let l = super::agent_line("export K=v; ");
         assert!(l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"), "{l}");
@@ -430,7 +446,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let exports = sentinel_exports(c, &id).await?;
             Ok(Cmd::Ssh {
                 workspace,
-                args: vec!["-t".into(), agent_line(&exports)],
+                args: ssh_agent_args(agent_line(&exports)),
             })
         }
         Cmd::Prune { dry_run, force } => {
@@ -531,7 +547,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 gdir
             };
             line.push_str(&run_line(ag, &wd, &agent_args));
-            Ok(Cmd::Ssh { workspace: name, args: vec!["-t".into(), line] })
+            Ok(Cmd::Ssh { workspace: name, args: ssh_agent_args(line) })
         }
         other => Ok(other),
     }

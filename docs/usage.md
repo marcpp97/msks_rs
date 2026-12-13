@@ -105,6 +105,7 @@ Agents start in their automatic mode, with no permission prompts: `claude
 `gemini --yolo`, `copilot --allow-all-tools` (opencode has no such flag). The
 microVM is the sandbox, and the egress allowlist and the interceptor bound what
 an agent can reach. `MSKSC_AGENT_ASK=1` starts them in their normal asking mode.
+Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code accepts its no-prompt mode); `MSKSC_AGENT_USER=msks` runs them as the unprivileged user. `msks ssh` still defaults to `msks`.
 - The `/ssh-key` endpoint and the key given to `create` remain for API
   compatibility; the client does not use them to enter a workspace.
 
