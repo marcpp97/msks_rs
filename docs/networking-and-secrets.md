@@ -73,12 +73,34 @@ OpenAI-compatible service). If the request format differs from the
 upstream's, it is translated, including streaming. A per-entry `rpm` limit
 answers `429`. Embeddings on an Anthropic upstream answer `400`.
 
-## Allow-list presets and local LLM servers
+## Closed network by default
 
-`msks policy preset` lists opt-in sets of hosts (`llm`, `packages`, `github`,
-`balanced` = all); `msks policy preset NAME [-w WS]` adds one allow rule per
-host. Nothing is applied by default. Once a rule names a host, only requests
-that match an allow rule reach it (see the rules above).
+A new workspace is **closed**: mode `static`, and its allow-list is the
+`balanced` preset (LLM APIs, package registries, GitHub, container
+registries; `msks policy preset` lists the hosts). Nothing else resolves or
+connects. The daemon sets this only when the create request names neither an
+`egress_mode` nor an `egress_allowlist`; existing workspaces keep what they
+have. `MSKSD_EGRESS_DEFAULT=open` (daemon environment) restores the original's
+open default.
+
+A block says so and how to lift it:
+
+- An HTTP(S) request that reaches the proxy gets a `403` whose body reads
+  `msks: blocked: <host> is not allowed for this workspace … To allow it, run
+  on the host:  msks egress allow <ws> <host>`.
+- A name outside the list does not resolve (the guest sees "could not resolve
+  host"); `msks egress ls <ws> --decision denied` lists every name that was
+  refused.
+- `msks egress allow <ws> host [host…]` adds hosts and keeps the rest (`*.x.org`
+  covers subdomains, `host:port` one port); `msks policy preset NAME [-w WS]`
+  adds a group to one workspace or to all; `msks egress mode <ws> allow` opens it.
+- `msks create` on a terminal prints one line saying the network is closed and
+  how to allow more.
+
+Checked: unit and end-to-end tests (default list, `egress allow`, the 403
+text). Not checked on a real VM: that an agent's usual traffic fits the list.
+
+## Local LLM servers
 
 Servers on the host itself work through the LLM proxy with the providers
 `ollama`, `llamacpp`, `lm_studio` and `vllm` (no key; the daemon connects to

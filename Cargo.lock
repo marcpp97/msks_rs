@@ -2928,6 +2928,7 @@ dependencies = [
  "iced",
  "msks-age",
  "msks-agent-proto",
+ "msks-core",
  "msks-images",
  "ratatui",
  "rustls",

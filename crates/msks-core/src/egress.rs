@@ -9,6 +9,73 @@ pub const MODE_STATIC: &str = "static";
 pub const MODE_INTERACTIVE: &str = "interactive";
 pub const EGRESS_MODES: [&str; 3] = [MODE_STATIC, MODE_INTERACTIVE, MODE_ALLOW];
 
+/// Hosts a coding agent usually needs, in named groups; `balanced` is their
+/// union and what a new workspace may reach by default (exact host names).
+pub const PRESETS: &[(&str, &[&str])] = &[
+    (
+        "llm",
+        &[
+            "api.anthropic.com",
+            "api.openai.com",
+            "generativelanguage.googleapis.com",
+            "api.githubcopilot.com",
+            "api.mistral.ai",
+            "api.groq.com",
+            "api.deepseek.com",
+            "openrouter.ai",
+        ],
+    ),
+    (
+        "packages",
+        &[
+            "registry.npmjs.org",
+            "pypi.org",
+            "files.pythonhosted.org",
+            "crates.io",
+            "static.crates.io",
+            "index.crates.io",
+            "static.rust-lang.org",
+            "proxy.golang.org",
+            "sum.golang.org",
+            "rubygems.org",
+            "repo.maven.apache.org",
+            "dl-cdn.alpinelinux.org",
+            "deb.debian.org",
+            "security.debian.org",
+            "archive.ubuntu.com",
+            "security.ubuntu.com",
+        ],
+    ),
+    (
+        "github",
+        &[
+            "github.com",
+            "api.github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "codeload.github.com",
+        ],
+    ),
+    (
+        "docker",
+        &[
+            "registry-1.docker.io",
+            "auth.docker.io",
+            "production.cloudflare.docker.com",
+            "ghcr.io",
+            "quay.io",
+        ],
+    ),
+];
+
+/// Hosts of the named preset (`balanced`: all of them).
+pub fn preset_hosts(name: &str) -> Option<Vec<&'static str>> {
+    if name == "balanced" {
+        return Some(PRESETS.iter().flat_map(|(_, h)| h.iter().copied()).collect());
+    }
+    PRESETS.iter().find(|(n, _)| *n == name).map(|(_, h)| h.to_vec())
+}
+
 pub const DEFAULT_DURATION: &str = "tilrestart";
 /// A fail-fast reject for a `once` deny lives this long (one RTO).
 pub const ONCE_REJECT_S: f64 = 10.0;

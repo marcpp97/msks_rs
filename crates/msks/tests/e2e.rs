@@ -37,6 +37,8 @@ fn start_env(extra: &[(&str, String)]) -> Daemon {
         .port();
     let d = dir.path();
     let mut cmd = Command::new(bin("msksd"));
+    // The suite mostly wants the original's open default; the closed one has its own test.
+    cmd.env("MSKSD_EGRESS_DEFAULT", "open");
     for (k, v) in extra {
         cmd.env(k, v);
     }
@@ -1628,6 +1630,35 @@ fn plain_workspace(dir: &Path, name: &str, egress: bool) -> String {
     let (c, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
     assert_eq!(c, 201, "{v}");
     v["id"].as_str().unwrap().to_string()
+}
+
+/// New workspaces are closed with the `balanced` preset allowed, unless the
+/// request says otherwise; `egress allow` adds hosts and keeps the rest.
+#[test]
+fn new_workspaces_are_closed_with_the_balanced_list() {
+    let d = start_env(&[("MSKSD_EGRESS_DEFAULT", "balanced".into())]);
+    let dir = d.dir.path();
+    let (k, r) = base_files(dir);
+    let post = |extra: &str| {
+        let name = format!("n{}", extra.len());
+        let body = format!(r#"{{"name":"{name}","kernel":"{k}","rootfs":"{r}","egress":true{extra}}}"#);
+        let (c, v) = api(dir, "POST", "/api/v1/workspaces", Some(&body));
+        assert_eq!(c, 201, "{v}");
+        (name, v)
+    };
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let (name, v) = post("");
+    assert_eq!(v["egress_mode"], "static", "{v}");
+    let list = v["egress_allowlist"].as_array().unwrap();
+    assert!(list.iter().any(|h| h == "api.anthropic.com") && list.iter().any(|h| h == "github.com"), "{v}");
+    let (ok, out, err) = msks(&url, None, None, &["egress", "allow", &name, "example.org"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("example.org") && out.contains("api.anthropic.com"), "{out}");
+    // Asking for a mode (or a list) is respected as given.
+    let (_, v) = post(r#","egress_mode":"allow""#);
+    assert_eq!(v["egress_mode"], "allow", "{v}");
+    let (_, v) = post(r#","egress_allowlist":["only.test"]"#);
+    assert_eq!(v["egress_allowlist"], serde_json::json!(["only.test"]), "{v}");
 }
 
 #[test]

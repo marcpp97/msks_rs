@@ -46,8 +46,13 @@ use crate::tls;
 pub const CA_CERT: &str = "interceptor-ca.crt";
 pub const CA_KEY: &str = "interceptor-ca.key";
 
-const MSG_DENIED: &str =
-    "msks: egress consent denied this destination; the request was not forwarded.\n";
+/// What the guest reads when its egress policy blocks a destination: what
+/// happened and the command (run on the host) that allows it.
+fn msg_denied(ws: &str, host: &str) -> String {
+    format!(
+        "msks: blocked: {host} is not allowed for this workspace; the request was not forwarded.\nTo allow it, run on the host:  msks egress allow {ws} {host}\n(all the blocked names: msks egress ls {ws} --decision denied)\n"
+    )
+}
 const MSG_LOCKED: &str = "msks: locked: no operator session within the unlock window; unlock the secret store from a client; the request was not forwarded.\n";
 const MSG_UNAVAILABLE: &str =
     "msks: the secret service is unavailable; the request was not forwarded.\n";
@@ -923,7 +928,8 @@ impl Interceptor {
     /// Egress consent for a destination named `host` on `port`.
     pub async fn gate(&self, ws: &str, host: &str, port: u16) -> bool {
         let pol = self.consent.policy(ws);
-        if !pol.gated() {
+        // The daemon's own probe is never an outside destination.
+        if !pol.gated() || host == PROBE_HOST {
             return true;
         }
         let rem = self.consent.remembered(ws, Some(host), port);
@@ -1116,7 +1122,7 @@ impl Interceptor {
         };
         if !allowed {
             decision("deny", "egress-policy");
-            return text(403, MSG_DENIED);
+            return text(403, &msg_denied(&ctx.ws, &host));
         }
         let (m, pth, q) = (
             parts.method.as_str(),
@@ -2233,7 +2239,7 @@ mod tests {
         let (dst, _rx) = upstream().await;
         let out = through(ic, dst).await;
         assert!(out.starts_with("HTTP/1.1 403"), "{out}");
-        assert!(out.contains("consent denied"));
+        assert!(out.contains("msks egress allow"), "the 403 says how to allow the host: {out}");
     }
 
     #[tokio::test]

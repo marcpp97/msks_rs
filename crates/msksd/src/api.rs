@@ -506,13 +506,33 @@ async fn create_workspace(
         (None, Some(rec)) => Some(rec.hash.clone()),
         _ => None,
     };
-    let mode = b.egress_mode.clone().unwrap_or_else(|| "allow".into());
+    // Neither mode nor list asked for: closed, with the balanced preset allowed
+    // (`MSKSD_EGRESS_DEFAULT=open` gives the original's open default).
+    let closed_by_default = b.egress_mode.is_none()
+        && b.egress_allowlist.is_none()
+        && st.server.egress_default != "open";
+    let mode = match (&b.egress_mode, closed_by_default) {
+        (Some(m), _) => m.clone(),
+        (None, true) => "static".into(),
+        (None, false) => "allow".into(),
+    };
     if !EGRESS_MODES.contains(&mode.as_str()) {
         return Err(bad(format!(
             "egress_mode must be one of {EGRESS_MODES:?}, got {mode:?}"
         )));
     }
-    let allowlist = parse_allowlist(b.egress_allowlist.as_deref().unwrap_or(&[])).map_err(bad)?;
+    let balanced: Vec<String>;
+    let requested: &[String] = if closed_by_default {
+        balanced = msks_core::egress::preset_hosts("balanced")
+            .unwrap_or_default()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        &balanced
+    } else {
+        b.egress_allowlist.as_deref().unwrap_or(&[])
+    };
+    let allowlist = parse_allowlist(requested).map_err(bad)?;
     let coverage = b.secret_coverage.clone().unwrap_or_else(|| "all".into());
     if !SECRET_COVERAGES.contains(&coverage.as_str()) {
         return Err(bad(format!(

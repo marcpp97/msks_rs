@@ -78,7 +78,7 @@ step "start msksd and import the image"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
 MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
 MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 \
-MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
+MSKSD_EGRESS_DEFAULT=open MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 100); do [ -S "$SOCK" ] && break; sleep 0.1; done

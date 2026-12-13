@@ -1485,6 +1485,13 @@ async fn run(mut cli: Cli) -> Result<()> {
                 Some(Value::Object(m)),
             )
             .await?;
+            if !cli.json && v["egress_mode"] == "static" && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                eprintln!(
+                    "network: closed except {} hosts (packages, GitHub, LLM APIs); more: msks egress allow {} <host>",
+                    v["egress_allowlist"].as_array().map_or(0, Vec::len),
+                    v["name"].as_str().unwrap_or("<workspace>")
+                );
+            }
             if !cli.json && tabular::color_on() {
                 println!("{}", tabular::pretty_info(&v));
                 return Ok(());

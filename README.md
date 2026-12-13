@@ -40,8 +40,9 @@ Agent sessions are kept by the guest agent itself (a pty that outlives the termi
 conversation, `msks agent ls` lists the sessions, `msks attach <name>` rejoins one
 (`--detach-keys`, default `C-\`). Host tools on demand (guest `git`, `docker`… run
 on the host under rules and an audit log): `msks host-tool allow|deny|ls|log`
-([docs/host-tools.md](docs/host-tools.md)). Opt-in allow-list presets:
-`msks policy preset [llm|packages|github|balanced]`.
+([docs/host-tools.md](docs/host-tools.md)). The network of a new workspace is closed except the `balanced` list; open it up with
+`msks egress allow <ws> <host>` or `msks policy preset NAME`
+([docs/networking-and-secrets.md](docs/networking-and-secrets.md)).
 
 Tab completes workspace, image and secret names (bash installed by `setup`;
 `msks completion zsh|fish` for the others). `msks doctor` exits 1 if something needed is missing and

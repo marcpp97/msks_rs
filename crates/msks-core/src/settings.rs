@@ -246,6 +246,10 @@ pub struct ServerSettings {
     pub db_path: PathBuf,
     pub state_dir: PathBuf,
     pub bootstrap_token: Option<String>,
+    /// What a new workspace gets when the request names neither an egress
+    /// mode nor an allow-list: `balanced` (closed, the `balanced` preset
+    /// allowed; the default) or `open` (everything allowed, like the original).
+    pub egress_default: String,
 }
 
 fn optional(env: &Env, name: &str) -> Option<String> {
@@ -287,6 +291,12 @@ impl ServerSettings {
             db_path: state_dir.join("msks.db"),
             state_dir,
             bootstrap_token,
+            egress_default: match env.get("MSKSD_EGRESS_DEFAULT").map(|v| v.trim().to_ascii_lowercase()) {
+                None => "balanced".into(),
+                Some(v) if v.is_empty() => "balanced".into(),
+                Some(v) if v == "balanced" || v == "open" => v,
+                Some(v) => return Err(format!("MSKSD_EGRESS_DEFAULT must be balanced or open, got {v:?}")),
+            },
         })
     }
 }

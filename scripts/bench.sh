@@ -119,7 +119,7 @@ run_one() {
   if [ "$kind" = rust ]; then export MSKSC_URL=unix://$SOCK; else export MSKSC_SOCKET=$SOCK; fi
   T=$(now)
   MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
-    MSKSD_BALLOON=$BALLOON MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=${EGRESS:-true} MSKSD_EGRESS_UPLINK=eth0 \
+    MSKSD_EGRESS_DEFAULT=open MSKSD_BALLOON=$BALLOON MSKSD_SHUTDOWN_TIMEOUT_S=60 MSKSD_EGRESS_ENABLED=${EGRESS:-true} MSKSD_EGRESS_UPLINK=eth0 \
     "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
   DP=$!
   for _ in $(seq 1 600); do [ -S "$SOCK" ] && break; sleep 0.1; done

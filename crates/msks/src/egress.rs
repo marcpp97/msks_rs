@@ -16,6 +16,13 @@ use crate::client::Client;
 pub enum EgressCmd {
     /// The workspace's mode, allow list and in-effect verdicts.
     Show { workspace: String },
+    /// Add hosts to the allow-list (keeps the rest): `msks egress allow WS
+    /// host [host…]`; `*.example.com` covers subdomains, `host:port` one port.
+    Allow {
+        workspace: String,
+        #[arg(required = true)]
+        hosts: Vec<String>,
+    },
     /// Switch the egress posture: allow, static or interactive.
     Mode {
         workspace: String,
@@ -68,8 +75,30 @@ fn path(w: &str, tail: &str) -> String {
     format!("/api/v1/workspaces/{w}/egress{tail}")
 }
 
+/// Add `hosts` to a workspace's allow-list and keep its mode.
+pub async fn allow_hosts(c: &Client, workspace: &str, hosts: &[String]) -> Result<Value> {
+    let cur = call(c, Method::GET, &path(workspace, ""), None).await?;
+    let mode = cur["mode"].as_str().unwrap_or("allow").to_string();
+    let mut list: Vec<String> = cur["allow_list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    for h in hosts {
+        if !list.contains(h) {
+            list.push(h.clone());
+        }
+    }
+    if mode == "allow" {
+        eprintln!("note: {workspace} is open (mode allow); the list applies after `msks egress mode {workspace} static`");
+    }
+    call(c, Method::PUT, &path(workspace, "/policy"), Some(json!({"mode": mode, "allow_list": list}))).await
+}
+
 pub async fn run(c: &Client, cmd: EgressCmd) -> Result<()> {
     let out = match cmd {
+        EgressCmd::Allow { workspace, hosts } => allow_hosts(c, &workspace, &hosts).await?,
         EgressCmd::Show { workspace } => call(c, Method::GET, &path(&workspace, ""), None).await?,
         EgressCmd::Mode {
             workspace,
