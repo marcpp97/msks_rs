@@ -74,10 +74,25 @@ cp -r /src/Cargo.toml /src/Cargo.lock /src/crates /src/rust-toolchain.toml "$WOR
 ( cd "$WORK" && cargo build -q -p msksd -p msks )
 BIN=$CARGO_TARGET_DIR/debug
 
+# virtiofsd >= 1.13 from trixie (Debian 12 ships 1.5), as real-vm-test.sh does;
+# after the build because it upgrades libc6. Needed by the share step.
+export PATH="$PATH:/usr/libexec"
+VFS_OK=0
+if ! virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
+  echo 'deb http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/trixie.list
+  printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' >/etc/apt/preferences.d/trixie
+  apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends -t trixie virtiofsd >"$WORK/vfs-apt.log" 2>&1 \
+    || { echo "could not install virtiofsd from trixie:"; tail -n 5 "$WORK/vfs-apt.log" 2>/dev/null; }
+fi
+if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
+  VFS_OK=1; echo "virtiofsd: $(virtiofsd --version 2>&1 | head -n1) sha256=$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)"
+fi
+
 step "start msksd and import the image"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
 MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
 MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 \
+MSKSD_VIRTIOFSD=$(command -v virtiofsd || echo /usr/libexec/virtiofsd) MSKSD_VIRTIOFSD_SANDBOX=chroot \
 MSKSD_EGRESS_DEFAULT=open MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
 DAEMON_PID=$!
@@ -205,7 +220,7 @@ AWK
   SAMP=$!
   echo "swaps before the load: $(sh_ 'cat /proc/swaps' 2>&1 | tr '\n' ';')"
   TH=$(now)
-  sh_ 'cd /tmp/hv && for i in 1 2 3; do (gcc -O2 -c big$i.c -o big$i.o 2>gcc$i.err; echo "gcc$i rc=$?") & done; wait; if [ -f big1.o ] && [ -f big2.o ] && [ -f big3.o ]; then gcc big1.o big2.o big3.o -o hv >link.err 2>&1; echo "link rc=$?"; head -n3 link.err; else echo "link skipped: an object is missing (a compile was killed)"; fi; ls -l hv | awk "{print \"binary \" \$5/1048576 \" MiB\"}"; grep -il "out of memory\|killed\|cc1.*internal" gcc*.err' || echo "memory-hungry load: a step FAILED (OOM?)"
+  sh_ 'cd /tmp/hv && for i in 1 2 3; do (gcc -O2 -c big$i.c -o big$i.o 2>gcc$i.err; echo "gcc$i rc=$?") & done; wait; if [ -f big1.o ] && [ -f big2.o ] && [ -f big3.o ]; then gcc big1.o big2.o big3.o -o hv >link.err 2>&1; echo "link rc=$?"; head -n3 link.err; else echo "link skipped: an object is missing (a compile was killed)"; fi; ls -l hv | awk "{print \"binary \" \$5/1048576 \" MiB\"}"; if grep -il "out of memory\|killed\|cc1.*internal" gcc*.err; then echo "compiler OOM evidence: yes"; else echo "compiler OOM evidence: none"; fi' || echo "memory-hungry load: the ssh call itself failed (agent died? timeout?)"
   kill "$SAMP" 2>/dev/null || true; wait "$SAMP" 2>/dev/null || true
   echo "PERF hungry-load-s=$(elapsed "$(now)" "$TH") (3 parallel gcc -O2 on ${GMEM} MiB guest, 1 vCPU)"
   echo "PERF hungry-min-MemAvailable-MiB=$(awk 'NF>=2 {m=$2; if (min==""||m<min) min=m} END{print int(min/1024)}' "$WORK/hv-mem.log") (of MemTotal $(awk 'NF>=2{print int($1/1024); exit}' "$WORK/hv-mem.log"))"
@@ -246,6 +261,7 @@ if sh_ 'test -x /etc/msks/idle-reclaim' >/dev/null 2>&1 && [ "${REAL_IMAGE_RECLA
 fi
 
 step "share mounted without systemd, owner of the files, login hosts resolve (second workspace)"
+if [ "$VFS_OK" != 1 ]; then echo "SKIPPED (NOT TESTED): no virtiofsd >= 1.13 in this container"; else
 SHARE=$WORK/share; mkdir -p "$SHARE"; echo from-host > "$SHARE/host.txt"
 msks create sharetest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" \
   --share "$SHARE:/workspace/share:rw" >/dev/null || fail "create with --share"
@@ -273,6 +289,7 @@ done
 sh2 'getent hosts example.org >/dev/null 2>&1 || nslookup example.org 2>&1 | tail -n +3 | grep -q "^Address"' && { echo "example.org resolved in a closed workspace"; bad=1; } || echo "closed: example.org does not resolve (expected)"
 msks stop sharetest >/dev/null; msks rm sharetest >/dev/null
 [ "$bad" = 0 ] || fail "login hosts do not resolve under balanced (or the closed workspace leaks)"
+fi
 
 step "template: mark the root disk, stop, save as a template (NOT yet run on KVM)"
 timeout 60 "$BIN/msks" ssh imgtest -l root -- 'echo tpl-marker > /etc/msks-tpl-marker; sync' || fail "template: cannot write the marker"

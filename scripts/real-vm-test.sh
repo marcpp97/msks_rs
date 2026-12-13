@@ -564,7 +564,8 @@ if [ "$SHARE_OK" = 1 ]; then
   if [ "$SSH_GUEST" = 1 ]; then
     msks host-tool shim real5 uname >/dev/null || fail "host-tool shim"
     timeout 30 "$BIN/msks" exec -w /mnt/share real5 /usr/local/bin/uname -n >"$WORK/ht.out" 2>"$WORK/ht.err" && fail "host-tool: uname ran without a rule"
-    grep -q "not allowed on the host" "$WORK/ht.err" || fail "host-tool: no refusal message: $(cat "$WORK/ht.err")"
+    ht_rc=$?
+    grep -q "not allowed on the host" "$WORK/ht.err" || fail "host-tool: no refusal message: rc=$ht_rc stderr=[$(cat "$WORK/ht.err")] stdout=[$(cat "$WORK/ht.out")] msksd: $(grep -i 'host.tool\|hostcall' "$WORK/msksd.log" | tail -n 5)"
     msks host-tool allow uname --any-args >/dev/null || fail "host-tool allow"
     timeout 30 "$BIN/msks" exec -w /mnt/share real5 /usr/local/bin/uname -n >"$WORK/ht.out" || fail "host-tool: the allowed call failed"
     [ "$(cat "$WORK/ht.out")" = "$(uname -n)" ] || fail "host-tool: answer is not the host's node name: $(cat "$WORK/ht.out")"
