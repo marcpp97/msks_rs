@@ -12,6 +12,7 @@ mod forward;
 mod gui;
 #[cfg(feature = "gui")]
 mod guiterm;
+mod host_tool;
 mod identity;
 mod mcp;
 mod policy;
@@ -385,6 +386,9 @@ enum Cmd {
     /// Egress consent: rules, posture, request trail, decider.
     #[command(subcommand)]
     Egress(egress::EgressCmd),
+    /// Host programs a workspace may run through a shim (git, gh…): allow, deny, ls, rm, log, shim.
+    #[command(subcommand, name = "host-tool")]
+    HostTool(host_tool::HostToolCmd),
     /// Runtime HTTP allow/deny rules, request check and decision log.
     #[command(subcommand)]
     Policy(policy::PolicyCmd),
@@ -1130,6 +1134,13 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Egress(ec) = cli.cmd {
         return egress::run(&c, ec).await;
     }
+    if let Cmd::HostTool(hc) = cli.cmd {
+        return match hc {
+            host_tool::HostToolCmd::Shim { workspace, tools } => host_tool::shim(&c, &workspace, &tools, false).await,
+            host_tool::HostToolCmd::Unshim { workspace, tools } => host_tool::shim(&c, &workspace, &tools, true).await,
+            other => host_tool::run(&c, other).await,
+        };
+    }
     if let Cmd::Policy(pc) = cli.cmd {
         return policy::run(&c, pc).await;
     }
@@ -1327,6 +1338,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         Cmd::Events { .. }
         | Cmd::Egress(_)
         | Cmd::Policy(_)
+        | Cmd::HostTool(_)
         | Cmd::Exec { .. }
         | Cmd::Cp { .. }
         | Cmd::Run { .. }

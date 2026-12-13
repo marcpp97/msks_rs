@@ -67,6 +67,7 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `attach [--detach-keys]` | — | ⏳ F4 (necesita la sesión persistente del agente en tmux) |
 | Agentes `cursor`, `kiro`, `droid`, `devin` en `run`/`agent` | instalador del proveedor (`curl … \| sh`) bajo demanda, como Node para codex; URLs sin verificar contra los instaladores reales | ◐ (F1b) |
 | Agente `docker-agent` | — | ⏳ (binario de Docker, sin canal de instalación abierto verificado) |
+| Herramientas del host bajo demanda (no existe en `sbx`) | `msks host-tool allow/deny/ls/rm/log/shim` (ver `docs/host-tools.md`) | ✔ (F3, extensión) |
 | `ttl`, `move`, `schedule`, `volume`, `login`, `setup ssh` | — | ✘ nube de Docker o sin ssh: no aplica |
 | `env create/exec/plan/rm/run` + `sbxenv.yaml` | `msks env …` + `msksenv.yaml` (nombre, agente, imagen, cpus, mem_mib, env, ports, setup) | ✔ |
 | `mcp add/ls/rm/status` | `msks mcp add/ls/rm/status`: lista local; al abrir un agente se registra con su CLI (claude `mcp add-json`, codex `mcp add`, gemini `mcp add`); sin `mcp auth` | ◐ (sin probar con los agentes reales) |

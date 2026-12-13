@@ -2876,3 +2876,73 @@ fn parity_template_prune_ls_quiet_and_format_yaml() {
     let (ok, _, err) = run(&["policy", "approval", "ls", "box"]);
     assert!(ok, "{err}");
 }
+
+#[test]
+fn parity_host_tool_call_over_the_workspace_socket() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shares");
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let fake = tmp.path().join("virtiofsd");
+    std::fs::write(&fake, "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'virtiofsd 1.13.0'; exit 0; }\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = start_env(&[
+        ("MSKSD_MOUNT_HOST_ROOTS", format!("[\"{}\"]", root.display())),
+        ("MSKSD_VIRTIOFSD", fake.display().to_string()),
+    ]);
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let (k, r) = base_files(dir);
+    let share = format!("{}:/mnt/data", root.join("data").display());
+    let (ok, out, err) = run(&["create", "ht", "--kernel", &k, "--rootfs", &r, "--share", &share]);
+    assert!(ok, "{err}");
+    let id = serde_json::from_str::<serde_json::Value>(&out).unwrap()["id"].as_str().unwrap().to_string();
+    let (ok, _, err) = run(&["start", "ht"]);
+    assert!(ok, "{err}");
+    let sock = dir.join("vms").join(&id).join("vsock.sock_1025");
+    let call = |argv: &[&str], cwd: &str| -> (String, i32) {
+        let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let ex = msks_agent_proto::Exec {
+            argv: argv.iter().map(|x| x.to_string()).collect(),
+            cwd: Some(cwd.into()),
+            ..Default::default()
+        };
+        s.write_all(&msks_agent_proto::Frame::json(msks_agent_proto::Kind::Exec, &ex).encode()).unwrap();
+        s.write_all(&msks_agent_proto::Frame::new(msks_agent_proto::Kind::Eof, Vec::new()).encode()).unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).unwrap();
+        let (mut out, mut code) = (String::new(), -1);
+        while let Ok(Some(f)) = msks_agent_proto::Frame::decode(&mut buf) {
+            match f.kind {
+                msks_agent_proto::Kind::Stdout | msks_agent_proto::Kind::Error => out += &String::from_utf8_lossy(&f.payload),
+                msks_agent_proto::Kind::Exit => code = f.parse::<msks_agent_proto::Exit>().unwrap().code,
+                _ => {}
+            }
+        }
+        (out, code)
+    };
+    // Default deny.
+    let (out, code) = call(&["echo", "hi"], "/mnt/data");
+    assert_eq!(code, 126, "{out}");
+    assert!(out.contains("not allowed"), "{out}");
+    // Allowed by rule: runs on the host.
+    let (ok, _, err) = run(&["host-tool", "allow", "echo", "--any-args"]);
+    assert!(ok, "{err}");
+    let (out, code) = call(&["echo", "from", "host"], "/mnt/data");
+    assert_eq!((out.as_str(), code), ("from host\n", 0));
+    // A directory the workspace does not share is refused.
+    let (_, code) = call(&["echo", "x"], "/etc");
+    assert_eq!(code, 126);
+    // The audit and rule listing.
+    let (ok, out, err) = run(&["host-tool", "log"]);
+    assert!(ok && out.contains("echo") && out.contains("deny") && out.contains("allow"), "{out} {err}");
+    let (ok, out, _) = run(&["host-tool", "ls"]);
+    assert!(ok && out.contains("echo"), "{out}");
+    let (ok, _, _) = run(&["host-tool", "rm", "1"]);
+    assert!(ok);
+    let (_, code) = call(&["echo", "again"], "/mnt/data");
+    assert_eq!(code, 126);
+    let _ = run(&["stop", "ht"]);
+}

@@ -551,6 +551,18 @@ if [ "$SHARE_OK" = 1 ]; then
   VFS_SB=${REAL_VM_VIRTIOFS_SANDBOX:-chroot}
   pgrep -af virtiofsd | grep -q -- "--sandbox $VFS_SB" || fail "virtiofs: virtiofsd was not running with --sandbox $VFS_SB: $(pgrep -af virtiofsd)"
   echo "ok: virtiofs share mounted in the guest and read the host file (virtiofsd --sandbox $VFS_SB)"
+  # host tool (F3; NOT yet run on KVM): `uname -n` in the guest runs on the host only once allowed,
+  # from a shared directory; the audit records both the refusal and the call.
+  if [ "$SSH_GUEST" = 1 ]; then
+    msks host-tool shim real5 uname >/dev/null || fail "host-tool shim"
+    timeout 30 "$BIN/msks" exec -w /mnt/share real5 /usr/local/bin/uname -n >"$WORK/ht.out" 2>"$WORK/ht.err" && fail "host-tool: uname ran without a rule"
+    grep -q "not allowed on the host" "$WORK/ht.err" || fail "host-tool: no refusal message: $(cat "$WORK/ht.err")"
+    msks host-tool allow uname --any-args >/dev/null || fail "host-tool allow"
+    timeout 30 "$BIN/msks" exec -w /mnt/share real5 /usr/local/bin/uname -n >"$WORK/ht.out" || fail "host-tool: the allowed call failed"
+    [ "$(cat "$WORK/ht.out")" = "$(uname -n)" ] || fail "host-tool: answer is not the host's node name: $(cat "$WORK/ht.out")"
+    msks host-tool log | grep -q uname || fail "host-tool: no audit line"
+    echo "ok: host tool refused by default, ran on the host once allowed, and was audited"
+  fi
 fi
 msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
