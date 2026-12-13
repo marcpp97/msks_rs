@@ -41,6 +41,9 @@ pub enum PolicyCmd {
         #[arg(short, long, default_value = "/")]
         path: String,
     },
+    /// Held requests of an interactive workspace (sbx policy approval): ls, respond, watch.
+    #[command(subcommand)]
+    Approval(ApprovalCmd),
     /// The latest decisions, newest first.
     Log {
         #[arg(short, long)]
@@ -50,8 +53,56 @@ pub enum PolicyCmd {
     },
 }
 
+#[derive(Subcommand)]
+pub enum ApprovalCmd {
+    /// Requests held for a decision (`--decision pending` is the default).
+    Ls {
+        workspace: String,
+        #[arg(long, default_value = "pending")]
+        decision: String,
+    },
+    /// Answer one held request: `--option allow|deny` (`--duration tilrestart|once|5m|15m|forever`).
+    Respond {
+        workspace: String,
+        request: String,
+        #[arg(long, value_parser = ["allow", "deny"])]
+        option: String,
+        #[arg(long, default_value = "tilrestart")]
+        duration: String,
+    },
+    /// Answer held requests interactively (= `msks egress watch`).
+    Watch { workspace: String },
+}
+
 pub async fn run(c: &Client, cmd: PolicyCmd) -> Result<()> {
     let out = match cmd {
+        PolicyCmd::Approval(a) => {
+            let e = match a {
+                ApprovalCmd::Ls { workspace, decision } => crate::egress::EgressCmd::Ls {
+                    workspace,
+                    decision: Some(decision),
+                    limit: 100,
+                },
+                ApprovalCmd::Respond {
+                    workspace,
+                    request,
+                    option,
+                    duration,
+                } => crate::egress::EgressCmd::Decide {
+                    workspace,
+                    request,
+                    decision: option,
+                    duration,
+                },
+                ApprovalCmd::Watch { workspace } => crate::egress::EgressCmd::Watch {
+                    workspace,
+                    auto: None,
+                    duration: "tilrestart".into(),
+                    count: None,
+                },
+            };
+            return crate::egress::run(c, e).await;
+        }
         PolicyCmd::Allow { rule, workspace } => add(c, "allow", rule, workspace).await?,
         PolicyCmd::Deny { rule, workspace } => add(c, "deny", rule, workspace).await?,
         PolicyCmd::Ls => {

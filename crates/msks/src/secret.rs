@@ -23,7 +23,7 @@ pub enum SecretCmd {
         name: String,
         /// Workspace by name or id (repeatable, commas split). Omitted:
         /// owner-wide.
-        #[arg(long = "workspace", value_delimiter = ',')]
+        #[arg(short = 's', long = "workspace", visible_alias = "sandbox", value_delimiter = ',')]
         workspace: Vec<String>,
         /// Allowed destination: exact host or `.suffix` (repeatable).
         #[arg(long = "dest", required = true)]
@@ -45,10 +45,19 @@ pub enum SecretCmd {
         service: String,
         #[arg(short = 't', long)]
         token: Option<String>,
-        #[arg(long = "workspace", value_delimiter = ',')]
+        #[arg(short = 's', long = "workspace", visible_alias = "sandbox", value_delimiter = ',')]
         workspace: Vec<String>,
         #[arg(long)]
         ttl: Option<u64>,
+    },
+    /// Mint a placeholder for every well-known service whose usual variable is set on
+    /// this host (sbx secret import). Values never reach the guest; it gets sentinels.
+    Import {
+        #[arg(short = 's', long = "workspace", visible_alias = "sandbox", value_delimiter = ',')]
+        workspace: Vec<String>,
+        /// Only list what would be imported.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List placeholders (no sentinels).
     Ls {
@@ -60,14 +69,14 @@ pub enum SecretCmd {
     Revoke {
         #[arg(long)]
         name: String,
-        #[arg(long = "workspace", value_delimiter = ',')]
+        #[arg(short = 's', long = "workspace", visible_alias = "sandbox", value_delimiter = ',')]
         workspace: Vec<String>,
     },
     /// Extend a placeholder's lifetime.
     Renew {
         #[arg(long)]
         name: String,
-        #[arg(long = "workspace", value_delimiter = ',')]
+        #[arg(short = 's', long = "workspace", visible_alias = "sandbox", value_delimiter = ',')]
         workspace: Vec<String>,
         #[arg(long)]
         ttl: u64,
@@ -98,6 +107,12 @@ fn label(row: &Value) -> String {
 }
 
 /// Destinations and host variable of a well-known service.
+/// Services `secret import` looks for in the host environment.
+const IMPORTABLE: &[&str] = &[
+    "anthropic", "openai", "github", "gemini", "openrouter", "mistral", "groq", "xai", "deepseek",
+    "cohere", "together", "npm",
+];
+
 pub fn preset(service: &str) -> Result<(Vec<&'static str>, &'static str)> {
     Ok(match service {
         "anthropic" => (vec!["api.anthropic.com"], "ANTHROPIC_API_KEY"),
@@ -257,6 +272,34 @@ pub async fn run(c: &Client, cmd: SecretCmd) -> Result<()> {
                 println!("minted {}/{service} for {}", label(&row), dests.join(", "));
                 println!("sentinel: {}", row["sentinel"].as_str().unwrap_or(""));
                 println!("export {var}=<sentinel> inside the guest");
+            }
+        }
+        SecretCmd::Import { workspace, dry_run } => {
+            let ids = resolve_ids(c, &workspace).await?;
+            let mut found = Vec::new();
+            for svc in IMPORTABLE {
+                let (dests, var) = preset(svc)?;
+                let Some(v) = std::env::var(var).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+                else {
+                    continue;
+                };
+                found.push(*svc);
+                if dry_run {
+                    continue;
+                }
+                let mut body = json!({"name": svc, "dests": dests, "value": v});
+                if !ids.is_empty() {
+                    body["workspaces"] = json!(ids);
+                }
+                call(c, Method::POST, "/api/v1/secrets", Some(body)).await?;
+            }
+            if crate::as_json() {
+                println!("{}", json!({"imported": !dry_run, "services": found}));
+            } else if found.is_empty() {
+                println!("no known credential variable is set on this host");
+            } else {
+                let verb = if dry_run { "would import" } else { "imported" };
+                println!("{verb}: {}", found.join(", "));
             }
         }
         SecretCmd::Ls { json } => {
