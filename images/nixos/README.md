@@ -12,6 +12,14 @@ msks create box --image nixos-base
 `<nixpkgs>` is the one evaluated (`nix-build images/nixos --arg pkgs 'import <other> {}'`
 for another).
 
+`nix-build images/nixos --arg dev true` builds `nixos-dev`: the same image plus
+`dev.nix` (shipped as `/etc/nixos/msks-dev.nix` and imported, so rebuilds keep
+it): Claude Code from nixpkgs (unfree, allowed by name only) as the image's
+agent (`/etc/msks/agent` = `claude`, for `msks agent`), gh, ripgrep, curl, jq,
+less, nano, strace, gcc, make, pkg-config. Unlike the Alpine `dev`, no Docker.
+Claude Code comes from the nixpkgs the image is built from and does not update
+itself; a newer one comes with a rebuild.
+
 What it has, compared with the Alpine images:
 
 - systemd; `msks-guestd` as the unit `msks-guestd` (vsock 1024), not restarted
@@ -33,4 +41,5 @@ What it has, compared with the Alpine images:
 - No `idle-reclaim` yet; no host-tool shims.
 
 Files: `default.nix` (the image and its archive), `module.nix` (the guest
-system), `guest-files.nix` (`msks-guestd` and `seed.sh` as one package).
+system), `dev.nix` (the `nixos-dev` layer), `guest-files.nix` (`msks-guestd`
+and `seed.sh` as one package).
