@@ -15,7 +15,7 @@ only for shared folders. These binaries are not part of this repository.
 
 Package dependencies (the `.deb` and rpm): `curl` and `ca-certificates` (setup
 downloads cloud-hypervisor with curl, checked against a pinned sha256),
-`openssh-client`, `rsync`, `nftables`, `iproute2`, an ISO tool and `qemu-utils`.
+`rsync`, `nftables`, `iproute2`, an ISO tool and `qemu-utils`.
 `qemu-utils` is the heavy one (apt pulls the qemu block drivers with it): it is
 kept on purpose, because the daemon uses `qemu-img` for qcow2 overlays with a
 backing image, resizing and conversion, and a native qcow2 writer is not worth
@@ -50,7 +50,7 @@ msks image import <archive>     # an archive or a URL with --sha256
 msks create <name>              # new workspace
 msks start <name>
 msks ls                         # list; also: info, stop, reset, rename, clone, resize, rm
-msks ssh <name>                 # ssh through the daemon (no open port needed)
+msks ssh <name>                 # a shell in the workspace (guest agent over vsock, no ssh)
 msks agent <name> [-a agent] [args]   # open the image's agent (dev: claude) or the one named with -a
 msks rsync -a src/ <name>:/dst  # rsync into a workspace
 msks console <name>             # serial console
@@ -79,21 +79,25 @@ the answer as JSON instead, the form for scripts: `msks --json create …`,
 also keep their own `--json`. `events` streams JSON lines either way. Set
 `COLUMNS` on a terminal to wrap long cells to that width.
 
-### `msks ssh` right after `start` (differs from the original)
+### Shells and commands: the guest agent, no ssh
 
-A new guest answers on port 22 a few seconds before its key is planted. sshd's
-`PerSourcePenalties` charges 5 s per failed authentication and drops the source
-after 15 s, and this client starts fast enough to hit that. So `msks ssh`:
+`msks ssh`, `exec`, `agent`, `run`, `cp` and `rsync` do not use ssh. Each image
+carries `msks-guestd`, which listens on a vsock port (cloud-hypervisor exposes
+the guest's vsock as `<state>/vms/<id>/vsock.sock`); `msksd` bridges it to the
+client over the `/workspaces/{id}/exec` websocket. No sshd, no keys, no
+`known_hosts`, no network needed, and nothing to wait for besides the agent
+itself (it starts in the first seconds of boot; the client waits up to 15 s on a
+running workspace).
 
-- waits until 3 s have passed since the last authentication failure for that
-  workspace, also between separate runs (a stamp in the cache dir), so running
-  it by hand several times in a row is safe;
-- retries a refused key up to 3 times, 3 s apart, printing `key refused … retrying`.
-  A key that is really wrong ends after about 9 s with ssh's error plus a message
-  saying so; it does not hang. `MSKSC_SSH_RETRIES=0` restores a single attempt.
-
-Only "Permission denied" counts: a refused connection, a timeout or a remote
-command's own failure is never retried. `msks rsync` is not paced.
+- `msks ssh <name>`: a login shell as `msks` (a terminal when stdin is one, with
+  resize). `msks ssh <name> -- cmd args` runs one command; `-l user`, `-t` and
+  `-T` are the only options kept (other ssh options are refused with a message).
+- `msks rsync -a src/ name:/dst` runs the system `rsync` with `msks __rsh` as
+  its remote shell (the guest needs `rsync`; `base` and `dev` have it).
+- Images of the original msks (Debian, cloud-init) carry no agent: they are not
+  reachable by the shell commands until one is added to them (deferred).
+- The `/ssh-key` endpoint and the key given to `create` remain for API
+  compatibility; the client does not use them to enter a workspace.
 
 ## Which paths the daemon opens (and which the client does)
 

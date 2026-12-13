@@ -74,9 +74,6 @@ echo "== guest agent"
 G=/src/.cache/guestd/msks-guestd
 [ -x "$G" ] || { echo "no guest agent at .cache/guestd/msks-guestd; run scripts/build-guestd.sh first" >&2; exit 1; }
 install -m 755 "$G" "$ROOT/usr/sbin/msks-guestd"
-sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/; s/^#\?PermitRootLogin.*/PermitRootLogin prohibit-password/' "$ROOT/etc/ssh/sshd_config"
-grep -q '^HostKey ' "$ROOT/etc/ssh/sshd_config" || echo 'HostKey /etc/ssh/ssh_host_ed25519_key' >> "$ROOT/etc/ssh/sshd_config"
-rm -f "$ROOT"/etc/ssh/ssh_host_*_key "$ROOT"/etc/ssh/ssh_host_*_key.pub
 # root has no password; only keys get in. The serial shell is the console.
 chroot "$ROOT" /bin/sh -c 'passwd -d root >/dev/null 2>&1 || true'
 # The seed plants keys for `msks` and installs into /home/msks (the contract).

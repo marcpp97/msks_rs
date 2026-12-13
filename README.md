@@ -20,8 +20,8 @@ An open-source alternative to Docker Sandboxes (`sbx`): each AI agent runs in it
 own microVM, behind a proxy that enforces network policy and injects credentials
 so the guest never holds the real keys. Needs a Linux host with KVM.
 
-Five commands from nothing to an agent working in a microVM (no ssh setup: msks uses your
-`~/.ssh/id_ed25519` / `id_rsa`, or makes its own key on first use):
+Five commands from nothing to an agent working in a microVM (no ssh anywhere: msks enters the guest through its own agent;
+your `~/.ssh/id_ed25519` / `id_rsa`, or a key msks makes on first use, only identifies you for `create` and secrets):
 
 ```
 packaging/install.sh                       # 1. build, install, create accounts, start the service

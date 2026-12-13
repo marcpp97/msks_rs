@@ -1,8 +1,6 @@
 alpine-baselayout
 busybox
 musl
-openssh-server
-openssh-sftp-server
 rsync
 shadow
 sudo
