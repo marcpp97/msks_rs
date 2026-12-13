@@ -483,43 +483,8 @@ fn decoded<'a, R: Read + 'a>(r: R) -> Result<Box<dyn Read + 'a>, ImageError> {
     })
 }
 
-/// The `zstd` tool's output as a reader (several times faster than the pure
-/// Rust decoder on large archives); killed and reaped when dropped.
-struct ZstdTool(std::process::Child, std::process::ChildStdout);
-
-impl Read for ZstdTool {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.1.read(buf)
-    }
-}
-
-impl Drop for ZstdTool {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Like `decoded` for a file: zstd archives go through the `zstd` binary when
-/// it is installed, else through the built-in decoder.
+/// Like `decoded` for a file (zstd goes through the built-in decoder).
 fn decoded_file<'a>(path: &Path) -> Result<Box<dyn Read + 'a>, ImageError> {
-    let mut f = fs::File::open(path)?;
-    let mut magic = [0u8; 4];
-    let n = f.read(&mut magic)?;
-    if n == 4 && magic == [0x28, 0xb5, 0x2f, 0xfd] {
-        let child = std::process::Command::new("zstd")
-            .args(["-dc", "-q", "--"])
-            .arg(path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if let Ok(mut c) = child
-            && let Some(out) = c.stdout.take()
-        {
-            return Ok(Box::new(ZstdTool(c, out)));
-        }
-    }
     decoded(fs::File::open(path)?)
 }
 
@@ -817,6 +782,18 @@ fn save_inner(
 
 #[cfg(test)]
 mod tests {
+    /// Timing only: `MSKS_ZSTD_BENCH=file.tar.zst cargo test -p msks-images zstd_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn zstd_bench() {
+        let Ok(f) = std::env::var("MSKS_ZSTD_BENCH") else {
+            return;
+        };
+        let t = std::time::Instant::now();
+        let mut r = super::decoded_file(std::path::Path::new(&f)).unwrap();
+        let n = std::io::copy(&mut r, &mut std::io::sink()).unwrap();
+        eprintln!("decoded {n} bytes in {:?}", t.elapsed());
+    }
     use super::*;
 
     /// A containerDisk archive: outer tar with manifest.json + a layer tar.

@@ -22,7 +22,7 @@ los comprueba y dice el paquete que falta (`crates/msksd/src/host.rs`).
 | `nft` | Reglas de red y de egress por workspace (tablas `nftables`) | Posible con netlink (`nf_tables`) pero enorme | Alto | Mantener. |
 | `ip` (iproute2) | Crear/borrar el tap, dirección, `link up`; y detectar la interfaz de salida (`ip route show default`) | Sí: ioctl `TUNSETIFF`/`TUNSETPERSIST`, `SIOCSIFADDR`, `SIOCSIFFLAGS`; la interfaz de salida está en `/proc/net/route` | Medio-bajo (unos 150 renglones con `libc`) | **Propuesta (pide tu OK).** Prioridad baja: iproute2 está en todas partes. |
 | `conntrack` | Borrar entradas de seguimiento al cambiar el egress | Posible con netlink | Medio | Mantener; ya es solo aviso. |
-| `zstd` | Atajo opcional para descomprimir `.tar.zst`; si falta, se usa `ruzstd` | Ya hay código propio (la crate `ruzstd`) | Ninguno | Opcional: no es requisito. Se podría quitar el atajo (comprobado: `msks-images/src/lib.rs`); más lento sin él (**sin medir**). |
+| `zstd` | **Quitado (13/12, OK del usuario).** Antes: atajo opcional para descomprimir `.tar.zst` | Hecho: solo el decodificador `ruzstd` | Más lento | Medido en release: imagen `dev` (1,34 GB descomprimida, 337 MB comprimida) 5,5 s con `ruzstd` frente a 1,7 s con `zstd` (≈3,2× más lento); `base` (157 MB) 0,56 s. Import único, no afecta al arranque |
 | `systemctl` | `msksd setup` instala y arranca el servicio; el cliente lo consulta en `doctor` | No (es el init del sistema) | — | Mantener; sin systemd, `setup` lo dice y se lanza `msksd serve` a mano. |
 | `useradd`, `groupadd`, `usermod` | Solo `msksd setup`: cuenta de servicio y grupo de acceso | Ya vienen con el sistema (shadow-utils) | — | Mantener. Los usa solo `setup`. |
 | `firewall-cmd` | Solo si está instalado: abre la zona para el tap en Fedora (`setup`, `--uninstall`) | No | — | Mantener, opcional. |
@@ -116,4 +116,4 @@ requisitos:
 4. `ip` → ioctl propios (con `/proc/net/route` para la interfaz de salida).
 5. `chrono` o `time`, una sola.
 6. Quitar `openssh-client` (y `sudo`) de la imagen `dev`.
-7. Quitar el atajo `zstd` del host.
+7. ~~Quitar el atajo `zstd` del host~~ — hecho (13/12).

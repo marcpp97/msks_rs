@@ -23,7 +23,7 @@ Section: admin
 Priority: optional
 Architecture: $ARCH
 Depends: qemu-utils, nftables, iproute2, procps, curl, ca-certificates, genisoimage | xorriso | mkisofs
-Recommends: virtiofsd, zstd
+Recommends: virtiofsd
 Maintainer: msks-rs contributors <noreply@example.invalid>
 Description: AI workspaces as cloud-hypervisor microVMs (Rust rewrite of msks)
  A daemon that runs development sandboxes for AI agents as microVMs, with a

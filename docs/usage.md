@@ -20,8 +20,8 @@ downloads cloud-hypervisor with curl, checked against a pinned sha256),
 kept on purpose, because the daemon uses `qemu-img` for qcow2 overlays with a
 backing image, resizing and conversion, and a native qcow2 writer is not worth
 the risk now. To keep the install small, install the `.deb` with
-`apt install ./msks_*.deb --no-install-recommends` (the Recommends are
-`virtiofsd` and `zstd`). Without systemd (a container) the postinst writes the
+`apt install ./msks_*.deb --no-install-recommends` (the Recommend is
+`virtiofsd`). Without systemd (a container) the postinst writes the
 unit but starts nothing and says so; run `msksd serve` by hand.
 
 ## Client
