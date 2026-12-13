@@ -21,4 +21,10 @@ for i in ours ref; do
   isoinfo -R -x /user-data -i $i.iso | md5sum
   isoinfo -J -x /meta-data -i $i.iso | md5sum
   isoinfo -x "/USER_DATA.;1" -i $i.iso | md5sum
+  # What the Alpine guests run (findfs LABEL=cidata): busybox volume_id, which
+  # needs a 0x11000-byte window and sees nothing on a shorter image.
+  echo "busybox: $(busybox blkid /w/$i.iso 2>&1 || true)"
 done' | tee "$d/out.txt"
+
+grep -q '^busybox: .*ours.iso: LABEL="cidata"' "$d/out.txt" || { echo "FAIL: busybox blkid does not see the label of our ISO" >&2; exit 1; }
+echo "ok: busybox sees the cidata label"

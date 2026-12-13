@@ -287,6 +287,9 @@ fn descriptor(
     d
 }
 
+/// Never smaller than this many sectors (300 KiB, as mkisofs pads).
+const MIN_SECTORS: usize = 150;
+
 /// Build the image in memory: `files` are `(name, contents)` in the root.
 pub fn build(volid: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     let at = Stamp::now();
@@ -296,6 +299,10 @@ pub fn build(volid: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
         extents.push((n.to_string(), next as u32, c.len() as u32));
         next += c.len().div_ceil(SECTOR).max(1);
     }
+    // Probers read a fixed window from the start of the disk: busybox's
+    // volume_id (findfs/blkid in the Alpine guests) reads 0x11000 bytes and
+    // sees no label on a shorter device. mkisofs pads to 150 sectors too.
+    next = next.max(MIN_SECTORS);
     let total = next as u32;
     let root = root_dir(Flavor::Plain, ROOT as u32, &extents, &at);
     let jroot = root_dir(Flavor::Joliet, JROOT as u32, &extents, &at);
@@ -340,6 +347,17 @@ pub fn write(path: &Path, volid: &str, files: &[(&str, &[u8])]) -> std::io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_images_are_padded_so_busybox_volume_id_sees_the_label() {
+        // busybox reads 0x11000 bytes from the device start and gives up on a
+        // shorter one; the seed disk is tiny, so the image must be padded.
+        let img = build("cidata", &[("user-data", b"x"), ("meta-data", b"y")]);
+        assert!(img.len() >= 0x11000 + 0x1000, "{}", img.len());
+        assert_eq!(img.len() % SECTOR, 0);
+        let vs = u32::from_le_bytes(img[PVD * SECTOR + 80..PVD * SECTOR + 84].try_into().unwrap());
+        assert_eq!(vs as usize * SECTOR, img.len());
+    }
 
     #[test]
     fn layout_is_well_formed() {
