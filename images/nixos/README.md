@@ -27,6 +27,9 @@ What it has, compared with the Alpine images:
   `sudo nixos-rebuild switch` in a workspace rebuilds it with whatever is added
   there. The cmdline boots the system profile, so a rebuild survives
   stop/start; the kernel stays the image's.
+- The interceptor CA joins the system trust bundle at the first rebuild in the
+  workspace (the seed's `/etc/profile.d` export is not read on NixOS); until
+  then HTTPS through a placeholder swap fails verification.
 - No `idle-reclaim` yet; no host-tool shims.
 
 Files: `default.nix` (the image and its archive), `module.nix` (the guest
