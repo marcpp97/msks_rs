@@ -46,6 +46,11 @@ const PROVIDER_DEFAULTS: &[(&str, &str)] = &[
     ("together_ai", "https://api.together.xyz/v1"),
     ("deepseek", "https://api.deepseek.com/v1"),
     ("fireworks_ai", "https://api.fireworks.ai/inference/v1"),
+    // Servers on the host itself (no key, plain HTTP): the daemon reaches them on loopback.
+    ("ollama", "http://127.0.0.1:11434/v1"),
+    ("llamacpp", "http://127.0.0.1:8080/v1"),
+    ("lm_studio", "http://127.0.0.1:1234/v1"),
+    ("vllm", "http://127.0.0.1:8000/v1"),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -683,6 +688,16 @@ where
     });
     sender.send_request(req).await.map_err(io::Error::other)
 }
+
+    #[test]
+    fn local_servers_default_to_loopback_without_a_key() {
+        let m = parse_models("ollama/llama3").unwrap();
+        assert_eq!(m[0].base, "http://127.0.0.1:11434/v1");
+        assert_eq!(m[0].model, "llama3");
+        assert!(m[0].key.is_empty());
+        let m = parse_models("llamacpp/qwen:http://10.0.0.5:9000/v1").unwrap();
+        assert_eq!(m[0].base, "http://10.0.0.5:9000/v1");
+    }
 
 #[cfg(test)]
 mod tests {

@@ -19,6 +19,14 @@ pub enum PolicyCmd {
         #[arg(short, long)]
         workspace: Option<String>,
     },
+    /// Allow-list presets (opt-in, nothing is applied by default): without a
+    /// name it lists them; with one it adds an allow rule per host.
+    Preset {
+        name: Option<String>,
+        /// Apply to one workspace only.
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
     /// Deny requests matching the rule (deny wins over allow).
     Deny {
         rule: String,
@@ -74,6 +82,58 @@ pub enum ApprovalCmd {
     Watch { workspace: String },
 }
 
+/// Hosts a coding agent usually needs, grouped (rules are `host`; `*.` covers subdomains).
+pub const PRESETS: &[(&str, &[&str])] = &[
+    (
+        "llm",
+        &[
+            "api.anthropic.com",
+            "api.openai.com",
+            "generativelanguage.googleapis.com",
+            "api.githubcopilot.com",
+            "api.mistral.ai",
+            "api.groq.com",
+            "api.deepseek.com",
+            "openrouter.ai",
+        ],
+    ),
+    (
+        "packages",
+        &[
+            "registry.npmjs.org",
+            "pypi.org",
+            "files.pythonhosted.org",
+            "crates.io",
+            "static.crates.io",
+            "index.crates.io",
+            "static.rust-lang.org",
+            "proxy.golang.org",
+            "sum.golang.org",
+            "rubygems.org",
+            "repo.maven.apache.org",
+            "dl-cdn.alpinelinux.org",
+        ],
+    ),
+    (
+        "github",
+        &[
+            "github.com",
+            "api.github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "codeload.github.com",
+        ],
+    ),
+];
+
+/// Hosts of the named preset; `balanced` is all of them.
+pub fn preset_hosts(name: &str) -> Option<Vec<&'static str>> {
+    if name == "balanced" {
+        return Some(PRESETS.iter().flat_map(|(_, h)| h.iter().copied()).collect());
+    }
+    PRESETS.iter().find(|(n, _)| *n == name).map(|(_, h)| h.to_vec())
+}
+
 pub async fn run(c: &Client, cmd: PolicyCmd) -> Result<()> {
     let out = match cmd {
         PolicyCmd::Approval(a) => {
@@ -102,6 +162,23 @@ pub async fn run(c: &Client, cmd: PolicyCmd) -> Result<()> {
                 },
             };
             return crate::egress::run(c, e).await;
+        }
+        PolicyCmd::Preset { name: None, .. } => {
+            let mut list: Vec<Value> = PRESETS
+                .iter()
+                .map(|(n, h)| json!({"preset": n, "hosts": h.join(" ")}))
+                .collect();
+            list.push(json!({"preset": "balanced", "hosts": "all of the above"}));
+            rows(json!({"presets": list}), "presets")
+        }
+        PolicyCmd::Preset { name: Some(n), workspace } => {
+            let hosts = preset_hosts(&n).ok_or_else(|| anyhow::anyhow!("unknown preset '{n}' (llm, packages, github, balanced)"))?;
+            let mut added = 0;
+            for h in &hosts {
+                add(c, "allow", (*h).to_string(), workspace.clone()).await?;
+                added += 1;
+            }
+            json!({"preset": n, "allowed": added})
         }
         PolicyCmd::Allow { rule, workspace } => add(c, "allow", rule, workspace).await?,
         PolicyCmd::Deny { rule, workspace } => add(c, "deny", rule, workspace).await?,
@@ -146,4 +223,15 @@ fn rows(v: Value, key: &str) -> Value {
         return v;
     }
     v.get(key).cloned().unwrap_or(v)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn presets_resolve_and_balanced_is_the_union() {
+        let all = super::preset_hosts("balanced").unwrap();
+        assert!(all.contains(&"api.anthropic.com") && all.contains(&"registry.npmjs.org") && all.contains(&"github.com"));
+        assert_eq!(super::preset_hosts("github").unwrap().len(), 5);
+        assert!(super::preset_hosts("nope").is_none());
+    }
 }

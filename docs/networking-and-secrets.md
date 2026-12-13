@@ -72,3 +72,17 @@ the real key and forwards to the configured upstream (Anthropic or an
 OpenAI-compatible service). If the request format differs from the
 upstream's, it is translated, including streaming. A per-entry `rpm` limit
 answers `429`. Embeddings on an Anthropic upstream answer `400`.
+
+## Allow-list presets and local LLM servers
+
+`msks policy preset` lists opt-in sets of hosts (`llm`, `packages`, `github`,
+`balanced` = all); `msks policy preset NAME [-w WS]` adds one allow rule per
+host. Nothing is applied by default. Once a rule names a host, only requests
+that match an allow rule reach it (see the rules above).
+
+Servers on the host itself work through the LLM proxy with the providers
+`ollama`, `llamacpp`, `lm_studio` and `vllm` (no key; the daemon connects to
+`127.0.0.1` on the usual port, or to the base URL you give):
+`MSKSD_LLM_MODELS=ollama/llama3` or `llamacpp/qwen:http://10.0.0.5:9000/v1`.
+The guest calls `http://host.msks:8770/v1/...` and never reaches the host's
+loopback directly. Checked only by unit tests, not against a real server.
