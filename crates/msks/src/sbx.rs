@@ -38,6 +38,57 @@ pub fn launch(a: &Agent) -> String {
     if ask || a.auto.is_empty() { a.command.to_string() } else { format!("{} {}", a.command, a.auto) }
 }
 
+/// What makes an agent pick up its last conversation (unverified for all but
+/// claude: taken from each CLI's documentation).
+pub fn resume_args(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "claude" | "opencode" | "copilot" => "--continue",
+        "codex" => "resume --last",
+        "gemini" => "--resume",
+        _ => return None,
+    })
+}
+
+/// `launch` that continues the last conversation when `cont`.
+pub fn launch_with(a: &Agent, cont: bool) -> String {
+    let base = launch(a);
+    match (cont, resume_args(a.name)) {
+        (true, Some(r)) => base.replacen(a.command, &format!("{} {r}", a.command), 1),
+        _ => base,
+    }
+}
+
+/// tmux session that holds the agent: it survives the ssh/agent connection.
+pub const SESSION: &str = "msks-agent";
+
+/// tmux's name for a key given docker-style (`ctrl-\`, `ctrl-q`) or tmux-style (`C-\`).
+pub fn tmux_key(k: &str) -> String {
+    match k.strip_prefix("ctrl-") {
+        Some(rest) => format!("C-{rest}"),
+        None => k.to_string(),
+    }
+}
+
+/// Run `inner` in the persistent agent session: create it, or attach to the
+/// one that is already running (then `inner` is not started again). Without
+/// tmux in the guest the agent runs directly, as before.
+pub fn in_session(inner: &str, detach_key: &str) -> String {
+    let key = quote(&tmux_key(detach_key));
+    format!(
+        r"if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {SESSION} sh -c {inner_q} \; set-option status off \; bind-key -n {key} detach-client; else {inner}; fi",
+        inner_q = quote(&format!("export IS_SANDBOX=1; {inner}")),
+        inner = inner,
+    )
+}
+
+/// Attach to the running agent session only (`msks attach`).
+pub fn attach_line(detach_key: &str) -> String {
+    format!(
+        "command -v tmux >/dev/null 2>&1 || {{ echo 'no tmux in this workspace: agent sessions need it' >&2; exit 1; }}; tmux has-session -t {SESSION} 2>/dev/null || {{ echo 'no agent session running; open one with msks agent' >&2; exit 1; }}; exec tmux attach-session -t {SESSION} \\; bind-key -n {} detach-client",
+        quote(&tmux_key(detach_key))
+    )
+}
+
 /// Guest user the agents run as: root by default (the microVM is the
 /// sandbox). `MSKSC_AGENT_USER=msks` runs them as the unprivileged user.
 pub fn ssh_agent_args(line: String) -> Vec<String> {
@@ -286,11 +337,11 @@ pub const AGENT_FILE: &str = "/etc/msks/agent";
 /// the image's environment, the home directory, then the agent named in
 /// `/etc/msks/agent`. Without that file (or with an unknown name) it prints a
 /// notice and exits: nothing is installed and no agent is guessed.
-pub fn agent_line(exports: &str) -> String {
+pub fn agent_line(exports: &str, cont: bool) -> String {
     let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, i = install_part(a), l = launch(a), m = crate::mcp::setup_line(a.name)));
+        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
     }
     s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s
@@ -298,6 +349,42 @@ pub fn agent_line(exports: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn syntax_ok(script: &str) -> bool {
+        std::process::Command::new("sh")
+            .args(["-n", "-c", script])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn continue_adds_each_agents_resume_flag() {
+        let c = super::agent("claude").unwrap();
+        assert_eq!(super::launch_with(c, false), super::launch(c));
+        assert!(super::launch_with(c, true).contains("claude --continue"));
+        let x = super::agent("codex").unwrap();
+        assert!(super::launch_with(x, true).contains("codex resume --last"));
+        assert!(super::agent_line("", true).contains("claude --continue"));
+        assert_eq!(super::resume_args("cursor"), None);
+    }
+
+    #[test]
+    fn tmux_key_accepts_docker_and_tmux_spelling() {
+        assert_eq!(super::tmux_key("ctrl-q"), "C-q");
+        assert_eq!(super::tmux_key("C-\\"), "C-\\");
+    }
+
+    #[test]
+    fn session_lines_are_valid_shell_and_name_the_session() {
+        let s = super::in_session(&super::agent_line("", false), "C-\\");
+        assert!(syntax_ok(&s), "{s}");
+        assert!(s.contains("new-session -A -s msks-agent") && s.contains("detach-client"), "{s}");
+        assert!(s.contains("else "), "falls back to running the agent directly: {s}");
+        let a = super::attach_line("ctrl-q");
+        assert!(syntax_ok(&a), "{a}");
+        assert!(a.contains("attach-session -t msks-agent") && a.contains("C-q"), "{a}");
+    }
+
     #[test]
     fn agents_run_as_root_with_is_sandbox() {
         let a = super::ssh_agent_args("echo hi".into());
@@ -307,7 +394,7 @@ mod tests {
 
     #[test]
     fn agent_line_follows_the_image_and_installs_only_what_it_names() {
-        let l = super::agent_line("export K=v; ");
+        let l = super::agent_line("export K=v; ", false);
         assert!(l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"), "{l}");
         assert!(l.contains("claude) command -v claude"));
         assert!(l.contains("exec claude --dangerously-skip-permissions;;"), "{l}");
@@ -440,6 +527,31 @@ fn env_from_args(files: &[String], specs: &[String]) -> Result<Vec<(String, Stri
     Ok(out)
 }
 
+/// `msks agent ls [ws]`: the agent sessions of the running workspaces.
+async fn list_sessions(c: &Client, only: Option<&str>) -> Result<Cmd> {
+    let rows = call(c, Method::GET, "/api/v1/workspaces", None).await?;
+    let mut out = Vec::new();
+    for w in rows.as_array().into_iter().flatten() {
+        let name = w["name"].as_str().or(w["id"].as_str()).unwrap_or("?");
+        if w["status"] != "running" || only.is_some_and(|o| o != name && Some(o) != w["id"].as_str()) {
+            continue;
+        }
+        let o = std::process::Command::new(std::env::current_exe()?)
+            .args(["--json", "exec", "-u", "root", name, "--", "tmux", "list-sessions", "-F", "#{session_name} #{session_attached} #{session_created}"])
+            .output()?;
+        // `--json exec` prints nothing special: the guest's stdout comes through as is.
+        for l in String::from_utf8_lossy(&o.stdout).lines() {
+            let mut p = l.split_whitespace();
+            if p.next() == Some(SESSION) {
+                let attached = p.next().is_some_and(|a| a != "0");
+                let created = p.next().and_then(|t| t.parse::<i64>().ok());
+                out.push(json!({"workspace": name, "session": SESSION, "attached": attached, "created": created}));
+            }
+        }
+    }
+    finish(&Value::Array(out))
+}
+
 fn finish(v: &Value) -> ! {
     let _ = crate::tabular::print(v, crate::as_json());
     std::process::exit(0)
@@ -454,7 +566,14 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let args = exec_ssh_args(user.as_deref(), workdir.as_deref(), &env, tty, &cmd);
             Ok(Cmd::Ssh { workspace, args })
         }
-        Cmd::Agent { workspace } => {
+        Cmd::Attach { workspace, detach_keys } => {
+            Ok(Cmd::Ssh { workspace, args: ssh_agent_args(attach_line(&detach_keys)) })
+        }
+        Cmd::Agent { workspace, target, cont, detach_keys } if workspace == "ls" => {
+            let _ = (cont, detach_keys);
+            list_sessions(c, target.as_deref()).await
+        }
+        Cmd::Agent { workspace, cont, detach_keys, .. } => {
             let id = call(c, Method::GET, &format!("/api/v1/workspaces/{workspace}"), None)
                 .await?["id"]
                 .as_str()
@@ -464,7 +583,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let exports = sentinel_exports(c, &id).await?;
             Ok(Cmd::Ssh {
                 workspace,
-                args: ssh_agent_args(agent_line(&exports)),
+                args: ssh_agent_args(in_session(&agent_line(&exports, cont), &detach_keys)),
             })
         }
         Cmd::Prune { dry_run, force, all } => {

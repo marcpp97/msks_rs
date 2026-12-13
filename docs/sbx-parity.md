@@ -64,7 +64,7 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `ls -q`, `--format table\|json\|yaml`, `diagnose --format github-issue` | `msks ls -q`; `--format` global (yaml/json); `msks diagnose --format github-issue` = `doctor` en un bloque Markdown con la versión | ✔ (F1b; sin ejecutar en un host real) |
 | `mcp inspect/load/unload` | `msks mcp inspect NAME`; `mcp load/unload <ws> [NAME]` registra o quita los servidores en el agente (`/etc/msks/agent`) de un workspace en marcha | ✔ (F1b; sin probar con los CLI reales) |
 | `mcp auth` | — | ⏳ (OAuth interactivo con navegador) |
-| `attach [--detach-keys]` | — | ⏳ F4 (necesita la sesión persistente del agente en tmux) |
+| `attach [--detach-keys]` | `msks attach <ws> [--detach-keys C-\\]` reengancha la sesión tmux `msks-agent`; `msks agent` la crea o reutiliza (`-c` continúa la última conversación); `msks agent ls` las lista | ✔ (F4; sin probar contra tmux real) |
 | Agentes `cursor`, `kiro`, `droid`, `devin` en `run`/`agent` | instalador del proveedor (`curl … \| sh`) bajo demanda, como Node para codex; URLs sin verificar contra los instaladores reales | ◐ (F1b) |
 | Agente `docker-agent` | — | ⏳ (binario de Docker, sin canal de instalación abierto verificado) |
 | Herramientas del host bajo demanda (no existe en `sbx`) | `msks host-tool allow/deny/ls/rm/log/shim` (ver `docs/host-tools.md`) | ✔ (F3, extensión) |

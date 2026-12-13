@@ -241,7 +241,28 @@ enum Cmd {
     /// session in its home. The image names its agent in `/etc/msks/agent`
     /// (the `dev` image: claude); without it nothing opens and nothing is
     /// installed. Use `msks ssh` for a plain shell.
-    Agent { workspace: String },
+    ///
+    /// The agent runs in a persistent session (tmux in the workspace): closing
+    /// the terminal leaves it running and the next `msks agent` reattaches.
+    /// `msks agent ls [ws]` lists the sessions; `-c` makes a new session
+    /// continue the agent's last conversation.
+    Agent {
+        workspace: String,
+        /// With `ls`: only this workspace.
+        target: Option<String>,
+        /// Continue the last conversation (claude --continue and the like).
+        #[arg(short = 'c', long = "continue")]
+        cont: bool,
+        /// Key that leaves the session running (tmux name, or `ctrl-x`).
+        #[arg(long, default_value = "C-\\")]
+        detach_keys: String,
+    },
+    /// Reattach to the agent session running in a workspace (sbx attach).
+    Attach {
+        workspace: String,
+        #[arg(long, default_value = "C-\\")]
+        detach_keys: String,
+    },
     /// Run a command in a workspace through its agent (sbx exec): `-w` directory, `-e`
     /// variables, `-u` login user, `-t` for a terminal.
     Exec {
@@ -1063,6 +1084,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             | Cmd::Run { .. }
             | Cmd::Prune { .. }
             | Cmd::Agent { .. }
+        | Cmd::Attach { .. }
     ) {
         cli.cmd = sbx::translate(&c, std::mem::replace(&mut cli.cmd, Cmd::Health)).await?;
     }
@@ -1349,6 +1371,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Forward { .. }
         | Cmd::Ssh { .. }
         | Cmd::Agent { .. }
+        | Cmd::Attach { .. }
         | Cmd::Home(_)
         | Cmd::Root(_)
         | Cmd::Workspace(_)

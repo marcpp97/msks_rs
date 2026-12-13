@@ -570,6 +570,21 @@ if [ "$SHARE_OK" = 1 ]; then
     echo "ok: host tool refused by default, ran on the host once allowed, and was audited"
   fi
 fi
+# -- agent session (F4; NOT yet run on KVM): a detached tmux session named msks-agent must be listed
+# by `msks agent ls`. Needs tmux in the image (alpine-dev has it); skipped otherwise.
+if [ "$SSH_GUEST" = 1 ]; then
+  gexec tmuxcheck "command -v tmux >/dev/null && echo has-tmux"
+  if echo "$OUT" | grep -q has-tmux; then
+    gexec tmuxnew "tmux new-session -d -s msks-agent 'sleep 300' && echo started"
+    echo "$OUT" | grep -q started || fail "agent session: tmux did not start: $OUT"
+    msks agent ls real5 | grep -q msks-agent || fail "agent session: msks agent ls does not list it"
+    gexec tmuxkill "tmux kill-session -t msks-agent; echo done"
+    msks agent ls real5 | grep -q msks-agent && fail "agent session: still listed after kill"
+    echo "ok: agent session listed by msks agent ls and gone after kill"
+  else
+    SKIPS="$SKIPS agent-session(no tmux)"
+  fi
+fi
 msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
 
