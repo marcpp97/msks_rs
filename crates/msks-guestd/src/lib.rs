@@ -3,6 +3,7 @@
 //! the real agent uses a vsock fd.
 
 pub mod hostcall;
+mod sessions;
 
 use msks_agent_proto::{Exec, Exit, Frame, Kind, Resize, SetTime, Signal};
 use std::ffi::{CStr, CString};
@@ -204,6 +205,7 @@ pub fn serve(conn: File) -> io::Result<()> {
             }
             return send(&out, Frame::exit(0));
         }
+        Kind::List => return sessions::list(&out),
         Kind::Exec => {}
         k => {
             send(&out, Frame::new(Kind::Error, format!("expected exec, got {k:?}")))?;
@@ -211,6 +213,13 @@ pub fn serve(conn: File) -> io::Result<()> {
         }
     }
     let e: Exec = first.parse().map_err(io::Error::other)?;
+    if e.session.is_some() {
+        if !e.tty {
+            send(&out, Frame::new(Kind::Error, "a session needs a terminal"))?;
+            return send(&out, Frame::exit(2));
+        }
+        return sessions::serve_session(e, rd, out);
+    }
     let (mut cmd, acct) = match build(&e) {
         Ok(x) => x,
         Err(err) => {
@@ -391,6 +400,94 @@ mod tests {
         let (_, _, code) = collect(&mut host);
         let _ = t.join();
         assert_eq!(code, 127);
+    }
+
+    fn collect_until(host: &mut UnixStream, want: &str) -> String {
+        let (mut got, mut buf) = (String::new(), vec![]);
+        while !got.contains(want) {
+            let mut chunk = [0u8; 4096];
+            let n = host.read(&mut chunk).unwrap();
+            assert!(n > 0, "closed while waiting for {want:?}; got {got:?}");
+            buf.extend_from_slice(&chunk[..n]);
+            while let Some(fr) = Frame::decode(&mut buf).unwrap() {
+                if fr.kind == Kind::Stdout {
+                    got.push_str(&String::from_utf8_lossy(&fr.payload));
+                }
+            }
+        }
+        got
+    }
+
+    fn open_session(name: &str, attach_only: bool) -> UnixStream {
+        let (f, mut host) = pair();
+        std::thread::spawn(move || serve(f));
+        let e = Exec {
+            argv: vec!["cat".into()],
+            tty: true,
+            rows: 24,
+            cols: 80,
+            session: Some(name.into()),
+            attach_only,
+            ..Default::default()
+        };
+        host.write_all(&Frame::json(Kind::Exec, &e).encode()).unwrap();
+        host
+    }
+
+    fn listed(name: &str) -> Option<bool> {
+        let (f, mut host) = pair();
+        std::thread::spawn(move || serve(f));
+        host.write_all(&Frame::new(Kind::List, "").encode()).unwrap();
+        let (so, _, _) = collect(&mut host);
+        let v: serde_json::Value = serde_json::from_slice(&so).unwrap();
+        v.as_array()?.iter().find(|r| r["name"] == name).map(|r| r["attached"].as_bool().unwrap())
+    }
+
+    #[test]
+    fn a_session_survives_the_connection_and_can_be_reattached() {
+        let mut a = open_session("t-reattach", false);
+        a.write_all(&Frame::new(Kind::Stdin, "one\n").encode()).unwrap();
+        collect_until(&mut a, "one");
+        assert_eq!(listed("t-reattach"), Some(true));
+        drop(a);
+        // The agent notices the close and marks it detached.
+        for _ in 0..100 {
+            if listed("t-reattach") == Some(false) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(listed("t-reattach"), Some(false), "still attached after the connection closed");
+        let mut b = open_session("t-reattach", true);
+        b.write_all(&Frame::new(Kind::Stdin, "two\n").encode()).unwrap();
+        collect_until(&mut b, "two");
+        // Ctrl-D ends `cat`: the session ends and is gone.
+        b.write_all(&Frame::new(Kind::Stdin, [4u8]).encode()).unwrap();
+        let (_, _, code) = collect(&mut b);
+        assert_eq!(code, 0);
+        assert_eq!(listed("t-reattach"), None);
+    }
+
+    #[test]
+    fn attaching_to_a_missing_session_fails_with_1() {
+        let mut h = open_session("t-missing", true);
+        let (_, _, code) = collect(&mut h);
+        assert_eq!(code, 1);
+        assert_eq!(listed("t-missing"), None);
+    }
+
+    #[test]
+    fn a_second_terminal_takes_the_session_over() {
+        let mut a = open_session("t-takeover", false);
+        a.write_all(&Frame::new(Kind::Stdin, "x\n").encode()).unwrap();
+        collect_until(&mut a, "x");
+        let mut b = open_session("t-takeover", true);
+        let (_, _, code) = collect(&mut a);
+        assert_eq!(code, 0, "the first terminal is told and closed");
+        b.write_all(&Frame::new(Kind::Stdin, "y\n").encode()).unwrap();
+        collect_until(&mut b, "y");
+        b.write_all(&Frame::new(Kind::Stdin, [4u8]).encode()).unwrap();
+        collect(&mut b);
     }
 
     #[test]

@@ -35,6 +35,8 @@ pub enum Kind {
     Error = 9,
     /// Host → guest: set the wall clock (`{"epoch": secs}`).
     SetTime = 10,
+    /// Host → guest: list the persistent sessions (`Stdout` JSON, then `Exit`).
+    List = 11,
 }
 
 impl Kind {
@@ -50,6 +52,7 @@ impl Kind {
             8 => Kind::Eof,
             9 => Kind::Error,
             10 => Kind::SetTime,
+            11 => Kind::List,
             _ => return None,
         })
     }
@@ -139,6 +142,13 @@ pub struct Exec {
     pub rows: u16,
     #[serde(default)]
     pub cols: u16,
+    /// With `tty`: run in (or reattach to) the persistent session of this
+    /// name. The pty outlives the connection; closing it only detaches.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// With `session`: never create, fail if there is no such session.
+    #[serde(default)]
+    pub attach_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
