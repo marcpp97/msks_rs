@@ -15,6 +15,7 @@ mod policy;
 mod sbx;
 mod secret;
 mod session;
+mod settings;
 mod cp;
 mod sshsessions;
 mod tabular;
@@ -91,6 +92,11 @@ enum ProxyCmd {
         #[arg(long)]
         label: Option<String>,
     },
+    /// sbx syntax: publish a guest port on the host,
+    /// `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/tcp]` (host port defaults to the sandbox port).
+    Publish { workspace: String, spec: String },
+    /// Undo `publish`: `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/tcp]`.
+    Unpublish { workspace: String, spec: String },
     /// List proxies (of one workspace, or all).
     Ls { workspace: Option<String> },
     /// Remove a proxy by its id.
@@ -106,6 +112,24 @@ fn spec_port(raw: &str, flag: &str) -> Result<u16> {
         bail!("port {p} is out of range (1-65535)");
     }
     Ok(p as u16)
+}
+
+/// sbx's `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]` as `(bind, host port, sandbox port)`.
+fn parse_publish(raw: &str) -> Result<(Option<String>, u16, u16)> {
+    let (spec, proto) = raw.split_once('/').unwrap_or((raw, "tcp"));
+    if !matches!(proto, "tcp" | "tcp4") {
+        bail!("only tcp ports can be published (got /{proto})");
+    }
+    let (lead, rest) = split_leading_host(spec, "p")?;
+    let f: Vec<&str> = rest.split(':').collect();
+    let (bind, host, sb) = match (lead, f.as_slice()) {
+        (None, [sb]) => (None, *sb, *sb),
+        (None, [h, sb]) => (None, *h, *sb),
+        (None, [ip, h, sb]) => (Some(ip.to_string()), *h, *sb),
+        (Some(ip), [h, sb]) => (Some(ip.to_string()), *h, *sb),
+        _ => bail!("publish wants [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/tcp], got {raw:?}"),
+    };
+    Ok((bind, spec_port(host, "p")?, spec_port(sb, "p")?))
 }
 
 /// A leading `[bracketed]` IPv6 host and the spec after its colon, or
@@ -340,6 +364,9 @@ enum Cmd {
     /// Runtime HTTP allow/deny rules, request check and decision log.
     #[command(subcommand)]
     Policy(policy::PolicyCmd),
+    /// Client preferences (sbx settings): get, ls, set, unset.
+    #[command(subcommand)]
+    Settings(settings::SettingsCmd),
     /// Stream the daemon's event frames, one JSON line each.
     Events {
         /// Stop after this many frames.
@@ -1001,6 +1028,26 @@ async fn run(mut cli: Cli) -> Result<()> {
                 };
                 call(&c, Method::POST, &ws(&workspace, "/proxies"), Some(body)).await?
             }
+            ProxyCmd::Publish { workspace, spec } => {
+                let (bind, host, sb) = parse_publish(&spec)?;
+                let mut body = json!({"direction": "forward", "listen_port": host, "target_port": sb, "label": "publish"});
+                if let Some(b) = bind {
+                    body["listen_host"] = json!(b);
+                }
+                call(&c, Method::POST, &ws(&workspace, "/proxies"), Some(body)).await?
+            }
+            ProxyCmd::Unpublish { workspace, spec } => {
+                let (_, host, sb) = parse_publish(&spec)?;
+                let rows = call(&c, Method::GET, &ws(&workspace, "/proxies"), None).await?;
+                let id = rows
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r["direction"] == "forward" && r["listen_port"] == host && r["target_port"] == sb)
+                    .and_then(|r| r["id"].as_i64())
+                    .ok_or_else(|| anyhow::anyhow!("no published port {host}:{sb} on {workspace}"))?;
+                call(&c, Method::DELETE, &ws(&workspace, &format!("/proxies/{id}")), None).await?
+            }
             ProxyCmd::Ls { workspace } => {
                 let v = match workspace {
                     Some(w) => call(&c, Method::GET, &ws(&w, "/proxies"), None).await?,
@@ -1082,6 +1129,11 @@ async fn run(mut cli: Cli) -> Result<()> {
         )?;
         println!("{}", entry.display());
         return Ok(());
+    }
+    if let Cmd::Settings(_) = &cli.cmd
+        && let Cmd::Settings(sc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return settings::run(sc, as_json());
     }
     if let Cmd::Doctor { args } = &cli.cmd {
         let exe = std::env::current_exe()?;
@@ -1205,6 +1257,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Root(_)
         | Cmd::Workspace(_)
         | Cmd::Doctor { .. }
+        | Cmd::Settings(_)
         | Cmd::Uninstall { .. }
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
@@ -1658,6 +1711,7 @@ fn main() {
         eprintln!("msks: {e:#}");
         std::process::exit(1);
     }
+    settings::apply();
     // iced owns the main thread and brings its own tokio runtime, so the
     // GUI runs before (not inside) ours.
     #[cfg(feature = "gui")]
@@ -2025,4 +2079,19 @@ _msks_dyn() {{
 complete -F _msks_dyn -o bashdefault -o default msks
 "#
     )
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::parse_publish;
+    #[test]
+    fn publish_follows_the_sbx_forms() {
+        assert_eq!(parse_publish("8080").unwrap(), (None, 8080, 8080));
+        assert_eq!(parse_publish("9000:8080/tcp").unwrap(), (None, 9000, 8080));
+        assert_eq!(parse_publish("127.0.0.1:9000:8080").unwrap(), (Some("127.0.0.1".into()), 9000, 8080));
+        assert_eq!(parse_publish("[::1]:9000:8080").unwrap(), (Some("::1".into()), 9000, 8080));
+        assert!(parse_publish("8080/udp").is_err());
+        assert!(parse_publish("a:b:c:d").is_err());
+        assert!(parse_publish("0").is_err());
+    }
 }
