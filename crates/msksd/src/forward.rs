@@ -135,6 +135,34 @@ pub async fn console_ws(
     })
 }
 
+/// msks-rs extension: a command in the guest, through the guest agent over
+/// vsock. The websocket carries `msks-agent-proto` frames as binary messages;
+/// the daemon only forwards bytes (the client frames and parses). Close codes
+/// as `console_ws`, 4501 when the agent is unreachable.
+pub async fn exec_ws(
+    State(st): State<Arc<AppState>>,
+    caller: Result<Caller, ApiError>,
+    Path(reference): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |mut socket| async move {
+        let Ok(caller) = caller else {
+            return close_with(socket, 4401, "unauthorized").await;
+        };
+        let Ok(w) = workspace_or_404(&st, reference, caller.viewer()).await else {
+            return close_with(socket, 4404, "no such workspace").await;
+        };
+        let stream = match st.driver.agent(&w.id).await {
+            Ok(s) => s,
+            Err(e) => return close_with(socket, 4501, &e.to_string()).await,
+        };
+        let ended = pump(&mut socket, stream, &CancellationToken::new()).await;
+        if ended == Ended::Stream {
+            close_with(socket, 1000, "").await;
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

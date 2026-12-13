@@ -10,7 +10,12 @@ use tokio::net::UnixStream;
 pub const GUEST_CID: u32 = 3;
 
 pub async fn connect(socket: &Path, port: u32) -> std::io::Result<UnixStream> {
-    let s = UnixStream::connect(socket).await?;
+    let s = UnixStream::connect(socket).await.map_err(|e| {
+        std::io::Error::new(
+            e.kind(),
+            format!("guest agent not reachable (is the workspace running?): {e}"),
+        )
+    })?;
     let (rd, mut wr) = s.into_split();
     wr.write_all(format!("CONNECT {port}\n").as_bytes()).await?;
     // Read the answer a byte at a time through a BufReader that we then

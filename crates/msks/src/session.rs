@@ -1,0 +1,272 @@
+//! A command or shell in a guest through the daemon's `exec` websocket and the
+//! guest agent (no ssh). `msks ssh`/`exec`/`agent`/`run` all come here.
+
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use msks_agent_proto::{Exec, Frame, Kind, Resize, SetTime};
+use std::io::IsTerminal;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::client::Client;
+
+/// The account the guest images give the user.
+pub const DEFAULT_USER: &str = "msks";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Opts {
+    pub user: Option<String>,
+    /// `-t` / `-T`; `None`: a terminal when stdin is one and no command.
+    pub tty: Option<bool>,
+    pub command: Vec<String>,
+}
+
+/// The arguments `msks ssh <workspace>` takes: `-l user`, `-t`, `-T`, then
+/// the command (after an optional `--`). Anything else was ssh's and is
+/// refused: there is no ssh any more.
+pub fn parse(args: &[String]) -> Result<Opts> {
+    let mut o = Opts::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" => {
+                o.command = args[i + 1..].to_vec();
+                return Ok(o);
+            }
+            "-l" => {
+                i += 1;
+                o.user = Some(args.get(i).context("-l needs a user name")?.clone());
+            }
+            "-t" | "-tt" => o.tty = Some(true),
+            "-T" => o.tty = Some(false),
+            a if a.starts_with('-') && a.len() > 1 => {
+                bail!("{a}: ssh options are not supported (msks no longer uses ssh); use `-l user`, `-t`, `-T`")
+            }
+            _ => {
+                o.command = args[i..].to_vec();
+                return Ok(o);
+            }
+        }
+        i += 1;
+    }
+    Ok(o)
+}
+
+/// What the agent runs: no command → the user's login shell; a command is
+/// one shell line (like ssh, which joins its words with spaces).
+pub fn exec_for(o: &Opts, tty: bool, rows: u16, cols: u16) -> Exec {
+    let argv = if o.command.is_empty() {
+        vec![]
+    } else {
+        vec!["sh".into(), "-lc".into(), o.command.join(" ")]
+    };
+    let env = if tty {
+        std::env::var("TERM").ok().map(|t| ("TERM".to_string(), t)).into_iter().collect()
+    } else {
+        vec![]
+    };
+    Exec {
+        argv,
+        env,
+        cwd: None,
+        user: Some(o.user.clone().unwrap_or_else(|| DEFAULT_USER.into())),
+        tty,
+        rows,
+        cols,
+    }
+}
+
+fn term_size() -> (u16, u16) {
+    let out = std::process::Command::new("stty")
+        .arg("size")
+        .stdin(std::process::Stdio::inherit())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    out.and_then(|s| {
+        let mut it = s.split_whitespace().filter_map(|n| n.parse::<u16>().ok());
+        Some((it.next()?, it.next()?))
+    })
+    .unwrap_or((24, 80))
+}
+
+/// Run it; the exit status of the command (128+signal if it was killed).
+pub async fn run(c: &Client, workspace: &str, o: &Opts) -> Result<i32> {
+    let interactive = std::io::stdin().is_terminal();
+    let tty = o.tty.unwrap_or(o.command.is_empty() && interactive);
+    let (rows, cols) = if tty && interactive { term_size() } else { (24, 80) };
+    let exec = exec_for(o, tty, rows, cols);
+    // Raw mode only if there is a real terminal on stdin.
+    let raw = (tty && interactive).then(crate::forward::RawTty::enter);
+    let r = drive_waiting(c, workspace, exec, true, tty && interactive).await;
+    drop(raw);
+    r
+}
+
+/// A command whose output is discarded; true if it exited 0.
+pub async fn quiet(c: &Client, workspace: &str, script: &str) -> bool {
+    let exec = Exec {
+        argv: vec!["sh".into(), "-c".into(), script.into()],
+        user: Some("root".into()),
+        ..Default::default()
+    };
+    matches!(drive_waiting(c, workspace, exec, false, false).await, Ok(0))
+}
+
+/// Set the guest's wall clock to ours (after a resume).
+pub async fn set_clock(c: &Client, workspace: &str) -> bool {
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let Ok(ws) = c.websocket(&format!("/api/v1/workspaces/{workspace}/exec")).await else {
+        return false;
+    };
+    let (mut tx, mut rx) = ws.split();
+    if tx.send(Message::Binary(Frame::json(Kind::SetTime, &SetTime { epoch }).encode().into())).await.is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    while let Some(Ok(m)) = rx.next().await {
+        if let Message::Binary(b) = m {
+            buf.extend_from_slice(&b);
+            while let Ok(Some(f)) = Frame::decode(&mut buf) {
+                if f.kind == Kind::Exit {
+                    return f.parse::<msks_agent_proto::Exit>().is_ok_and(|e| e.code == 0);
+                }
+            }
+        }
+    }
+    false
+}
+
+async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize: bool) -> Result<i32> {
+    let ws = c.websocket(&format!("/api/v1/workspaces/{workspace}/exec")).await?;
+    let (mut tx, mut rx) = ws.split();
+    tx.send(Message::Binary(Frame::json(Kind::Exec, &exec).encode().into())).await?;
+
+    let up = async {
+        if !forward_io {
+            let _ = tx.send(Message::Binary(Frame::new(Kind::Eof, "").encode().into())).await;
+            return anyhow::Ok(());
+        }
+        let mut inp = tokio::io::stdin();
+        let mut winch = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
+        let mut buf = [0u8; 8192];
+        loop {
+            tokio::select! {
+                n = inp.read(&mut buf) => {
+                    let n = n?;
+                    if n == 0 {
+                        tx.send(Message::Binary(Frame::new(Kind::Eof, "").encode().into())).await?;
+                        // Keep waiting for the command's output and exit.
+                        std::future::pending::<()>().await;
+                    }
+                    tx.send(Message::Binary(Frame::new(Kind::Stdin, &buf[..n]).encode().into())).await?;
+                }
+                _ = winch.recv(), if resize => {
+                    let (rows, cols) = term_size();
+                    tx.send(Message::Binary(Frame::json(Kind::Resize, &Resize { rows, cols }).encode().into())).await?;
+                }
+            }
+        }
+    };
+    let down = async {
+        let (mut out, mut err) = (tokio::io::stdout(), tokio::io::stderr());
+        let mut buf = Vec::new();
+        while let Some(m) = rx.next().await {
+            match m? {
+                Message::Binary(b) => {
+                    buf.extend_from_slice(&b);
+                    while let Some(f) = Frame::decode(&mut buf).map_err(|e| anyhow::anyhow!("{e}"))? {
+                        match f.kind {
+                            Kind::Stdout if forward_io => {
+                                out.write_all(&f.payload).await?;
+                                out.flush().await?;
+                            }
+                            Kind::Stderr if forward_io => {
+                                err.write_all(&f.payload).await?;
+                                err.flush().await?;
+                            }
+                            Kind::Error => eprintln!("msks: {}", String::from_utf8_lossy(&f.payload)),
+                            Kind::Exit => return Ok(f.parse::<msks_agent_proto::Exit>()?.code),
+                            _ => {}
+                        }
+                    }
+                }
+                Message::Close(Some(f)) if u16::from(f.code) >= 4000 => {
+                    bail!("{}", f.reason)
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        bail!("the guest agent closed the connection before the command ended")
+    };
+    tokio::pin!(up, down);
+    tokio::select! {
+        r = &mut down => r,
+        _ = &mut up => down.await
+    }
+}
+
+
+/// How long a fresh guest gets to start its agent before we give up.
+const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `drive`, retrying while a *running* guest has not started its agent yet.
+/// The daemon refuses before the command exists, so retrying repeats nothing;
+/// a stopped workspace fails at once.
+async fn drive_waiting(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize: bool) -> Result<i32> {
+    let deadline = std::time::Instant::now() + AGENT_WAIT;
+    loop {
+        match drive(c, workspace, exec.clone(), forward_io, resize).await {
+            Err(e) if e.to_string().contains("guest agent") && std::time::Instant::now() < deadline => {
+                let running = c
+                    .request(hyper::Method::GET, &format!("/api/v1/workspaces/{workspace}"), None)
+                    .await
+                    .is_ok_and(|(s, v)| s < 400 && v["status"] == "running");
+                if !running {
+                    return Err(e);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_the_few_options_that_remain() {
+        assert_eq!(parse(&v(&[])).unwrap(), Opts::default());
+        let o = parse(&v(&["-l", "root", "-t", "ls", "-l"])).unwrap();
+        assert_eq!((o.user.as_deref(), o.tty, o.command), (Some("root"), Some(true), v(&["ls", "-l"])));
+        let o = parse(&v(&["-T", "--", "-weird", "x"])).unwrap();
+        assert_eq!((o.tty, o.command), (Some(false), v(&["-weird", "x"])));
+    }
+
+    #[test]
+    fn ssh_only_options_are_refused_with_a_reason() {
+        let e = parse(&v(&["-A", "ls"])).unwrap_err().to_string();
+        assert!(e.contains("no longer uses ssh"), "{e}");
+        assert!(parse(&v(&["-l"])).is_err());
+    }
+
+    #[test]
+    fn a_command_is_one_login_shell_line_and_no_command_is_the_shell() {
+        let o = Opts { command: v(&["echo", "hi"]), ..Default::default() };
+        let e = exec_for(&o, false, 24, 80);
+        assert_eq!(e.argv, v(&["sh", "-lc", "echo hi"]));
+        assert_eq!(e.user.as_deref(), Some("msks"));
+        assert!(exec_for(&Opts::default(), true, 30, 100).argv.is_empty());
+    }
+}

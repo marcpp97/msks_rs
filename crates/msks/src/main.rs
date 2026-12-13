@@ -14,6 +14,7 @@ mod identity;
 mod policy;
 mod sbx;
 mod secret;
+mod session;
 mod ssh;
 mod sshpace;
 mod sshsessions;
@@ -761,38 +762,10 @@ async fn volume(c: &Client, kind: &str, vc: &VolCmd) -> Result<()> {
     Ok(())
 }
 
-/// Run one shell command in the guest over ssh, quietly (best effort).
-async fn guest_sh(id: &ssh::Identity, exe: &str, cmd: String) -> bool {
-    let args: Vec<String> = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-        .iter()
-        .map(|s| s.to_string())
-        .chain([cmd])
-        .collect();
-    let Ok(argv) = ssh::ssh_argv(id, exe, OWNER.get().map(|s| s.as_str()), &args) else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || {
-        std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
-    .await
-    .unwrap_or(false)
-}
-
 /// After a resume the guest clock lags by the time it was suspended: set it
-/// from the host once (best effort; root or the guest's passwordless sudo).
-async fn fix_guest_clock(c: &Client, workspace: &str, id: &ssh::Identity, exe: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let cmd = format!("date -s @{now} >/dev/null 2>&1 || sudo -n date -s @{now} >/dev/null");
-    if guest_sh(id, exe, cmd).await {
+/// from the host once (best effort) and tell the daemon.
+async fn fix_guest_clock(c: &Client, workspace: &str) {
+    if session::set_clock(c, workspace).await {
         let _ = call(
             c,
             Method::POST,
@@ -807,14 +780,7 @@ async fn fix_guest_clock(c: &Client, workspace: &str, id: &ssh::Identity, exe: &
 /// go back to the host through free-page reporting and the snapshot's memory
 /// file is mostly holes. Best effort; waits a moment for the reporting.
 async fn trim_guest(c: &Client, workspace: &str) {
-    let Ok(row) = call(c, Method::GET, &format!("/api/v1/workspaces/{workspace}/ssh-key"), None).await else {
-        return;
-    };
-    let (Ok(id), Ok(exe)) = (ssh::Identity::from_row(&row), std::env::current_exe()) else {
-        return;
-    };
-    let cmd = "sync; echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null".to_string();
-    if guest_sh(&id, &exe.to_string_lossy(), cmd).await {
+    if session::quiet(c, workspace, "sync; echo 3 >/proc/sys/vm/drop_caches").await {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
 }
@@ -1169,27 +1135,18 @@ async fn run(mut cli: Cli) -> Result<()> {
         return volume(&c, kind, vc).await;
     }
     if let Cmd::Ssh { workspace, args } = &cli.cmd {
-        let row = call(&c, Method::GET, &ws(workspace, "/ssh-key"), None).await?;
-        let id = ssh::Identity::from_row(&row)?;
-        let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+        let opts = session::parse(args)?;
+        let row = call(&c, Method::GET, &ws(workspace, ""), None).await?;
+        let id = row["id"].as_str().unwrap_or(workspace).to_string();
         let clock = call(&c, Method::GET, &ws(workspace, "/clock-synced"), None).await;
         if clock.is_ok_and(|v| v["stale"] == true) {
-            fix_guest_clock(&c, workspace, &id, &exe).await;
+            fix_guest_clock(&c, workspace).await;
         }
-        let argv = ssh::ssh_argv(&id, &exe, OWNER.get().map(|s| s.as_str()), args)?;
         // Only a shell is a session; a remote command is a connection.
-        let guard = ssh::command_start(args).is_none().then(|| {
-            sshsessions::Session::open(&sshsessions::state_dir(), &id.id, sshsessions::HEARTBEAT)
+        let guard = opts.command.is_empty().then(|| {
+            sshsessions::Session::open(&sshsessions::state_dir(), &id, sshsessions::HEARTBEAT)
         });
-        let stamp = sshpace::Stamp::new(&ssh::cache_root(), &id.id);
-        let code = sshpace::run_paced(
-            &stamp,
-            sshpace::retries_from_env(),
-            || sshpace::exec_capture(&argv),
-            std::thread::sleep,
-            sshpace::now_ms,
-            |m| eprintln!("{m}"),
-        );
+        let code = session::run(&c, workspace, &opts).await;
         drop(guard);
         std::process::exit(code?);
     }

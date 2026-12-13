@@ -213,7 +213,9 @@ pub fn serve(conn: File) -> io::Result<()> {
             return send(&out, Frame::exit(127));
         }
     };
-    let ids = acct.as_ref().map(|a| (a.uid, a.gid, a.groups.clone()));
+    // Already that user (a test, or the agent run unprivileged): nothing to drop.
+    let me = unsafe { libc::geteuid() };
+    let ids = acct.as_ref().filter(|a| a.uid != me).map(|a| (a.uid, a.gid, a.groups.clone()));
     unsafe { cmd.pre_exec(pre_exec_for(ids, e.tty)) };
 
     let mut readers: Vec<std::thread::JoinHandle<()>> = Vec::new();

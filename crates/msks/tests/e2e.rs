@@ -470,8 +470,6 @@ fn images_rename_and_errors() {
         String::from_utf8_lossy(&o.stdout).contains("nokey"),
         "{o:?}"
     );
-    let (ok, _, err) = run(&["ssh", "nokey"]);
-    assert!(!ok && err.contains("no ssh identity"), "{err}");
     {
         use std::os::unix::fs::PermissionsExt;
         let bindir = dir.join("fakebin");
@@ -501,16 +499,6 @@ fn images_rename_and_errors() {
                 String::from_utf8_lossy(&o.stderr).into_owned(),
             )
         };
-        let (ok, out, err) = go(&["ssh", "seeded", "-A", "uname", "-a"]);
-        assert!(ok, "{err}");
-        assert!(
-            out.contains("-l alice") && out.contains("forward") && out.contains(" 22"),
-            "{out}"
-        );
-        assert!(
-            out.contains("-A msks-") && out.trim_end().ends_with("uname -a"),
-            "{out}"
-        );
         let (ok, out, err) = go(&["rsync", "-a", "src/", "seeded:/dst"]);
         assert!(ok, "{err}");
         assert!(
@@ -1933,6 +1921,46 @@ fn ws_close_of(d: &Daemon, path: &str, bearer: Option<&str>) -> (u16, String) {
     let len = (f[1] & 0x7f) as usize;
     let code = u16::from_be_bytes([f[2], f[3]]);
     (code, String::from_utf8_lossy(&f[4..2 + len]).into_owned())
+}
+
+/// `msks ssh` without ssh: the real client, the real daemon and the real guest
+/// agent (behind fake-ch's vsock proxy), running on this host.
+#[test]
+fn shell_runs_commands_through_the_guest_agent() {
+    let d = start();
+    let dir = d.dir.path();
+    let me = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    plain_workspace(dir, "agentws", true);
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    // Stopped: the agent is unreachable and the error says so.
+    let (code, _, err) = run(&["ssh", "agentws", "-l", &me, "--", "true"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("guest agent"), "{err}");
+    let (code, _, err) = run(&["start", "agentws"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&["ssh", "agentws", "-l", &me, "--", "echo", "hola;", "exit", "3"]);
+    assert_eq!((code, out.as_str()), (3, "hola\n"), "{err}");
+    let (code, out, _) = run(&["ssh", "agentws", "-l", &me, "-T", "echo $HOME >&2; echo out"]);
+    assert_eq!((code, out.as_str()), (0, "out\n"));
+    let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("no longer uses ssh"), "{err}");
+    let _ = std::process::Command::new("pkill").args(["-x", "fake-ch"]).status();
 }
 
 #[test]

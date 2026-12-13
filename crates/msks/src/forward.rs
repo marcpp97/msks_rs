@@ -140,10 +140,10 @@ pub async fn console(c: Client, path: String) -> Result<()> {
 }
 
 /// Puts the terminal in raw mode via `stty` and restores it on drop.
-struct RawTty(Option<String>);
+pub(crate) struct RawTty(Option<String>);
 
 impl RawTty {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         use std::process::{Command, Stdio};
         let saved = Command::new("stty")
             .arg("-g")

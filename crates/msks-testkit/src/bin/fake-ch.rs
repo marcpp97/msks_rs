@@ -107,6 +107,11 @@ fn route(method: &str, path: &str, body: &[u8], st: &Arc<Mutex<State>>) -> (u16,
             {
                 spawn_console(p.to_string());
             }
+            if let Ok(cfg) = serde_json::from_slice::<serde_json::Value>(body)
+                && let Some(p) = cfg["vsock"]["socket"].as_str()
+            {
+                spawn_vsock(p.to_string());
+            }
             (204, String::new())
         }
         ("PUT", "/api/v1/vm.boot") => {
@@ -182,6 +187,11 @@ fn route(method: &str, path: &str, body: &[u8], st: &Arc<Mutex<State>>) -> (u16,
                     {
                         spawn_console(p.to_string());
                     }
+                    if let Ok(c) = serde_json::from_str::<serde_json::Value>(&cfg)
+                        && let Some(p) = c["vsock"]["socket"].as_str()
+                    {
+                        spawn_vsock(p.to_string());
+                    }
                     let mut g = st.lock().unwrap();
                     g.cfg = cfg;
                     g.state = "Paused";
@@ -226,6 +236,38 @@ fn spawn_console(path: String) {
                         break;
                     }
                 }
+            });
+        }
+    });
+}
+
+/// The guest's vsock as cloud-hypervisor exposes it (`CONNECT <port>\n` →
+/// `OK <n>\n`), with the real guest agent serving each connection.
+fn spawn_vsock(path: String) {
+    use std::io::{Read, Write};
+    use std::os::fd::{FromRawFd, IntoRawFd};
+    let _ = std::fs::remove_file(&path);
+    let Ok(l) = std::os::unix::net::UnixListener::bind(&path) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut c = c;
+                let mut line = Vec::new();
+                let mut b = [0u8; 1];
+                while c.read(&mut b).ok() == Some(1) && b[0] != b'\n' {
+                    line.push(b[0]);
+                }
+                let want = format!("CONNECT {}", msks_agent_proto::AGENT_PORT);
+                if line != want.as_bytes() {
+                    return; // like CH: nothing listens on that port
+                }
+                if c.write_all(b"OK 1\n").is_err() {
+                    return;
+                }
+                let f = unsafe { std::fs::File::from_raw_fd(c.into_raw_fd()) };
+                let _ = msks_guestd::serve(f);
             });
         }
     });

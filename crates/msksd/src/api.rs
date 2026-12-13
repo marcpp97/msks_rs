@@ -114,6 +114,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(crate::forward::console_ws),
         )
         .route(
+            "/api/v1/workspaces/{id}/exec",
+            get(crate::forward::exec_ws),
+        )
+        .route(
             "/api/v1/workspaces/{id}/forward/{port}",
             get(crate::forward::forward_ws),
         )
