@@ -137,8 +137,8 @@ zero c 1 5
 random c 1 8
 urandom c 1 9
 DEVS
-if ! chroot "$ROOT" /sbin/apk add --no-cache rsync >"$WORK/apk.log" 2>&1; then
-  SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install rsync into the guest image (apk)"
+if ! chroot "$ROOT" /sbin/apk add --no-cache rsync busybox-extras >"$WORK/apk.log" 2>&1; then
+  SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install rsync/busybox-extras into the guest image (apk)"
 fi
 rm -f "$ROOT/etc/resolv.conf" "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/random" "$ROOT/dev/urandom"
 cat > "$ROOT/etc/inittab" <<'EOF'
@@ -149,7 +149,7 @@ cat > "$ROOT/etc/inittab" <<'EOF'
 ::once:/bin/sh /selftest.sh
 ::respawn:/sbin/acpid -f
 ::respawn:/usr/sbin/msks-guestd
-::respawn:/usr/sbin/tcpsvd 0.0.0.0 7003 /echo.sh
+::respawn:/usr/bin/tcpsvd 0.0.0.0 7003 /echo.sh
 ::ctrlaltdel:/sbin/poweroff
 EOF
 mkdir -p "$ROOT/etc/acpi"
@@ -505,7 +505,9 @@ if [ "$SSH_GUEST" = 1 ]; then
   [ "$(timeout 30 "$BIN/msks" ssh real5 -- id -un)" = msks ] || fail "msks ssh: the default user is not msks"
   [ "$(timeout 30 "$BIN/msks" ssh real5 -l root -- id -un)" = root ] || fail "msks ssh -l root: not root"
   # stdout/stderr and the exit code come back; a pty is allocated with -t
-  timeout 30 "$BIN/msks" exec real5 'echo out; echo err >&2; exit 7' >"$WORK/ex.out" 2>"$WORK/ex.err" && fail "msks exec: exit code 7 was lost"
+  # exec takes an argv (each word is quoted), so a shell script goes through sh -c
+  EXRC=0; timeout 30 "$BIN/msks" exec real5 sh -c 'echo out; echo err >&2; exit 7' >"$WORK/ex.out" 2>"$WORK/ex.err" || EXRC=$?
+  [ "$EXRC" = 7 ] || fail "msks exec: exit code $EXRC, expected 7: $(cat "$WORK/ex.err")"
   grep -q out "$WORK/ex.out" && grep -q err "$WORK/ex.err" || fail "msks exec: stdout/stderr not carried"
   timeout 30 "$BIN/msks" exec -w /tmp real5 pwd | grep -qx /tmp || fail "msks exec -w"
   echo piped-stdin | timeout 30 "$BIN/msks" exec real5 cat | grep -qx piped-stdin || fail "msks exec: stdin not carried"
@@ -521,7 +523,7 @@ if [ "$SSH_GUEST" = 1 ]; then
   msks proxy add real5 -L 7002:localhost:7003 | grep -q . || fail "proxy add -L"
   sleep 1
   BANNER=$(exec 3<>/dev/tcp/127.0.0.1/7002 && timeout 5 head -n1 <&3) || true
-  echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "-L proxy: no banner through the bridge (tcpsvd missing in the guest's busybox?): $BANNER"
+  echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "-L proxy: no banner through the bridge (tcpsvd from busybox-extras): $BANNER"
   echo "ok: -L proxy bridged a daemon-host port to a guest service"
 fi
 
