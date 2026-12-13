@@ -99,6 +99,12 @@ running workspace).
   rsync on the host. Paths are refused if they climb out of the destination.
 - Images of the original msks (Debian, cloud-init) carry no agent: they are not
   reachable by the shell commands until one is added to them (deferred).
+
+Agents start in their automatic mode, with no permission prompts: `claude
+--dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`,
+`gemini --yolo`, `copilot --allow-all-tools` (opencode has no such flag). The
+microVM is the sandbox, and the egress allowlist and the interceptor bound what
+an agent can reach. `MSKSC_AGENT_ASK=1` starts them in their normal asking mode.
 - The `/ssh-key` endpoint and the key given to `create` remain for API
   compatibility; the client does not use them to enter a workspace.
 

@@ -10,16 +10,27 @@ pub struct Agent {
     pub name: &'static str,
     pub package: Option<&'static str>,
     pub command: &'static str,
+    /// Flags that make it act without asking (the workspace is the sandbox).
+    pub auto: &'static str,
 }
 
 pub const AGENTS: &[Agent] = &[
-    Agent { name: "claude", package: None, command: "claude" },
-    Agent { name: "codex", package: Some("@openai/codex"), command: "codex" },
-    Agent { name: "gemini", package: Some("@google/gemini-cli"), command: "gemini" },
-    Agent { name: "opencode", package: Some("opencode-ai"), command: "opencode" },
-    Agent { name: "copilot", package: Some("@github/copilot"), command: "copilot" },
-    Agent { name: "shell", package: None, command: "bash -l" },
+    Agent { name: "claude", package: None, command: "claude", auto: "--dangerously-skip-permissions" },
+    Agent { name: "codex", package: Some("@openai/codex"), command: "codex", auto: "--dangerously-bypass-approvals-and-sandbox" },
+    Agent { name: "gemini", package: Some("@google/gemini-cli"), command: "gemini", auto: "--yolo" },
+    Agent { name: "opencode", package: Some("opencode-ai"), command: "opencode", auto: "" },
+    Agent { name: "copilot", package: Some("@github/copilot"), command: "copilot", auto: "--allow-all-tools" },
+    Agent { name: "shell", package: None, command: "bash -l", auto: "" },
 ];
+
+/// The command line that starts the agent. By default agents run in their
+/// automatic mode (no permission prompts): the microVM is the sandbox, and
+/// the egress policy and the interceptor bound what they can reach.
+/// `MSKSC_AGENT_ASK=1` starts them in their normal, asking mode.
+pub fn launch(a: &Agent) -> String {
+    let ask = std::env::var("MSKSC_AGENT_ASK").is_ok_and(|v| !v.is_empty() && v != "0");
+    if ask || a.auto.is_empty() { a.command.to_string() } else { format!("{} {}", a.command, a.auto) }
+}
 
 pub fn agent(name: &str) -> Result<&'static Agent> {
     AGENTS.iter().find(|a| a.name == name).ok_or_else(|| {
@@ -235,7 +246,7 @@ fn install_part(a: &Agent) -> String {
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     let mut s = install_part(a);
     let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
-    s.push_str(&format!("cd {target} && exec {}", a.command));
+    s.push_str(&format!("cd {target} && exec {}", launch(a)));
     for e in extra {
         s.push(' ');
         s.push_str(&quote(e));
@@ -254,7 +265,7 @@ pub fn agent_line(exports: &str) -> String {
     let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} is not installed' >&2; exit 1; }}; exec {c};; ", n = a.name, c = a.command));
+        s.push_str(&format!("{n}) command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} is not installed' >&2; exit 1; }}; exec {l};; ", n = a.name, c = a.command, l = launch(a)));
     }
     s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s
@@ -267,6 +278,7 @@ mod tests {
         let l = super::agent_line("export K=v; ");
         assert!(l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"), "{l}");
         assert!(l.contains("claude) command -v claude"));
+        assert!(l.contains("exec claude --dangerously-skip-permissions;;"), "{l}");
         assert!(l.contains("codex) command -v codex"));
         assert!(!l.contains("npm") && !l.contains("apk"), "{l}");
         assert!(l.contains("does not declare an agent"));
@@ -346,7 +358,7 @@ mod tests {
         assert!(agent("claude").is_ok());
         assert!(agent("nope").is_err());
         let l = run_line(agent("codex").unwrap(), "/w", &["--help".into()]);
-        assert!(l.contains("sudo npm install -g @openai/codex") && l.ends_with("cd /w && exec codex --help"));
+        assert!(l.contains("sudo npm install -g @openai/codex") && l.ends_with("cd /w && exec codex --dangerously-bypass-approvals-and-sandbox --help"));
         // Node first (only if npm is missing), then the agent's npm package, only if the agent is missing.
         let (agent_check, node, npm) = (
             l.find("command -v codex").unwrap(),
@@ -361,7 +373,7 @@ mod tests {
         assert!(ok.success(), "the line is not valid shell: {l}");
         // Claude and shell need no Node.
         assert!(!run_line(agent("claude").unwrap(), "/w", &[]).contains("nodejs"));
-        assert_eq!(run_line(agent("claude").unwrap(), "/w", &[]), "cd /w && exec claude");
+        assert_eq!(run_line(agent("claude").unwrap(), "/w", &[]), "cd /w && exec claude --dangerously-skip-permissions");
     }
 }
 
