@@ -19,6 +19,32 @@ pub struct Opts {
     /// `-t` / `-T`; `None`: a terminal when stdin is one and no command.
     pub tty: Option<bool>,
     pub command: Vec<String>,
+    /// Run in (or reattach to) the persistent guest session of this name.
+    pub session: Option<String>,
+    /// With `session`: fail instead of creating it.
+    pub attach_only: bool,
+    /// Byte that detaches from the session (`--detach-keys`).
+    pub detach: Option<u8>,
+}
+
+/// The byte a detach key stands for: `C-\`, `ctrl-q`, `ctrl-\`. One key
+/// only (no sequences).
+pub fn detach_byte(k: &str) -> Result<u8> {
+    let rest = k.strip_prefix("ctrl-").or_else(|| k.strip_prefix("C-")).unwrap_or(k);
+    let mut it = rest.chars();
+    let (Some(c), None) = (it.next(), it.next()) else {
+        bail!("{k:?}: give one key such as ctrl-q or C-\\ (sequences are not supported)");
+    };
+    Ok(match c {
+        'a'..='z' | 'A'..='Z' => c.to_ascii_lowercase() as u8 - b'a' + 1,
+        '@' => 0,
+        '[' => 0x1b,
+        '\\' => 0x1c,
+        ']' => 0x1d,
+        '^' => 0x1e,
+        '_' => 0x1f,
+        _ => bail!("{k:?}: not a control key"),
+    })
 }
 
 /// The arguments `msks ssh <workspace>` takes: `-l user`, `-t`, `-T`, then
@@ -36,6 +62,15 @@ pub fn parse(args: &[String]) -> Result<Opts> {
             "-l" => {
                 i += 1;
                 o.user = Some(args.get(i).context("-l needs a user name")?.clone());
+            }
+            "--session" => {
+                i += 1;
+                o.session = Some(args.get(i).context("--session needs a name")?.clone());
+            }
+            "--attach-only" => o.attach_only = true,
+            "--detach-keys" => {
+                i += 1;
+                o.detach = Some(detach_byte(args.get(i).context("--detach-keys needs a key")?)?);
             }
             "-t" | "-tt" => o.tty = Some(true),
             "-T" => o.tty = Some(false),
@@ -74,6 +109,8 @@ pub fn exec_for(o: &Opts, tty: bool, rows: u16, cols: u16) -> Exec {
         tty,
         rows,
         cols,
+        session: o.session.clone(),
+        attach_only: o.attach_only,
     }
 }
 
@@ -100,7 +137,7 @@ pub async fn run(c: &Client, workspace: &str, o: &Opts) -> Result<i32> {
     let exec = exec_for(o, tty, rows, cols);
     // Raw mode only if there is a real terminal on stdin.
     let raw = (tty && interactive).then(crate::forward::RawTty::enter);
-    let r = drive_waiting(c, workspace, exec, true, tty && interactive).await;
+    let r = drive_waiting(c, workspace, exec, true, tty && interactive, o.detach.filter(|_| o.session.is_some())).await;
     drop(raw);
     r
 }
@@ -112,7 +149,7 @@ pub async fn quiet(c: &Client, workspace: &str, script: &str) -> bool {
         user: Some("root".into()),
         ..Default::default()
     };
-    matches!(drive_waiting(c, workspace, exec, false, false).await, Ok(0))
+    matches!(drive_waiting(c, workspace, exec, false, false, None).await, Ok(0))
 }
 
 /// Wait until the guest's agent answers (a fresh guest needs a moment) and
@@ -123,7 +160,7 @@ pub async fn wait_agent(c: &Client, workspace: &str, user: Option<&str>) -> Resu
         user: Some(user.unwrap_or(DEFAULT_USER).into()),
         ..Default::default()
     };
-    match drive_waiting(c, workspace, exec, false, false).await? {
+    match drive_waiting(c, workspace, exec, false, false, None).await? {
         0 => Ok(()),
         _ => bail!("cannot run commands as {} in {workspace}", user.unwrap_or(DEFAULT_USER)),
     }
@@ -156,7 +193,7 @@ pub async fn set_clock(c: &Client, workspace: &str) -> bool {
     false
 }
 
-async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize: bool) -> Result<i32> {
+async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize: bool, detach: Option<u8>) -> Result<i32> {
     let ws = c.websocket(&format!("/api/v1/workspaces/{workspace}/exec")).await?;
     let (mut tx, mut rx) = ws.split();
     tx.send(Message::Binary(Frame::json(Kind::Exec, &exec).encode().into())).await?;
@@ -164,7 +201,7 @@ async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize
     let up = async {
         if !forward_io {
             let _ = tx.send(Message::Binary(Frame::new(Kind::Eof, "").encode().into())).await;
-            return anyhow::Ok(());
+            return anyhow::Ok(false);
         }
         let mut inp = tokio::io::stdin();
         let mut winch = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
@@ -177,6 +214,15 @@ async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize
                         tx.send(Message::Binary(Frame::new(Kind::Eof, "").encode().into())).await?;
                         // Keep waiting for the command's output and exit.
                         std::future::pending::<()>().await;
+                    }
+                    if let Some(k) = detach
+                        && let Some(at) = buf[..n].iter().position(|b| *b == k)
+                    {
+                        if at > 0 {
+                            tx.send(Message::Binary(Frame::new(Kind::Stdin, &buf[..at]).encode().into())).await?;
+                        }
+                        tx.send(Message::Binary(Frame::new(Kind::Eof, "").encode().into())).await?;
+                        return Ok(true);
                     }
                     tx.send(Message::Binary(Frame::new(Kind::Stdin, &buf[..n]).encode().into())).await?;
                 }
@@ -222,8 +268,35 @@ async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize
     tokio::pin!(up, down);
     tokio::select! {
         r = &mut down => r,
-        _ = &mut up => down.await
+        r = &mut up => match r {
+            Ok(true) => {
+                eprint!("\r\n[detached: the session keeps running; `msks attach` returns]\r\n");
+                Ok(0)
+            }
+            _ => down.await,
+        }
     }
+}
+
+/// The persistent sessions of a workspace: `[{name, attached, created, pid}]`.
+pub async fn list(c: &Client, workspace: &str) -> Result<Vec<serde_json::Value>> {
+    let ws = c.websocket(&format!("/api/v1/workspaces/{workspace}/exec")).await?;
+    let (mut tx, mut rx) = ws.split();
+    tx.send(Message::Binary(Frame::new(Kind::List, "").encode().into())).await?;
+    let (mut buf, mut data) = (Vec::new(), Vec::new());
+    while let Some(m) = rx.next().await {
+        if let Message::Binary(b) = m? {
+            buf.extend_from_slice(&b);
+            while let Some(f) = Frame::decode(&mut buf).map_err(|e| anyhow::anyhow!("{e}"))? {
+                match f.kind {
+                    Kind::Stdout => data.extend(f.payload),
+                    Kind::Exit => return Ok(serde_json::from_slice(&data).unwrap_or_default()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    bail!("the guest agent closed the connection")
 }
 
 
@@ -233,10 +306,10 @@ const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// `drive`, retrying while a *running* guest has not started its agent yet.
 /// The daemon refuses before the command exists, so retrying repeats nothing;
 /// a stopped workspace fails at once.
-async fn drive_waiting(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize: bool) -> Result<i32> {
+async fn drive_waiting(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize: bool, detach: Option<u8>) -> Result<i32> {
     let deadline = std::time::Instant::now() + AGENT_WAIT;
     loop {
-        match drive(c, workspace, exec.clone(), forward_io, resize).await {
+        match drive(c, workspace, exec.clone(), forward_io, resize, detach).await {
             Err(e) if e.to_string().contains("guest agent") && std::time::Instant::now() < deadline => {
                 let running = c
                     .request(hyper::Method::GET, &format!("/api/v1/workspaces/{workspace}"), None)

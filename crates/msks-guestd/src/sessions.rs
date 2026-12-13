@@ -198,8 +198,8 @@ pub(crate) fn serve_session(e: Exec, mut rd: Reader, out: Out) -> io::Result<()>
                     unsafe { libc::kill(-sess.pid, s.signo) };
                 }
             }
-            // The host's stdin ended: leave the session running.
-            Kind::Eof => break,
+            // Stdin ended (a pipe): keep serving until the session ends or
+            // the connection closes; only that detaches.
             _ => {}
         }
     }

@@ -24,7 +24,6 @@ libgcc
 libstdc++
 strace
 github-cli
-tmux
 unzip
 file
 procps-ng

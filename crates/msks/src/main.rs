@@ -242,7 +242,7 @@ enum Cmd {
     /// (the `dev` image: claude); without it nothing opens and nothing is
     /// installed. Use `msks ssh` for a plain shell.
     ///
-    /// The agent runs in a persistent session (tmux in the workspace): closing
+    /// The agent runs in a persistent session (kept by the workspace's agent, no extra software): closing
     /// the terminal leaves it running and the next `msks agent` reattaches.
     /// `msks agent ls [ws]` lists the sessions; `-c` makes a new session
     /// continue the agent's last conversation.
@@ -253,7 +253,7 @@ enum Cmd {
         /// Continue the last conversation (claude --continue and the like).
         #[arg(short = 'c', long = "continue")]
         cont: bool,
-        /// Key that leaves the session running (tmux name, or `ctrl-x`).
+        /// Key that leaves the session running (`ctrl-x` or `C-x`).
         #[arg(long, default_value = "C-\\")]
         detach_keys: String,
     },

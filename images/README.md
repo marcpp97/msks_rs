@@ -7,7 +7,7 @@ Recipes for workspace images (see `docs/images.md`). Build with
 | recipe | contents |
 | --- | --- |
 | `base` | Alpine, busybox init, guest agent (`msks-guestd`), sudo, acpid. Smallest image that meets the guest contract. No build tools, no Docker, no agent. |
-| `dev` | The complete image (like sbx, Docker inside): `base` plus git, gh, GNU grep, ripgrep, curl, jq, bash, tmux, less, nano, strace, build tools (`build-base`), Docker (daemon off by default) and Claude Code (native binary). No Node or Python: Node is installed only during the build to fetch Claude Code and removed before the check. |
+| `dev` | The complete image (like sbx, Docker inside): `base` plus git, gh, GNU grep, ripgrep, curl, jq, bash, less, nano, strace, build tools (`build-base`), Docker (daemon off by default) and Claude Code (native binary). No Node or Python: Node is installed only during the build to fetch Claude Code and removed before the check. |
 
 Sizes (`.tar.zst` download / ext4 rootfs):
 

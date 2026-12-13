@@ -1946,6 +1946,37 @@ fn shell_runs_commands_through_the_guest_agent() {
     let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");
+    // Persistent session: the first terminal detaches with its key (0x1c, the
+    // default), the session (a `cat` on a pty) keeps running and is listed,
+    // and a second terminal reattaches, types, and ends it with Ctrl-D.
+    let piped = |args: &[&str], input: &[u8]| {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut c = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input).unwrap();
+        let o = c.wait_with_output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (code, _, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--detach-keys", "C-\\", "--", "cat"], b"hi\n\x1c");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("detached"), "{err}");
+    let (code, out, err) = run(&["agent", "ls"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("e2e"), "the session is still there: {out}");
+    let (code, out, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"there\n\x04");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("there"), "{out:?}");
+    let (code, _, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"");
+    assert_ne!(code, 0);
+    assert!(err.contains("no session"), "{err}");
     let _ = std::process::Command::new("pkill").args(["-x", "fake-ch"]).status();
 }
 

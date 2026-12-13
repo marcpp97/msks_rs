@@ -58,35 +58,28 @@ pub fn launch_with(a: &Agent, cont: bool) -> String {
     }
 }
 
-/// tmux session that holds the agent: it survives the ssh/agent connection.
+/// Name of the persistent session (in the guest agent) that holds the agent.
 pub const SESSION: &str = "msks-agent";
 
-/// tmux's name for a key given docker-style (`ctrl-\`, `ctrl-q`) or tmux-style (`C-\`).
-pub fn tmux_key(k: &str) -> String {
-    match k.strip_prefix("ctrl-") {
-        Some(rest) => format!("C-{rest}"),
-        None => k.to_string(),
-    }
-}
-
-/// Run `inner` in the persistent agent session: create it, or attach to the
-/// one that is already running (then `inner` is not started again). Without
-/// tmux in the guest the agent runs directly, as before.
-pub fn in_session(inner: &str, detach_key: &str) -> String {
-    let key = quote(&tmux_key(detach_key));
-    format!(
-        r"if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {SESSION} sh -c {inner_q} \; set-option status off \; bind-key -n {key} detach-client; else {inner}; fi",
-        inner_q = quote(&format!("export IS_SANDBOX=1; {inner}")),
-        inner = inner,
-    )
+/// Arguments for `msks ssh` that run `line` in the persistent agent session:
+/// it is created, or taken over if it is already running (then `line` is not
+/// started again). Closing the terminal or pressing the detach key leaves it
+/// running.
+pub fn session_args(line: &str, detach_key: &str) -> Result<Vec<String>> {
+    crate::session::detach_byte(detach_key)?;
+    let mut a = ssh_agent_args(line.to_string());
+    // After `-l user -t`, before the command.
+    a.splice(3..3, ["--session".into(), SESSION.into(), "--detach-keys".into(), detach_key.into()]);
+    Ok(a)
 }
 
 /// Attach to the running agent session only (`msks attach`).
-pub fn attach_line(detach_key: &str) -> String {
-    format!(
-        "command -v tmux >/dev/null 2>&1 || {{ echo 'no tmux in this workspace: agent sessions need it' >&2; exit 1; }}; tmux has-session -t {SESSION} 2>/dev/null || {{ echo 'no agent session running; open one with msks agent' >&2; exit 1; }}; exec tmux attach-session -t {SESSION} \\; bind-key -n {} detach-client",
-        quote(&tmux_key(detach_key))
-    )
+pub fn attach_args(detach_key: &str) -> Result<Vec<String>> {
+    crate::session::detach_byte(detach_key)?;
+    let mut a = ssh_agent_args(String::new());
+    a.pop();
+    a.extend(["--session".into(), SESSION.into(), "--attach-only".into(), "--detach-keys".into(), detach_key.into()]);
+    Ok(a)
 }
 
 /// Guest user the agents run as: root by default (the microVM is the
@@ -369,20 +362,26 @@ mod tests {
     }
 
     #[test]
-    fn tmux_key_accepts_docker_and_tmux_spelling() {
-        assert_eq!(super::tmux_key("ctrl-q"), "C-q");
-        assert_eq!(super::tmux_key("C-\\"), "C-\\");
+    fn detach_keys_accept_docker_and_short_spelling() {
+        use crate::session::detach_byte;
+        assert_eq!(detach_byte("ctrl-q").unwrap(), 0x11);
+        assert_eq!(detach_byte("C-\\").unwrap(), 0x1c);
+        assert_eq!(detach_byte("ctrl-\\").unwrap(), 0x1c);
+        assert!(detach_byte("ctrl-p,ctrl-q").is_err());
+        assert!(detach_byte("ctrl-1").is_err());
     }
 
     #[test]
-    fn session_lines_are_valid_shell_and_name_the_session() {
-        let s = super::in_session(&super::agent_line("", false), "C-\\");
-        assert!(syntax_ok(&s), "{s}");
-        assert!(s.contains("new-session -A -s msks-agent") && s.contains("detach-client"), "{s}");
-        assert!(s.contains("else "), "falls back to running the agent directly: {s}");
-        let a = super::attach_line("ctrl-q");
-        assert!(syntax_ok(&a), "{a}");
-        assert!(a.contains("attach-session -t msks-agent") && a.contains("C-q"), "{a}");
+    fn session_args_name_the_session_and_parse_back() {
+        let a = super::session_args(&super::agent_line("", false), "ctrl-q").unwrap();
+        let o = crate::session::parse(&a).unwrap();
+        assert_eq!(o.session.as_deref(), Some("msks-agent"));
+        assert_eq!((o.user.as_deref(), o.tty, o.detach, o.attach_only), (Some("root"), Some(true), Some(0x11), false));
+        assert_eq!(o.command.len(), 1);
+        assert!(syntax_ok(&o.command[0]), "{}", o.command[0]);
+        let o = crate::session::parse(&super::attach_args("C-\\").unwrap()).unwrap();
+        assert!(o.attach_only && o.command.is_empty() && o.session.is_some());
+        assert!(super::attach_args("nope").is_err());
     }
 
     #[test]
@@ -536,17 +535,13 @@ async fn list_sessions(c: &Client, only: Option<&str>) -> Result<Cmd> {
         if w["status"] != "running" || only.is_some_and(|o| o != name && Some(o) != w["id"].as_str()) {
             continue;
         }
-        let o = std::process::Command::new(std::env::current_exe()?)
-            .args(["--json", "exec", "-u", "root", name, "--", "tmux", "list-sessions", "-F", "#{session_name} #{session_attached} #{session_created}"])
-            .output()?;
-        // `--json exec` prints nothing special: the guest's stdout comes through as is.
-        for l in String::from_utf8_lossy(&o.stdout).lines() {
-            let mut p = l.split_whitespace();
-            if p.next() == Some(SESSION) {
-                let attached = p.next().is_some_and(|a| a != "0");
-                let created = p.next().and_then(|t| t.parse::<i64>().ok());
-                out.push(json!({"workspace": name, "session": SESSION, "attached": attached, "created": created}));
-            }
+        for r in crate::session::list(c, name).await.unwrap_or_default() {
+            out.push(json!({
+                "workspace": name,
+                "session": r["name"],
+                "attached": r["attached"],
+                "created": r["created"],
+            }));
         }
     }
     finish(&Value::Array(out))
@@ -567,7 +562,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             Ok(Cmd::Ssh { workspace, args })
         }
         Cmd::Attach { workspace, detach_keys } => {
-            Ok(Cmd::Ssh { workspace, args: ssh_agent_args(attach_line(&detach_keys)) })
+            Ok(Cmd::Ssh { workspace, args: attach_args(&detach_keys)? })
         }
         Cmd::Agent { workspace, target, cont, detach_keys } if workspace == "ls" => {
             let _ = (cont, detach_keys);
@@ -583,7 +578,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let exports = sentinel_exports(c, &id).await?;
             Ok(Cmd::Ssh {
                 workspace,
-                args: ssh_agent_args(in_session(&agent_line(&exports, cont), &detach_keys)),
+                args: session_args(&agent_line(&exports, cont), &detach_keys)?,
             })
         }
         Cmd::Prune { dry_run, force, all } => {

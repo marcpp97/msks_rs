@@ -36,7 +36,7 @@ Then: `msks ls`, `msks exec <name> -w /tmp ls`, `msks cp ./f <name>:/tmp/`,
 `msks port add <name> -L 8080:localhost:80`, `msks prune -f`,
 `msks logs <name>` (what the guest printed while booting, also after it stopped),
 `msks uninstall` (removes everything `setup` added; asks first; `--dry-run` shows the plan).
-Agent sessions live in tmux inside the VM (the image needs tmux; `dev` has it, without it the agent runs directly): `msks agent <name> -c` continues the last
+Agent sessions are kept by the guest agent itself (a pty that outlives the terminal; nothing extra in the image): `msks agent <name> -c` continues the last
 conversation, `msks agent ls` lists the sessions, `msks attach <name>` rejoins one
 (`--detach-keys`, default `C-\`). Host tools on demand (guest `git`, `docker`… run
 on the host under rules and an audit log): `msks host-tool allow|deny|ls|log`

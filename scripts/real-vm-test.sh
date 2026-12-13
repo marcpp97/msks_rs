@@ -121,7 +121,7 @@ BIN=/cache/target/debug
 step "guest image (Alpine minirootfs + busybox acpid, ext4)"
 ROOT=$WORK/rootfs
 mkdir -p "$ROOT" && tar -xzf /cache/dl/alpine-minirootfs.tar.gz -C "$ROOT"
-# busybox-extras (tcpsvd) and tmux (agent sessions) from Alpine's repository (apk checks its signatures); the
+# busybox-extras (tcpsvd) from Alpine's repository (apk checks its signatures); the
 # agent (msks-guestd, built by build-guestd.sh) replaces sshd.
 SSH_GUEST=1   # name kept: 1 when the guest has the agent
 [ -x /src/.cache/guestd/msks-guestd ] || { echo "FAIL: /src/.cache/guestd/msks-guestd missing (scripts/build-guestd.sh)" >&2; exit 1; }
@@ -137,7 +137,7 @@ zero c 1 5
 random c 1 8
 urandom c 1 9
 DEVS
-if ! chroot "$ROOT" /sbin/apk add --no-cache busybox-extras tmux >"$WORK/apk.log" 2>&1; then
+if ! chroot "$ROOT" /sbin/apk add --no-cache busybox-extras >"$WORK/apk.log" 2>&1; then
   SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install busybox-extras into the guest image (apk)"
 fi
 rm -f "$ROOT/etc/resolv.conf" "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/random" "$ROOT/dev/urandom"
@@ -572,20 +572,16 @@ if [ "$SHARE_OK" = 1 ]; then
     echo "ok: host tool refused by default, ran on the host once allowed, and was audited"
   fi
 fi
-# -- agent session (F4; NOT yet run on KVM): a detached tmux session named msks-agent must be listed
-# by `msks agent ls`. Needs tmux in the image (alpine-dev has it); skipped otherwise.
+# -- agent session (F4, NOT yet run on KVM): the guest agent keeps a pty session after the terminal
+# detaches (detach key 0x1c), `msks agent ls` lists it, and it is gone once its command ends.
 if [ "$SSH_GUEST" = 1 ]; then
-  gexec tmuxcheck "command -v tmux >/dev/null && echo has-tmux"
-  if echo "$OUT" | grep -q has-tmux; then
-    gexec tmuxnew "tmux new-session -d -s msks-agent 'sleep 300' && echo started"
-    echo "$OUT" | grep -q started || fail "agent session: tmux did not start: $OUT"
-    msks agent ls real5 | grep -q msks-agent || fail "agent session: msks agent ls does not list it"
-    gexec tmuxkill "tmux kill-session -t msks-agent; echo done"
-    msks agent ls real5 | grep -q msks-agent && fail "agent session: still listed after kill"
-    echo "ok: agent session listed by msks agent ls and gone after kill"
-  else
-    SKIPS="$SKIPS agent-session(no tmux)"
-  fi
+  printf 'x\034' | msks ssh real5 -l root -t --session rt --detach-keys 'C-\' -- sleep 300 2>"$WORK/detach.err" || fail "agent session: detach: $(cat "$WORK/detach.err")"
+  grep -q detached "$WORK/detach.err" || fail "agent session: no detach message: $(cat "$WORK/detach.err")"
+  msks agent ls real5 | grep -q rt || fail "agent session: msks agent ls does not list it"
+  msks ssh real5 -l root -- 'kill $(pidof sleep)' || true
+  sleep 1
+  msks agent ls real5 | grep -q rt && fail "agent session: still listed after its command ended"
+  echo "ok: agent session survives detach, is listed by msks agent ls and ends with its command"
 fi
 msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
