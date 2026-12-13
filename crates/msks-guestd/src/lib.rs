@@ -139,7 +139,9 @@ fn build(e: &Exec) -> io::Result<(Command, Option<Account>)> {
         c.arg0(l);
     }
     c.env_clear();
-    c.env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    // The NixOS image keeps its tools in /run/current-system/sw/bin and sudo in
+    // /run/wrappers/bin; both are absent (and so harmless) on the other images.
+    c.env("PATH", "/run/wrappers/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin");
     if let Some(a) = &acct {
         c.env("HOME", &a.home).env("USER", &a.name).env("LOGNAME", &a.name).env("SHELL", &a.shell);
     }
