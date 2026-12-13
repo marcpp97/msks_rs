@@ -15,7 +15,7 @@ only for shared folders. These binaries are not part of this repository.
 
 Package dependencies (the `.deb` and rpm): `curl` and `ca-certificates` (setup
 downloads cloud-hypervisor with curl, checked against a pinned sha256),
-`rsync`, `nftables`, `iproute2`, an ISO tool and `qemu-utils`.
+`nftables`, `iproute2`, an ISO tool and `qemu-utils`.
 `qemu-utils` is the heavy one (apt pulls the qemu block drivers with it): it is
 kept on purpose, because the daemon uses `qemu-img` for qcow2 overlays with a
 backing image, resizing and conversion, and a native qcow2 writer is not worth
@@ -52,7 +52,7 @@ msks start <name>
 msks ls                         # list; also: info, stop, reset, rename, clone, resize, rm
 msks ssh <name>                 # a shell in the workspace (guest agent over vsock, no ssh)
 msks agent <name> [-a agent] [args]   # open the image's agent (dev: claude) or the one named with -a
-msks rsync -a src/ <name>:/dst  # rsync into a workspace
+msks cp ./f <name>:/dst         # copy in or out (docker cp style; trailing / = contents)
 msks console <name>             # serial console
 msks logs <name> [-n 50] [-f]   # what the guest printed on the console (saved; works after it stopped)
 msks uninstall                  # remove what `msksd setup` added (asks first; --dry-run)
@@ -81,7 +81,7 @@ also keep their own `--json`. `events` streams JSON lines either way. Set
 
 ### Shells and commands: the guest agent, no ssh
 
-`msks ssh`, `exec`, `agent`, `run`, `cp` and `rsync` do not use ssh. Each image
+`msks ssh`, `exec`, `agent`, `run` and `cp` do not use ssh (nor rsync or tar). Each image
 carries `msks-guestd`, which listens on a vsock port (cloud-hypervisor exposes
 the guest's vsock as `<state>/vms/<id>/vsock.sock`); `msksd` bridges it to the
 client over the `/workspaces/{id}/exec` websocket. No sshd, no keys, no
@@ -92,8 +92,11 @@ running workspace).
 - `msks ssh <name>`: a login shell as `msks` (a terminal when stdin is one, with
   resize). `msks ssh <name> -- cmd args` runs one command; `-l user`, `-t` and
   `-T` are the only options kept (other ssh options are refused with a message).
-- `msks rsync -a src/ name:/dst` runs the system `rsync` with `msks __rsh` as
-  its remote shell (the guest needs `rsync`; `base` and `dev` have it).
+- `msks cp ./f name:/dst` and `msks cp name:/src ./`: msks builds and unpacks the tar
+  stream itself on both ends (the agent does the guest side as the chosen user,
+  `user@name:/path`), like `docker cp`. A source ending in `/` copies its contents;
+  `-L` follows symlinks. Nothing but the agent is needed in the guest, and no
+  rsync on the host. Paths are refused if they climb out of the destination.
 - Images of the original msks (Debian, cloud-init) carry no agent: they are not
   reachable by the shell commands until one is added to them (deferred).
 - The `/ssh-key` endpoint and the key given to `create` remain for API
@@ -163,7 +166,7 @@ cargo test -p msks --features gui --bins -- --test-threads=1
 `msks-testkit` first, or the end-to-end tests fail with 503.
 
 `scripts/real-vm-test.sh` boots a real VM and checks the seed disk, network,
-egress, interceptor, LLM proxy, ssh/rsync and proxies. It needs Docker with KVM.
+egress, interceptor, LLM proxy, shell, exec, cp through the agent, and proxies. It needs Docker with KVM.
 
 ## What is verified
 

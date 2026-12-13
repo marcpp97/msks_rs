@@ -452,8 +452,6 @@ fn images_rename_and_errors() {
     assert!(bytes.windows(6).any(|w| w == b"CIDATA") || bytes.windows(6).any(|w| w == b"cidata"));
     assert!(bytes.windows(8).any(|w| w == b"user-dat"));
 
-    // ssh / rsync: fake binaries echo their argv; the real transport is the
-    // ProxyCommand `msks forward`, covered by the forward tests.
     // The client refuses a keyless create, so make one through the API itself.
     let o = Command::new("curl")
         .args(["-s", "--unix-socket"])
@@ -470,44 +468,6 @@ fn images_rename_and_errors() {
         String::from_utf8_lossy(&o.stdout).contains("nokey"),
         "{o:?}"
     );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let bindir = dir.join("fakebin");
-        std::fs::create_dir_all(&bindir).unwrap();
-        for n in ["ssh", "rsync"] {
-            let f = bindir.join(n);
-            std::fs::write(&f, format!("#!/bin/sh\necho {n}-argv: \"$@\"\n")).unwrap();
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let path = format!(
-            "{}:{}",
-            bindir.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let go = |args: &[&str]| {
-            let o = Command::new(env!("CARGO_BIN_EXE_msks"))
-                .args(args)
-                .env("MSKSC_URL", &url)
-                .env("PATH", &path)
-                .env("XDG_CACHE_HOME", dir.join("cache"))
-                .env_remove("MSKSC_TOKEN")
-                .output()
-                .unwrap();
-            (
-                o.status.success(),
-                String::from_utf8_lossy(&o.stdout).into_owned(),
-                String::from_utf8_lossy(&o.stderr).into_owned(),
-            )
-        };
-        let (ok, out, err) = go(&["rsync", "-a", "src/", "seeded:/dst"]);
-        assert!(ok, "{err}");
-        assert!(
-            out.contains("-e ") && out.contains("__rsh") && out.contains("seeded:/dst"),
-            "{out}"
-        );
-        let (ok, _, err) = go(&["rsync", "-a", "src/", "dst/"]);
-        assert!(!ok && err.contains("no remote path"), "{err}");
-    }
 
     // Clone: a copy under a new name, the allowlist stays unless asked.
     let (ok, out, err) = run(&["clone", "renamed", "cl1"]);
@@ -1957,9 +1917,32 @@ fn shell_runs_commands_through_the_guest_agent() {
     assert_eq!((code, out.as_str()), (3, "hola\n"), "{err}");
     let (code, out, _) = run(&["ssh", "agentws", "-l", &me, "-T", "echo $HOME >&2; echo out"]);
     assert_eq!((code, out.as_str()), (0, "out\n"));
-    // What rsync runs as its remote shell: `__rsh [-l user] workspace cmd...`.
-    let (code, out, err) = run(&["__rsh", "-l", &me, "agentws", "printf", "'%s\\n'", "viarsh"]);
-    assert_eq!((code, out.as_str()), (0, "viarsh\n"), "{err}");
+    // `msks cp` (docker cp style): tar built and unpacked by msks itself, the
+    // agent doing its side as the named user. Guest and host share this
+    // filesystem here, so both ends are plain directories.
+    let src = dir.join("cpsrc");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("a.txt"), "A").unwrap();
+    std::fs::write(src.join("sub/b.txt"), "B").unwrap();
+    let (into, flat) = (dir.join("cpinto"), dir.join("cpflat"));
+    std::fs::create_dir(&into).unwrap();
+    let ws = |p: &std::path::Path| format!("{me}@agentws:{}", p.display());
+    let (code, _, err) = run(&["cp", src.to_str().unwrap(), &ws(&into)]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(into.join("cpsrc/sub/b.txt")).unwrap(), "B");
+    let (code, _, err) = run(&["cp", &format!("{}/", src.display()), &format!("{}/", ws(&flat))]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(flat.join("a.txt")).unwrap(), "A");
+    let back = dir.join("back.txt");
+    let (code, _, err) = run(&["cp", &ws(&flat.join("a.txt")), back.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&back).unwrap(), "A");
+    let (code, _, err) = run(&["cp", &ws(&flat), &format!("{}/", dir.join("backdir").display())]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(dir.join("backdir/cpflat/sub/b.txt")).unwrap(), "B");
+    let (code, _, err) = run(&["cp", &ws(&dir.join("nope")), back.to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(err.contains("nope"), "{err}");
     let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");

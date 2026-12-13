@@ -22,7 +22,7 @@ Version: $VERSION
 Section: admin
 Priority: optional
 Architecture: $ARCH
-Depends: rsync, qemu-utils, nftables, iproute2, procps, curl, ca-certificates, genisoimage | xorriso | mkisofs
+Depends: qemu-utils, nftables, iproute2, procps, curl, ca-certificates, genisoimage | xorriso | mkisofs
 Recommends: virtiofsd, zstd
 Maintainer: msks-rs contributors <noreply@example.invalid>
 Description: AI workspaces as cloud-hypervisor microVMs (Rust rewrite of msks)

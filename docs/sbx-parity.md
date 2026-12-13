@@ -16,7 +16,7 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `stop` / `rm` / `prune` | `msks stop` / `rm` / `prune [--dry-run] [-f]` | hecho |
 | `reset` (borra todo) | `msks reset <ws>` devuelve un workspace a su imagen; para todo: `msks prune` + `rm` | parcial |
 | `exec -it -u -w -e --env-file` | `msks exec` (sobre ssh, con las mismas opciones) y `msks ssh` | hecho |
-| `cp` | `msks cp ./f ws:/dst` / `ws:/f ./` (rsync, `-L`) | hecho |
+| `cp` | `msks cp ./f ws:/dst` / `ws:/f ./` (tar propio por el agente, `-L`) | hecho |
 | `port publish/unpublish/ls` | `msks port add/rm/ls` (= `msks proxy …`) (`-L` host→guest, `-R`), `msks forward` | hecho (otro nombre) |
 | `df` | `msks df` (= `storage`) | hecho |
 | `diagnose` | `msks doctor` (tabla de comprobaciones y qué instalar; avisa si `/dev/kvm` existe pero la cuenta no puede abrirlo) | hecho; sin paquete de diagnóstico para subir |

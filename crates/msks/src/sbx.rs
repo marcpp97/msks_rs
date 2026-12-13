@@ -1,6 +1,6 @@
 //! The sbx-shaped verbs on top of the existing ones: `exec`, `cp`, `prune`
 //! and `run <agent>`. They add no daemon API; each is built from `ssh`,
-//! `rsync`, `ls`/`rm` and `create`/`start`.
+//! `ls`/`rm` and `create`/`start`.
 
 use anyhow::{Result, bail};
 
@@ -87,22 +87,6 @@ pub fn exec_ssh_args(
     }
     a.push(line);
     a
-}
-
-/// The rsync arguments for `cp`: `-a`, plus link following when asked.
-pub fn cp_rsync_args(src: &str, dst: &str, follow_links: bool) -> Result<Vec<String>> {
-    let is_remote = |p: &str| crate::ssh::remote_spec(p).is_some();
-    match (is_remote(src), is_remote(dst)) {
-        (true, true) => bail!("copy between two sandboxes is not supported; go through the host"),
-        (false, false) => bail!("one side must be `sandbox:/path`"),
-        _ => {}
-    }
-    let mut a = vec!["-a".to_string()];
-    if follow_links {
-        a.push("--copy-links".into());
-    }
-    a.extend([src.to_string(), dst.to_string()]);
-    Ok(a)
 }
 
 /// A sandbox name from an agent and a directory: 2–63 of `[a-z0-9-.]`.
@@ -355,17 +339,6 @@ mod tests {
     }
 
     #[test]
-    fn cp_needs_exactly_one_remote_side() {
-        assert_eq!(
-            cp_rsync_args("./a", "box:/home/msks/", false).unwrap(),
-            vec!["-a", "./a", "box:/home/msks/"]
-        );
-        assert!(cp_rsync_args("box:/x", "./", true).unwrap().contains(&"--copy-links".to_string()));
-        assert!(cp_rsync_args("a", "b", false).is_err());
-        assert!(cp_rsync_args("a:/x", "b:/y", false).is_err());
-    }
-
-    #[test]
     fn names_and_agents() {
         assert_eq!(sandbox_name("claude", "/home/me/My Project/"), "claude-my-project");
         assert_eq!(sandbox_name("codex", "/"), "codex-work");
@@ -448,9 +421,6 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 args: vec!["-t".into(), agent_line(&exports)],
             })
         }
-        Cmd::Cp { src, dst, follow_link } => Ok(Cmd::Rsync {
-            args: cp_rsync_args(&src, &dst, follow_link)?,
-        }),
         Cmd::Prune { dry_run, force } => {
             let rows = call(c, Method::GET, "/api/v1/workspaces", None).await?;
             let stale: Vec<Value> = rows

@@ -52,27 +52,6 @@ pub fn parse(args: &[String]) -> Result<Opts> {
     Ok(o)
 }
 
-/// What rsync runs as its remote shell: `[-l user] host command...` (the same
-/// shape ssh takes). The host is the workspace; the command runs without a tty.
-pub fn parse_rsh(args: &[String]) -> Result<(Opts, String)> {
-    let mut o = Opts { tty: Some(false), ..Default::default() };
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-l" => {
-                i += 1;
-                o.user = Some(args.get(i).context("-l needs a user name")?.clone());
-            }
-            a if a.starts_with('-') => {}
-            host => {
-                o.command = args[i + 1..].to_vec();
-                return Ok((o, host.to_string()));
-            }
-        }
-        i += 1;
-    }
-    bail!("__rsh: no workspace named")
-}
 
 /// What the agent runs: no command → the user's login shell; a command is
 /// one shell line (like ssh, which joins its words with spaces).
@@ -134,6 +113,20 @@ pub async fn quiet(c: &Client, workspace: &str, script: &str) -> bool {
         ..Default::default()
     };
     matches!(drive_waiting(c, workspace, exec, false, false).await, Ok(0))
+}
+
+/// Wait until the guest's agent answers (a fresh guest needs a moment) and
+/// `user` exists there.
+pub async fn wait_agent(c: &Client, workspace: &str, user: Option<&str>) -> Result<()> {
+    let exec = Exec {
+        argv: vec!["true".into()],
+        user: Some(user.unwrap_or(DEFAULT_USER).into()),
+        ..Default::default()
+    };
+    match drive_waiting(c, workspace, exec, false, false).await? {
+        0 => Ok(()),
+        _ => bail!("cannot run commands as {} in {workspace}", user.unwrap_or(DEFAULT_USER)),
+    }
 }
 
 /// Set the guest's wall clock to ours (after a resume).

@@ -188,7 +188,6 @@ fn package_of(tool: &str) -> Option<(&'static str, &'static str, &'static str)> 
         "ip" => ("iproute2", "iproute", "iproute2"),
         "nft" => ("nftables", "nftables", "nftables"),
         "conntrack" => ("conntrack", "conntrack-tools", "conntrack-tools"),
-        "rsync" => ("rsync", "rsync", "rsync"),
         _ => return None,
     })
 }
@@ -275,7 +274,6 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
         tool("nft", &net.nft_tool, Level::Err);
         tool("conntrack", &net.conntrack_tool, Level::Warn);
     }
-    tool("rsync", "rsync", Level::Warn);
 
     rows.push(if h.exists("/dev/kvm") && !h.can_open_rw("/dev/kvm") {
         row(
@@ -699,7 +697,6 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             "ip",
             "nft",
             "conntrack",
-            "rsync",
         ];
         let mut names: Vec<&str> = tools
             .iter()
@@ -1344,7 +1341,6 @@ mod tests {
             "ip",
             "nft",
             "conntrack",
-            "rsync",
         ] {
             h.tools.insert(t.into(), (format!("/usr/bin/{t}"), false));
         }

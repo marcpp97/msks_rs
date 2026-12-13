@@ -15,7 +15,7 @@ mod policy;
 mod sbx;
 mod secret;
 mod session;
-mod ssh;
+mod cp;
 mod sshsessions;
 mod tabular;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -211,13 +211,7 @@ enum Cmd {
     /// (the `dev` image: claude); without it nothing opens and nothing is
     /// installed. Use `msks ssh` for a plain shell.
     Agent { workspace: String },
-    /// Rsync to/from a workspace; a remote path's host names the workspace
-    /// (`alpha:/dst`, `root@alpha:/x`). Arguments go to rsync verbatim.
-    Rsync {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Run a command in a workspace over ssh (sbx exec): `-w` directory, `-e`
+    /// Run a command in a workspace through its agent (sbx exec): `-w` directory, `-e`
     /// variables, `-u` login user, `-t` for a terminal.
     Exec {
         workspace: String,
@@ -240,7 +234,7 @@ enum Cmd {
         cmd: Vec<String>,
     },
     /// Copy between the host and a workspace (sbx cp): `msks cp ./f box:/dst`
-    /// or `msks cp box:/f ./`. rsync rules: a trailing `/` copies contents.
+    /// or `msks cp box:/f ./`. A trailing `/` on the source copies its contents; no rsync, tar or ssh needed.
     Cp {
         src: String,
         dst: String,
@@ -302,12 +296,6 @@ enum Cmd {
     GuiShortcut,
     /// Check this host for what msksd needs (runs `msksd doctor`).
     Doctor {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// rsync's remote shell (`rsync -e`): `[-l user] workspace command...`.
-    #[command(name = "__rsh", hide = true)]
-    Rsh {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -988,11 +976,10 @@ async fn run(mut cli: Cli) -> Result<()> {
     }
     let c = Client::from_env()?;
     let ws = |w: &str, tail: &str| format!("/api/v1/workspaces/{w}{tail}");
-    // The sbx-shaped verbs become the ssh/rsync ones.
+    // The sbx-shaped verbs become the ssh ones (agent sessions).
     if matches!(
         cli.cmd,
         Cmd::Exec { .. }
-            | Cmd::Cp { .. }
             | Cmd::Run { .. }
             | Cmd::Prune { .. }
             | Cmd::Agent { .. }
@@ -1128,6 +1115,9 @@ async fn run(mut cli: Cli) -> Result<()> {
             .with_context(|| format!("cannot run {}", prog.display()))?;
         std::process::exit(st.code().unwrap_or(1));
     }
+    if let Cmd::Cp { src, dst, follow_link } = &cli.cmd {
+        return cp::run(&c, src, dst, *follow_link).await;
+    }
     if let Cmd::Workspace(wc) = &cli.cmd {
         return workspace_bundle(&c, wc).await;
     }
@@ -1154,17 +1144,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         let code = session::run(&c, workspace, &opts).await;
         drop(guard);
         std::process::exit(code?);
-    }
-    if let Cmd::Rsh { args } = &cli.cmd {
-        let (opts, host) = session::parse_rsh(args)?;
-        std::process::exit(session::run(&c, &host, &opts).await?);
-    }
-    if let Cmd::Rsync { args } = &cli.cmd {
-        let hosts = ssh::remote_hosts(args);
-        ssh::single_workspace(&hosts)?;
-        let exe = std::env::current_exe()?.to_string_lossy().into_owned();
-        let argv = ssh::rsync_argv(&exe, args)?;
-        std::process::exit(ssh::exec(&argv)?);
     }
     if let Cmd::Tui = &cli.cmd {
         return tui::run(&c).await;
@@ -1229,8 +1208,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Uninstall { .. }
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
-        | Cmd::Rsync { .. }
-        | Cmd::Rsh { .. }
         | Cmd::Tui
         | Cmd::Console { .. }
         | Cmd::Logs { .. } => {

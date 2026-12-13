@@ -145,7 +145,7 @@ echo "home mounted: $(sh_ 'mount | grep -c " /home " || true')"
 echo "sudo without password: $(sh_ 'sudo -n true && echo yes || echo no')"
 tools=${IMAGE_TOOLS:-}
 [ -n "$tools" ] || { [ "$recipe" = dev ] && tools="git grep rg curl jq node npm docker claude gcc make python3 bash"; }
-[ -n "$tools" ] || tools="sh grep sed awk rsync"
+[ -n "$tools" ] || tools="sh grep sed awk"
 for t in $tools; do
   if sh_ "command -v $t" >/dev/null 2>&1; then echo "tool ok: $t"; else echo "tool MISSING: $t"; fi
 done

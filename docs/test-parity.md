@@ -46,7 +46,7 @@ Aplicables con tests Rust mapeados: **69 de 69**; sin ninguno («falta»): **0**
 | test_client_gui.py | 19 | fuera de alcance | GUI Qt; la GUI Rust usa iced | — |
 | test_client_proxies.py | 15 | aplicable | ordenes proxy: gramatica -L/-R y cuerpo del add | `msks:bins:proxy_spec_tests` |
 | test_client_reinvoke.py | 12 | interno, N/A | re-invocacion del proceso Python | — |
-| test_client_rsync.py | 33 | aplicable | msks rsync | `msks:bins:ssh::` |
+| test_client_rsync.py | 33 | aplicable | `msks cp` por el agente (sin rsync) | `msks:e2e:shell_runs_commands_through_the_guest_agent::` |
 | test_client_screenshot.py | 80 | fuera de alcance | screenshot, diferido (necesita pantalla) | — |
 | test_client_ssh.py | 118 | aplicable | msks ssh | `msks:bins:ssh::` |
 | test_client_sshsessions.py | 31 | aplicable | registros de sesiones ssh | `msks:bins:sshsessions::` |

@@ -1,7 +1,6 @@
 alpine-baselayout
 busybox
 musl
-rsync
 shadow
 sudo
 e2fsprogs

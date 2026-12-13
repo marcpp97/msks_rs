@@ -15,10 +15,10 @@
 # Checks: boot, power-button stop, restart/reset/delete, the cidata seed disk
 # mounted and printed by the guest, and guest networking (DHCP lease, DNS,
 # egress, host.msks, host port blocked, outside DNS blocked).
-# Second guest (real5: Alpine + rsync from Alpine's package repository + the
+# Second guest (real5: Alpine + busybox-extras for an echo service + the
 # msks-guestd agent, no sshd): the interceptor's CA reaching the guest and a
 # sentinel swapped on the way to the built-in HTTPS probe, the LLM proxy against
-# a fake upstream (the guest never sees the key), `msks ssh/exec/cp/rsync`
+# a fake upstream (the guest never sees the key), `msks ssh/exec/cp`
 # through the guest agent over vsock, a -L proxy to an echo service in the guest,
 # a -R proxy, and a virtiofs share
 # when a usable virtiofsd (>= 1.13) is installed. Parts that cannot run here
@@ -121,9 +121,9 @@ BIN=/cache/target/debug
 step "guest image (Alpine minirootfs + busybox acpid, ext4)"
 ROOT=$WORK/rootfs
 mkdir -p "$ROOT" && tar -xzf /cache/dl/alpine-minirootfs.tar.gz -C "$ROOT"
-# rsync from Alpine's repository (apk checks its package signatures); the
+# busybox-extras (tcpsvd) from Alpine's repository (apk checks its signatures); the
 # agent (msks-guestd, built by build-guestd.sh) replaces sshd.
-SSH_GUEST=1   # name kept: 1 when the guest has the agent and rsync
+SSH_GUEST=1   # name kept: 1 when the guest has the agent
 [ -x /src/.cache/guestd/msks-guestd ] || { echo "FAIL: /src/.cache/guestd/msks-guestd missing (scripts/build-guestd.sh)" >&2; exit 1; }
 install -D -m 0755 /src/.cache/guestd/msks-guestd "$ROOT/usr/sbin/msks-guestd"
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
@@ -137,8 +137,8 @@ zero c 1 5
 random c 1 8
 urandom c 1 9
 DEVS
-if ! chroot "$ROOT" /sbin/apk add --no-cache rsync busybox-extras >"$WORK/apk.log" 2>&1; then
-  SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install rsync/busybox-extras into the guest image (apk)"
+if ! chroot "$ROOT" /sbin/apk add --no-cache busybox-extras >"$WORK/apk.log" 2>&1; then
+  SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install busybox-extras into the guest image (apk)"
 fi
 rm -f "$ROOT/etc/resolv.conf" "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/random" "$ROOT/dev/urandom"
 cat > "$ROOT/etc/inittab" <<'EOF'
@@ -387,7 +387,7 @@ echo "ok: interactive mode held the connection for the decider and refused the u
 msks stop real4 | grep -q stopped || fail "stop real4"
 msks rm real4 | grep -q deleted || fail "rm real4"
 
-step "real5: interceptor swap, LLM proxy, ssh, rsync, -R proxy, virtiofs share"
+step "real5: interceptor swap, LLM proxy, agent shell and cp, -R proxy, virtiofs share"
 # Guest exec over the serial console: gexec <tag> <script> -> OUT (guest output), RC.
 gexec() {
   echo "X $1 $(printf '%s' "$2" | base64 -w0)" >>"$WORK/console-in-real5"
@@ -496,7 +496,7 @@ else
   echo "WARN: no cloud-hypervisor pid for real5; memory churn not measured"
 fi
 
-# -- shell, exec, cp and rsync through the guest agent (vsock), no ssh
+# -- shell, exec and cp through the guest agent (vsock), no ssh
 if [ "$SSH_GUEST" = 1 ]; then
   export HOME=$WORK/home; mkdir -p "$HOME"
   for _ in $(seq 1 20); do
@@ -511,14 +511,16 @@ if [ "$SSH_GUEST" = 1 ]; then
   grep -q out "$WORK/ex.out" && grep -q err "$WORK/ex.err" || fail "msks exec: stdout/stderr not carried"
   timeout 30 "$BIN/msks" exec -w /tmp real5 pwd | grep -qx /tmp || fail "msks exec -w"
   echo piped-stdin | timeout 30 "$BIN/msks" exec real5 cat | grep -qx piped-stdin || fail "msks exec: stdin not carried"
-  mkdir -p "$WORK/rs-src"; echo rsync-payload >"$WORK/rs-src/f"
-  timeout 60 "$BIN/msks" rsync -a "$WORK/rs-src/" real5:/tmp/rs-dst/ || fail "msks rsync failed"
-  timeout 30 "$BIN/msks" ssh real5 -- cat /tmp/rs-dst/f | grep -q rsync-payload || fail "rsync: the file did not arrive"
+  mkdir -p "$WORK/cp-dir/sub"; echo dir-payload >"$WORK/cp-dir/sub/f"
+  timeout 60 "$BIN/msks" cp "$WORK/cp-dir" real5:/tmp/ || fail "msks cp of a directory to the guest failed"
+  timeout 30 "$BIN/msks" ssh real5 -- cat /tmp/cp-dir/sub/f | grep -q dir-payload || fail "cp: the directory did not arrive"
+  timeout 60 "$BIN/msks" cp real5:/tmp/cp-dir/ "$WORK/cp-out/" || fail "msks cp of a directory back failed"
+  grep -q dir-payload "$WORK/cp-out/sub/f" || fail "cp: the directory did not come back"
   echo cp-payload >"$WORK/cp-src"
   timeout 60 "$BIN/msks" cp "$WORK/cp-src" real5:/tmp/cp-dst || fail "msks cp to the guest failed"
   timeout 60 "$BIN/msks" cp real5:/tmp/cp-dst "$WORK/cp-back" || fail "msks cp from the guest failed"
   grep -q cp-payload "$WORK/cp-back" || fail "msks cp: the file did not come back"
-  echo "ok: msks ssh/exec/cp/rsync worked through the guest agent (vsock), default user msks and -l root"
+  echo "ok: msks ssh/exec/cp worked through the guest agent (vsock), default user msks and -l root"
   # -L proxy: daemon-host port -> an echo service in the guest (banner proves the bridge)
   msks proxy add real5 -L 7002:localhost:7003 | grep -q . || fail "proxy add -L"
   sleep 1

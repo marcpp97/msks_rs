@@ -40,7 +40,7 @@ Until a release exists, `pull` answers 404: build with
 ## Building the shipped recipes
 
 `images/base` is the smallest image that meets the guest contract (Alpine,
-busybox init, sshd, rsync, sudo). `images/dev` adds git, gh, GNU grep, ripgrep, tmux,
+busybox init, guest agent, sudo). `images/dev` adds git, gh, GNU grep, ripgrep, tmux,
 curl, jq, bash, Node, Python (pip, uv), build tools, Docker and Claude Code.
 
 ```

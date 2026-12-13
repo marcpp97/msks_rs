@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod copy;
+
 /// vsock port the guest agent listens on.
 pub const AGENT_PORT: u32 = 1024;
 /// A frame's payload may not exceed this (a corrupt length must not allocate).

@@ -14,8 +14,22 @@ struct State {
     cfg: String,
 }
 
+/// The guest agent runs inside this process, and `msks cp` execs the agent
+/// binary as `msks-guestd --tar-*`: this binary answers those too.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = msks_guestd::tar_main(&args) {
+        std::process::exit(code);
+    }
+    if let Ok(me) = std::env::current_exe() {
+        // SAFETY: still single-threaded, before the runtime starts.
+        unsafe { std::env::set_var("MSKS_GUESTD_PATH", me) };
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     let args: Vec<String> = std::env::args().collect();
     let sock = args
         .iter()

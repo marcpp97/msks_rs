@@ -16,7 +16,7 @@ test_client_forward.py	37	A	cliente forward	msksd:bins:forward::
 test_client_gui.py	19	O	GUI Qt; la GUI Rust usa iced	
 test_client_proxies.py	15	A	ordenes proxy: gramatica -L/-R y cuerpo del add	msks:bins:proxy_spec_tests
 test_client_reinvoke.py	12	N	re-invocacion del proceso Python	
-test_client_rsync.py	33	A	msks rsync	msks:bins:ssh::
+test_client_rsync.py	33	A	`msks rsync` ya no existe (sin rsync ni ssh); lo cubre `msks cp` por el agente con tar propio	msks:e2e:shell_runs_commands_through_the_guest_agent::
 test_client_screenshot.py	80	O	screenshot, diferido (necesita pantalla)	
 test_client_ssh.py	118	A	msks ssh	msks:bins:ssh::
 test_client_sshsessions.py	31	A	registros de sesiones ssh	msks:bins:sshsessions::

@@ -127,6 +127,9 @@ fn build(e: &Exec) -> io::Result<(Command, Option<Account>)> {
         login = Some(format!("-{base}"));
         argv.push(shell);
     }
+    if argv[0] == "msks-guestd" {
+        argv[0] = self_path();
+    }
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..]);
     if let Some(l) = login {
@@ -393,4 +396,36 @@ mod tests {
         let (so, _, code) = run(sh("kill -TERM $$", false), vec![]);
         assert_eq!((so, code), (vec![], 128 + 15));
     }
+}
+
+/// Where the agent binary lives; `msks cp` runs it as `msks-guestd --tar-*`
+/// as the target user through a normal `Exec` (so file access, ownership and
+/// permissions are that user's). Tests point `MSKS_GUESTD_PATH` at their own.
+pub fn self_path() -> String {
+    std::env::var("MSKS_GUESTD_PATH").unwrap_or_else(|_| "/usr/sbin/msks-guestd".into())
+}
+
+/// `--tar-put DST [--slash] [--contents]` unpacks a tar from stdin;
+/// `--tar-get SRC [--contents] [--follow]` writes one to stdout. `None` when
+/// `args` is not a copy request. Returns the process exit code.
+pub fn tar_main(args: &[String]) -> Option<i32> {
+    let mode = args.first()?.as_str();
+    if mode != "--tar-put" && mode != "--tar-get" {
+        return None;
+    }
+    let path = std::path::PathBuf::from(args.get(1)?);
+    let has = |f: &str| args[2..].iter().any(|a| a == f);
+    let r = if mode == "--tar-put" {
+        msks_agent_proto::copy::unpack(&path, has("--slash"), has("--contents"), io::stdin().lock())
+    } else {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        msks_agent_proto::copy::pack(&path, has("--contents"), has("--follow"), &mut out).and_then(|_| out.flush())
+    };
+    Some(match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            1
+        }
+    })
 }

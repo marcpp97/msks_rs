@@ -5,7 +5,7 @@ Release:        1%{?dist}
 Summary:        AI workspaces as cloud-hypervisor microVMs (Rust rewrite of msks)
 License:        MIT
 URL:            https://github.com/marcpp97/msks_rs
-Requires:       rsync, qemu-img, nftables, iproute, procps-ng, curl, ca-certificates
+Requires:       qemu-img, nftables, iproute, procps-ng, curl, ca-certificates
 Recommends:     virtiofsd, zstd
 AutoReqProv:    no
 

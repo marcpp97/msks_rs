@@ -7,11 +7,14 @@ use std::os::unix::net::UnixListener;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = msks_guestd::tar_main(&args) {
+        std::process::exit(code);
+    }
     let r = match args.as_slice() {
         [] => listen_vsock(msks_agent_proto::AGENT_PORT),
         [f, p] if f == "--unix" => listen_unix(p),
         _ => {
-            eprintln!("usage: msks-guestd [--unix PATH]");
+            eprintln!("usage: msks-guestd [--unix PATH | --tar-put DST | --tar-get SRC]");
             std::process::exit(2);
         }
     };

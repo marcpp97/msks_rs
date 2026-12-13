@@ -30,7 +30,7 @@ proxies, DHCP, DNS and NFQUEUE handling all live inside `msksd`.
 | `msks-testkit` | `fake-ch`, a fake cloud-hypervisor used by the tests |
 | `virtiofsd-as` | small setuid helper that runs virtiofsd as another user |
 | `msksd` | the daemon: API, interceptor, LLM proxy, events, host setup |
-| `msks` | client: CLI, terminal UI, GUI (`gui` feature), ssh/rsync wrappers |
+| `msks` | client: CLI, terminal UI, GUI (`gui` feature), guest-agent sessions and `cp` |
 
 ## Compatibility with the original
 
