@@ -10,6 +10,7 @@ mod envfile;
 mod forward;
 #[cfg(feature = "gui")]
 mod gui;
+mod help;
 #[cfg(feature = "gui")]
 mod guiterm;
 mod host_tool;
@@ -221,9 +222,11 @@ fn proxy_spec(direction: &str, spec: &str, label: Option<String>) -> Result<Valu
 #[derive(Subcommand)]
 enum Cmd {
     /// Daemon health.
+    #[command(hide = true)]
     Health,
     /// Pipe stdin/stdout to a guest TCP port (ssh ProxyCommand), or with
     /// `--listen` serve a local port that forwards each connection.
+    #[command(hide = true)]
     Forward {
         workspace: String,
         port: u16,
@@ -349,6 +352,7 @@ enum Cmd {
     Workspace(WsCmd),
     /// Install the desktop entry and icon for the GUI window (Linux).
     #[command(hide = true)]
+    #[command(hide = true)]
     GuiShortcut,
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
@@ -365,7 +369,7 @@ enum Cmd {
     #[command(subcommand)]
     Daemon(daemon::DaemonCmd),
     /// Check this host for what msksd needs (runs `msksd doctor`) [alias: diagnose].
-    #[command(alias = "diagnose")]
+    #[command(name = "diagnose", alias = "doctor")]
     Doctor {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -375,6 +379,13 @@ enum Cmd {
     Names {
         filter: Option<String>,
     },
+    /// Install msks on this host: `sudo msksd setup` (packages, service, firewall; asks first).
+    Setup {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Print the client version.
+    Version,
     /// Remove msks from this host: `sudo msksd setup --uninstall` (asks first; -y, --keep-data, --dry-run).
     Uninstall {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -400,7 +411,7 @@ enum Cmd {
         follow: bool,
     },
     /// Persistent proxies owned by the daemon (sbx: port).
-    #[command(subcommand, visible_alias = "port")]
+    #[command(subcommand, name = "port", alias = "proxy")]
     Proxy(ProxyCmd),
     /// Secret placeholders: mint, list, renew, revoke, unlock.
     #[command(subcommand)]
@@ -418,6 +429,7 @@ enum Cmd {
     #[command(subcommand)]
     Settings(settings::SettingsCmd),
     /// Stream the daemon's event frames, one JSON line each.
+    #[command(hide = true)]
     Events {
         /// Stop after this many frames.
         #[arg(long)]
@@ -488,7 +500,7 @@ enum Cmd {
         quiet: bool,
     },
     /// Show one workspace as JSON.
-    #[command(visible_alias = "inspect")]
+    #[command(name = "inspect", alias = "info")]
     Info {
         workspace: String,
     },
@@ -553,19 +565,21 @@ enum Cmd {
         mem_mib: Option<i64>,
     },
     /// Disk usage and pressure report.
-    #[command(alias = "df")]
+    #[command(name = "df", alias = "storage")]
     Storage,
     /// Show a workspace's public ssh key line (the one planted at create).
+    #[command(hide = true)]
     Key {
         workspace: String,
     },
-    /// The image catalog (sbx: template).
-    #[command(visible_alias = "template")]
+    /// The image catalog: ls, pull, import, save, prune… (sbx template).
+    #[command(name = "template", alias = "image")]
     Image {
         #[command(subcommand)]
         cmd: ImageCmd,
     },
     /// API tokens.
+    #[command(hide = true)]
     Tokens {
         #[command(subcommand)]
         cmd: TokenCmd,
@@ -574,6 +588,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ImageCmd {
+    /// List the images (reference, origin, size, default).
     Ls,
     /// Save a stopped workspace's root disk as a new image (sbx template save).
     Save {
@@ -635,6 +650,7 @@ enum ImageCmd {
         #[arg(long)]
         version: Option<String>,
     },
+    /// Remove an image from the catalog (by digest or reference).
     Rm {
         digest: String,
     },
@@ -1267,26 +1283,15 @@ async fn run(mut cli: Cli) -> Result<()> {
             .with_context(|| format!("cannot run {}", prog.display()))?;
         std::process::exit(st.code().unwrap_or(1));
     }
+    if let Cmd::Version = &cli.cmd {
+        println!("msks {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if let Cmd::Setup { args } = &cli.cmd {
+        return run_msksd_as_root("installing msks", &["setup"], args);
+    }
     if let Cmd::Uninstall { args } = &cli.cmd {
-        let exe = std::env::current_exe()?;
-        let sib = exe.with_file_name("msksd");
-        let prog = if sib.exists() { sib } else { "msksd".into() };
-        // SAFETY: plain identity query.
-        let root = unsafe { client_euid() } == 0;
-        let mut cmd = if root {
-            std::process::Command::new(&prog)
-        } else {
-            eprintln!("msks: removing msks needs root; running it through sudo");
-            let mut s = std::process::Command::new("sudo");
-            s.arg(&prog);
-            s
-        };
-        let st = cmd
-            .args(["setup", "--uninstall"])
-            .args(args)
-            .status()
-            .with_context(|| format!("cannot run {}", prog.display()))?;
-        std::process::exit(st.code().unwrap_or(1));
+        return run_msksd_as_root("removing msks", &["setup", "--uninstall"], args);
     }
     if let Cmd::Cp { src, dst, follow_link } = &cli.cmd {
         return cp::run(&c, src, dst, *follow_link).await;
@@ -1384,6 +1389,8 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Daemon(_)
         | Cmd::Env { .. }
         | Cmd::Uninstall { .. }
+        | Cmd::Setup { .. }
+        | Cmd::Version
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
         | Cmd::Tui
@@ -1897,7 +1904,7 @@ fn main() {
         }
         default_hook(info);
     }));
-    let cli = Cli::parse();
+    let cli = help::parse();
     if let Err(e) = config::apply(cli.daemon.as_deref(), cli.config.as_deref()) {
         eprintln!("msks: {e:#}");
         std::process::exit(1);
@@ -1921,6 +1928,29 @@ fn main() {
         eprintln!("{}", friendly_error(&format!("{e:#}"), stderr_is_tty()));
         std::process::exit(1);
     }
+}
+
+/// Run `msksd <pre…> <args…>` as root (through sudo when needed); exits with its status.
+fn run_msksd_as_root(what: &str, pre: &[&str], args: &[String]) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let sib = exe.with_file_name("msksd");
+    let prog = if sib.exists() { sib } else { "msksd".into() };
+    // SAFETY: plain identity query.
+    let root = unsafe { client_euid() } == 0;
+    let mut cmd = if root {
+        std::process::Command::new(&prog)
+    } else {
+        eprintln!("msks: {what} needs root; running it through sudo");
+        let mut s = std::process::Command::new("sudo");
+        s.arg(&prog);
+        s
+    };
+    let st = cmd
+        .args(pre)
+        .args(args)
+        .status()
+        .with_context(|| format!("cannot run {}", prog.display()))?;
+    std::process::exit(st.code().unwrap_or(1));
 }
 
 fn stderr_is_tty() -> bool {

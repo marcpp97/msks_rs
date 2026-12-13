@@ -125,3 +125,24 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
 tienen descripción; `gui-shortcut` oculto (sigue funcionando; `setup` no lo instala).
+
+### Segunda revisión (13/12, tras `msks --help` de la instalación del usuario)
+
+Hecho: `inspect`, `port`, `template`, `diagnose` y `df` son ahora el nombre principal
+(los antiguos `info`, `proxy`, `image`, `doctor`, `storage` siguen como alias, sin
+mostrarse); existen `msks version` y `msks setup` (= `sudo msksd setup`); `stop`,
+`reset`, `template ls` y `template rm` tienen descripción; `gui-shortcut` oculto
+(se borra con la GUI); `msks --help` va agrupado (Sandbox / Management /
+Experimental / Other) y esconde `forward`, `events`, `key`, `tokens` y `health`.
+Un test (`help::tests`) exige que la tabla del help y los subcomandos reales
+coincidan, que no queden «claude», «rsync» ni «gui-shortcut» en la ayuda
+principal y que los nombres de sbx existan.
+
+Coste estimado de lo que falta (sin ver el `sbx` real; estimación, no medida):
+- `skills` (instalar «skills» de agente en un workspace): bajo, ~150 líneas (copiar
+  carpetas con `SKILL.md` al directorio de skills del agente, por el agente del guest).
+- `kit` (paquetes componibles: imagen + paquetes + env + política): medio, ~300
+  líneas sobre `msks env`/`msksenv.yaml` y `policy preset`; hay que decidir el formato.
+- `volume` con nombre, `ttl`, `schedule`: medio cada uno (disco extra por virtio-blk,
+  caducidad en el demonio, tareas en el demonio); no empezados.
+Dime cuáles quieres y en qué orden.
