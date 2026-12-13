@@ -48,6 +48,13 @@ in
     };
     services.resolved.enable = true;
 
+    # The seed writes the interceptor CA to /etc/msks/ and a profile.d export
+    # NixOS never sources; fold it into the system bundle. Read at rebuild (an
+    # impure path, the config is non-flake), so it applies from the workspace's
+    # first `nixos-rebuild switch` on.
+    security.pki.certificateFiles =
+      lib.optional (builtins.pathExists /etc/msks/interceptor-ca.crt) /etc/msks/interceptor-ca.crt;
+
     # The guest agent: how msks opens shells, runs commands and copies files
     # (vsock port 1024). Not restarted by a rebuild: that would drop the session
     # running `nixos-rebuild switch`. KillMode=process keeps sessions alive if
