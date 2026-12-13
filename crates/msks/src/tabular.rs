@@ -167,9 +167,21 @@ pub fn terminal_width() -> Option<usize> {
 }
 
 /// Print an answer the way the user asked for: JSON with `--json`, else a table.
+/// `--format yaml` was given.
+pub static YAML: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// The value as pretty JSON, or as YAML with `--format yaml`.
+pub fn dump(v: &Value) -> anyhow::Result<String> {
+    if YAML.get().copied().unwrap_or(false) {
+        Ok(serde_yaml_ng::to_string(v)?.trim_end().to_string())
+    } else {
+        Ok(serde_json::to_string_pretty(v)?)
+    }
+}
+
 pub fn print(v: &Value, json: bool) -> anyhow::Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(v)?);
+        println!("{}", dump(v)?);
     } else {
         let t = if color_on() {
             pretty_generic(v, terminal_width())

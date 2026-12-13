@@ -649,3 +649,11 @@ Matriz en `docs/sbx-parity.md` («Matriz sbx 0.55»). Añadido: `msks port publi
 ## F2 — Secrets (en curso)
 Comprobado (tests unitarios de `msksd`, 81 ok): swap de cuerpos chunked/grandes por streaming (`swapstream.rs`), scrub real→sentinel en SSE/texto, rotación de tokens (`rotate.rs`, tests de `walk`/`upsert`), más proveedores en `msks secret set` (openrouter, mistral, groq, xai, deepseek, cohere, together, npm, gemini).
 No comprobado: rotación de punta a punta con un OAuth real o por KVM; carrera entre rotación y el siguiente request (el sentinel nuevo llega tras `kick`/reconcile). Las respuestas de texto salen ahora chunked (sin Content-Length).
+
+### F2: cierre (13/12)
+Documentados los proveedores y el scrub de respuestas en `docs/networking-and-secrets.md`; `real-vm-test.sh` tiene el paso «body swap» (sin ejecutar en KVM). Diferido: insertar la `Entry` rotada directamente en `ic.entries[ws]` (la carrera con el reconcile sigue sin medirse) y un test unitario de rotación por el interceptor (necesita una fila de workspace con `ssh_pubkey` ed25519 en el store del test).
+
+### F1b: huecos contra `sbx 0.55` (13/12)
+Hecho: `policy approval ls/respond/watch`, `secret import` y `-s/--sandbox`, `template prune/load/inspect`, `ls -q`, `--format table|json|yaml`, `diagnose --format github-issue`, `mcp inspect/load/unload`, agentes `cursor`/`kiro`/`droid`/`devin` con instalador bajo demanda (también en `msks agent`, solo si la imagen los nombra). `port ls` y `exec -e` ya existían. Matriz actualizada en `docs/sbx-parity.md`.
+Comprobado: tests unitarios de `msks` (60 ok) y el e2e `parity_template_prune_ls_quiet_and_format_yaml`. NO comprobado: los instaladores de cursor/kiro/droid/devin (URLs sin verificar), `mcp load/unload` contra los CLI reales, `diagnose --format github-issue` en un host real.
+Diferido: `attach --detach-keys` (a F4, con la sesión persistente), `mcp auth`, agente `docker-agent`. No aplica: ttl, move, schedule, volume, login, setup ssh.

@@ -54,10 +54,20 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `diagnose` | `msks diagnose` = `msks doctor` | ✔ |
 | `port ls/publish/unpublish` | `msks port ls/publish/unpublish`, misma sintaxis `[[IP:]PUERTO:]PUERTO_SANDBOX[/tcp]`; sin puerto de host usa el mismo número; solo tcp | ✔ |
 | `template ls/inspect/rm/load/save` | `msks template ls/info/rm/import/save` (`save`: el disco raíz de un workspace parado, aplanado, pasa a ser una imagen; el home no entra) | ✔ |
-| `template prune` | `msks image rm` a mano | ⏳ |
+| `template prune` | `msks template prune [--dry-run]` (quita las imágenes que ningún workspace usa y que no son la predeterminada) | ✔ (F1b) |
 | `settings get/ls/set/unset` | `msks settings …` (`~/.config/msks/settings.json`: `agent.image`, `agent.ask`, `agent.user`, `ssh.retries`) | ✔ |
 | `daemon status/start/stop/restart/logs`, `log-level` | `msks daemon …` (systemctl y journalctl; sin `log-level`) | ◐ |
-| `policy …`, `secret set/ls/rm` | `msks policy …`, `msks secret …` | ✔ |
+| `policy allow/deny/check/ls/rm` | `msks policy …` | ✔ |
+| `policy approval ls/inspect/respond` | `msks policy approval ls/respond/watch <ws>` (= `egress ls/decide/watch`; `--option allow\|deny`) | ✔ (F1b; `inspect` = `ls --json`) |
+| `secret set/ls/rm`, `-s/--sandbox` | `msks secret set/ls/rm`, `-s`/`--sandbox` = `--workspace` | ✔ |
+| `secret import` | `msks secret import [-s ws] [--dry-run]`: crea un marcador por cada servicio conocido cuya variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GH_TOKEN`…) está en el host; el valor no entra al guest | ✔ (F1b) |
+| `ls -q`, `--format table\|json\|yaml`, `diagnose --format github-issue` | `msks ls -q`; `--format` global (yaml/json); `msks diagnose --format github-issue` = `doctor` en un bloque Markdown con la versión | ✔ (F1b; sin ejecutar en un host real) |
+| `mcp inspect/load/unload` | `msks mcp inspect NAME`; `mcp load/unload <ws> [NAME]` registra o quita los servidores en el agente (`/etc/msks/agent`) de un workspace en marcha | ✔ (F1b; sin probar con los CLI reales) |
+| `mcp auth` | — | ⏳ (OAuth interactivo con navegador) |
+| `attach [--detach-keys]` | — | ⏳ F4 (necesita la sesión persistente del agente en tmux) |
+| Agentes `cursor`, `kiro`, `droid`, `devin` en `run`/`agent` | instalador del proveedor (`curl … \| sh`) bajo demanda, como Node para codex; URLs sin verificar contra los instaladores reales | ◐ (F1b) |
+| Agente `docker-agent` | — | ⏳ (binario de Docker, sin canal de instalación abierto verificado) |
+| `ttl`, `move`, `schedule`, `volume`, `login`, `setup ssh` | — | ✘ nube de Docker o sin ssh: no aplica |
 | `env create/exec/plan/rm/run` + `sbxenv.yaml` | `msks env …` + `msksenv.yaml` (nombre, agente, imagen, cpus, mem_mib, env, ports, setup) | ✔ |
 | `mcp add/ls/rm/status` | `msks mcp add/ls/rm/status`: lista local; al abrir un agente se registra con su CLI (claude `mcp add-json`, codex `mcp add`, gemini `mcp add`); sin `mcp auth` | ◐ (sin probar con los agentes reales) |
 | `tui` | `msks tui` | ✔ |

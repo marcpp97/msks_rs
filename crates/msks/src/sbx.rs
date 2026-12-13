@@ -12,15 +12,21 @@ pub struct Agent {
     pub command: &'static str,
     /// Flags that make it act without asking (the workspace is the sandbox).
     pub auto: &'static str,
+    /// A vendor installer (`curl … | sh`) for agents that are not on npm.
+    pub script: Option<&'static str>,
 }
 
 pub const AGENTS: &[Agent] = &[
-    Agent { name: "claude", package: None, command: "claude", auto: "--dangerously-skip-permissions" },
-    Agent { name: "codex", package: Some("@openai/codex"), command: "codex", auto: "--dangerously-bypass-approvals-and-sandbox" },
-    Agent { name: "gemini", package: Some("@google/gemini-cli"), command: "gemini", auto: "--yolo" },
-    Agent { name: "opencode", package: Some("opencode-ai"), command: "opencode", auto: "" },
-    Agent { name: "copilot", package: Some("@github/copilot"), command: "copilot", auto: "--allow-all-tools" },
-    Agent { name: "shell", package: None, command: "bash -l", auto: "" },
+    Agent { name: "claude", package: None, command: "claude", auto: "--dangerously-skip-permissions", script: None },
+    Agent { name: "codex", package: Some("@openai/codex"), command: "codex", auto: "--dangerously-bypass-approvals-and-sandbox", script: None },
+    Agent { name: "gemini", package: Some("@google/gemini-cli"), command: "gemini", auto: "--yolo", script: None },
+    Agent { name: "opencode", package: Some("opencode-ai"), command: "opencode", auto: "", script: None },
+    Agent { name: "copilot", package: Some("@github/copilot"), command: "copilot", auto: "--allow-all-tools", script: None },
+    Agent { name: "cursor", package: None, command: "cursor-agent", auto: "--force", script: Some("https://cursor.com/install") },
+    Agent { name: "kiro", package: None, command: "kiro-cli", auto: "", script: Some("https://cli.kiro.dev/install") },
+    Agent { name: "droid", package: None, command: "droid", auto: "", script: Some("https://app.factory.ai/cli") },
+    Agent { name: "devin", package: None, command: "devin", auto: "", script: Some("https://cli.devin.ai/install.sh") },
+    Agent { name: "shell", package: None, command: "bash -l", auto: "", script: None },
 ];
 
 /// The command line that starts the agent. By default agents run in their
@@ -246,9 +252,19 @@ fn install_part(a: &Agent) -> String {
             node = NODE_ON_DEMAND,
             p = p
         ),
-        None => String::new(),
+        None => match a.script {
+            Some(u) => format!(
+                "{path}command -v {c} >/dev/null 2>&1 || {{ curl -fsSL {u} | sh; }} || exit 1; ",
+                path = SCRIPT_PATH,
+                c = a.command
+            ),
+            None => String::new(),
+        },
     }
 }
+
+/// Where vendor installers put their binaries.
+const SCRIPT_PATH: &str = "export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HOME/.cursor/bin:$PATH\"; ";
 
 /// The command `run` sends: install the agent when missing, go to the
 /// workspace directory and start it.
@@ -274,7 +290,7 @@ pub fn agent_line(exports: &str) -> String {
     let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} is not installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, l = launch(a), m = crate::mcp::setup_line(a.name)));
+        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, i = install_part(a), l = launch(a), m = crate::mcp::setup_line(a.name)));
     }
     s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s
@@ -290,13 +306,15 @@ mod tests {
     }
 
     #[test]
-    fn agent_line_follows_the_image_and_installs_nothing() {
+    fn agent_line_follows_the_image_and_installs_only_what_it_names() {
         let l = super::agent_line("export K=v; ");
         assert!(l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"), "{l}");
         assert!(l.contains("claude) command -v claude"));
         assert!(l.contains("exec claude --dangerously-skip-permissions;;"), "{l}");
         assert!(l.contains("codex) command -v codex"));
-        assert!(!l.contains("npm") && !l.contains("apk"), "{l}");
+        // The image names the agent, so a missing one is installed on demand (npm or vendor script); claude needs nothing.
+        assert!(l.contains("codex) command -v codex >/dev/null 2>&1 || { command -v npm"), "{l}");
+        assert!(l.contains("cursor) export PATH=") && l.contains("curl -fsSL https://cursor.com/install | sh"), "{l}");
         assert!(l.contains("does not declare an agent"));
         let sh = |script: &str| {
             std::process::Command::new("sh").args(["-c", script]).output().unwrap()

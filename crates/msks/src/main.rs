@@ -47,6 +47,9 @@ struct Cli {
     /// Print the daemon's answer as JSON instead of a table.
     #[arg(long, global = true, help_heading = "Global options")]
     json: bool,
+    /// Output format: table (default), json, yaml; `diagnose` also takes github-issue.
+    #[arg(long, global = true, value_parser = ["table", "json", "yaml", "github-issue"], help_heading = "Global options")]
+    format: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -453,7 +456,11 @@ enum Cmd {
     },
     /// List workspaces.
     #[command(visible_alias = "list")]
-    Ls,
+    Ls {
+        /// Only the names, one per line.
+        #[arg(short, long)]
+        quiet: bool,
+    },
     /// Show one workspace as JSON.
     #[command(visible_alias = "inspect")]
     Info {
@@ -550,11 +557,19 @@ enum ImageCmd {
     Check {
         archive: String,
     },
+    /// Remove the images no workspace uses and that are not the default (sbx template prune).
+    Prune {
+        /// List what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// One image's full record: ref, origin, hash, kernel, cmdline, default.
+    #[command(visible_alias = "inspect")]
     Info {
         reference: String,
     },
-    /// Import an archive readable by the daemon.
+    /// Import an archive readable by the daemon (sbx template load).
+    #[command(visible_alias = "load")]
     Import {
         source: String,
         #[arg(long)]
@@ -966,6 +981,12 @@ fn opt(m: &mut serde_json::Map<String, Value>, k: &str, v: Option<impl Into<Valu
 }
 
 async fn run(mut cli: Cli) -> Result<()> {
+    if matches!(cli.format.as_deref(), Some("json" | "yaml")) {
+        cli.json = true;
+    }
+    if cli.format.as_deref() == Some("yaml") {
+        let _ = tabular::YAML.set(true);
+    }
     let _ = JSON.set(cli.json);
     if let Some(o) = cli.owner.clone() {
         let _ = OWNER.set(o);
@@ -1158,7 +1179,8 @@ async fn run(mut cli: Cli) -> Result<()> {
         println!("{}", entry.display());
         return Ok(());
     }
-    if let Cmd::Mcp(_) = &cli.cmd
+    if let Cmd::Mcp(mc) = &cli.cmd
+        && !matches!(mc, mcp::McpCmd::Load { .. } | mcp::McpCmd::Unload { .. })
         && let Cmd::Mcp(mc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
         return mcp::run(mc, as_json());
@@ -1182,6 +1204,25 @@ async fn run(mut cli: Cli) -> Result<()> {
         let exe = std::env::current_exe()?;
         let sib = exe.with_file_name("msksd");
         let prog = if sib.exists() { sib } else { "msksd".into() };
+        if cli.format.as_deref() == Some("github-issue") {
+            let o = std::process::Command::new(&prog)
+                .arg("doctor")
+                .args(args)
+                .output()
+                .with_context(|| format!("cannot run {}", prog.display()))?;
+            let text = String::from_utf8_lossy(&o.stdout).into_owned()
+                + &String::from_utf8_lossy(&o.stderr);
+            let text: String = text
+                .chars()
+                .filter(|c| *c != '\u{1b}')
+                .collect();
+            println!(
+                "<!-- msks diagnose --format github-issue -->\n**msks** {}\n\n<details><summary>msks doctor</summary>\n\n```\n{}\n```\n</details>",
+                env!("CARGO_PKG_VERSION"),
+                text.trim_end()
+            );
+            std::process::exit(o.status.code().unwrap_or(1));
+        }
         let st = std::process::Command::new(&prog)
             .arg("doctor")
             .args(args)
@@ -1303,7 +1344,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Settings(_)
         | Cmd::Daemon(_)
         | Cmd::Env { .. }
-        | Cmd::Mcp(_)
         | Cmd::Uninstall { .. }
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
@@ -1315,6 +1355,25 @@ async fn run(mut cli: Cli) -> Result<()> {
         #[cfg(feature = "gui")]
         Cmd::Gui => {
             unreachable!()
+        }
+        Cmd::Mcp(mc) => {
+            let (ws, script, verb) = match mc {
+                mcp::McpCmd::Load { workspace, name } => {
+                    (workspace, mcp::load_script(&mcp::pick(&name)?), "loaded")
+                }
+                mcp::McpCmd::Unload { workspace, name } => {
+                    let names: Vec<String> = match name {
+                        Some(n) => vec![n],
+                        None => mcp::load().keys().cloned().collect(),
+                    };
+                    (workspace, mcp::unload_script(&names), "unloaded")
+                }
+                _ => unreachable!(),
+            };
+            if !session::quiet(&c, &ws, &script).await {
+                bail!("could not apply the MCP servers in {ws} (is it running, with an agent that supports MCP?)");
+            }
+            json!({"workspace": ws, "result": verb})
         }
         Cmd::Health => call(&c, Method::GET, "/api/v1/health", None).await?,
         Cmd::Create {
@@ -1425,10 +1484,16 @@ async fn run(mut cli: Cli) -> Result<()> {
             println!("{}", mounts_line(&fresh));
             return Ok(());
         }
-        Cmd::Ls => {
+        Cmd::Ls { quiet } => {
             let v = call(&c, Method::GET, "/api/v1/workspaces", None).await?;
+            if quiet {
+                for w in v.as_array().into_iter().flatten() {
+                    println!("{}", w["name"].as_str().unwrap_or_default());
+                }
+                return Ok(());
+            }
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", tabular::dump(&v)?);
                 return Ok(());
             }
             let pretty = tabular::color_on();
@@ -1662,6 +1727,33 @@ async fn run(mut cli: Cli) -> Result<()> {
                     Some(Value::Object(m)),
                 )
                 .await?
+            }
+            ImageCmd::Prune { dry_run } => {
+                let images = call(&c, Method::GET, "/api/v1/images", None).await?;
+                let wss = call(&c, Method::GET, "/api/v1/workspaces", None).await?;
+                let used: std::collections::HashSet<String> = wss
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|w| w["image_ref"].as_str().map(String::from))
+                    .collect();
+                let mut gone = Vec::new();
+                for i in images.as_array().into_iter().flatten() {
+                    let r = format!(
+                        "{}:{}",
+                        i["name"].as_str().unwrap_or_default(),
+                        i["version"].as_str().unwrap_or_default()
+                    );
+                    if i["default"].as_bool().unwrap_or(false) || used.contains(&r) {
+                        continue;
+                    }
+                    let Some(h) = i["hash"].as_str() else { continue };
+                    if !dry_run {
+                        call(&c, Method::DELETE, &format!("/api/v1/images/{h}"), None).await?;
+                    }
+                    gone.push(r);
+                }
+                json!({"removed": !dry_run, "images": gone})
             }
             ImageCmd::Rm { digest } => {
                 call(

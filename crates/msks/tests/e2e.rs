@@ -2847,3 +2847,32 @@ fn prune_all_stops_and_removes_running_workspaces() {
     let (_, out, _) = run(&["ls"]);
     assert!(!out.contains("\"up\""), "{out}");
 }
+
+#[test]
+fn parity_template_prune_ls_quiet_and_format_yaml() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let used = make_image(dir, "used", "1.0");
+    let spare = make_image(dir, "spare", "1.0");
+    assert!(run(&["template", "load", used.to_str().unwrap()]).0);
+    assert!(run(&["template", "load", spare.to_str().unwrap()]).0);
+    assert!(run(&["create", "box", "--image", "used"]).0);
+    // Dry run removes nothing; the real prune drops only the unused image.
+    let (ok, out, err) = run(&["template", "prune", "--dry-run"]);
+    assert!(ok && out.contains("spare:1.0") && !out.contains("used:1.0"), "{out} {err}");
+    assert!(run(&["template", "inspect", "spare:1.0"]).0);
+    let (ok, out, err) = run(&["template", "prune"]);
+    assert!(ok && out.contains("spare:1.0"), "{out} {err}");
+    let (_, out, _) = run(&["template", "ls"]);
+    assert!(out.contains("used") && !out.contains("spare"), "{out}");
+    // ls -q: names only; --format yaml: YAML instead of JSON.
+    let (ok, out, err) = run(&["ls", "-q"]);
+    assert!(ok && out.trim() == "box", "{out} {err}");
+    let (ok, out, err) = run(&["--format", "yaml", "ls"]);
+    assert!(ok && out.contains("name: box") && !out.contains('{'), "{out} {err}");
+    // policy approval ls maps to the egress trail: an empty list for a workspace with nothing held.
+    let (ok, _, err) = run(&["policy", "approval", "ls", "box"]);
+    assert!(ok, "{err}");
+}

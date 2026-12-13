@@ -31,6 +31,47 @@ pub enum McpCmd {
     Rm { name: String },
     /// Which agents get the servers and how.
     Status,
+    /// One server's entry as stored.
+    Inspect { name: String },
+    /// Register the servers (or one) with the agent of a running workspace now
+    /// (sbx mcp load); `agent` and `run` do it on their own when they open.
+    Load { workspace: String, name: Option<String> },
+    /// Remove the servers (or one) from the agent of a running workspace.
+    Unload { workspace: String, name: Option<String> },
+}
+
+/// A guest script that registers `servers` with the agent `/etc/msks/agent` names.
+pub fn load_script(servers: &Map<String, Value>) -> String {
+    let mut s = String::from("[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; export PATH=\"$HOME/.local/bin:$PATH\"; case \"$(cat /etc/msks/agent 2>/dev/null)\" in ");
+    for a in ["claude", "codex", "gemini"] {
+        s += &format!("{a}) {}true;; ", setup_line_for(servers, a));
+    }
+    s + "*) echo 'this workspace names no agent with MCP support' >&2; exit 1;; esac"
+}
+
+/// The inverse of `load_script` for the named servers.
+pub fn unload_script(names: &[String]) -> String {
+    let mut s = String::from("[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; export PATH=\"$HOME/.local/bin:$PATH\"; case \"$(cat /etc/msks/agent 2>/dev/null)\" in ");
+    for (a, f) in [("claude", "claude mcp remove -s user"), ("codex", "codex mcp remove"), ("gemini", "gemini mcp remove -s user")] {
+        s += &format!("{a}) ");
+        for n in names {
+            s += &format!("{f} {} >/dev/null 2>&1; ", quote(n));
+        }
+        s += "true;; ";
+    }
+    s + "*) echo 'this workspace names no agent with MCP support' >&2; exit 1;; esac"
+}
+
+/// The servers `load`/`unload` act on: all, or the one named.
+pub fn pick(name: &Option<String>) -> Result<Map<String, Value>> {
+    let m = load();
+    match name {
+        None => Ok(m),
+        Some(n) => match m.get(n) {
+            Some(e) => Ok(Map::from_iter([(n.clone(), e.clone())])),
+            None => bail!("no MCP server {n:?}"),
+        },
+    }
 }
 
 fn path() -> Option<PathBuf> {
@@ -91,6 +132,11 @@ pub fn run(c: McpCmd, json_out: bool) -> Result<()> {
             }
             save(&m)?;
         }
+        McpCmd::Inspect { name } => match m.get(&name) {
+            Some(e) => println!("{}", serde_json::to_string_pretty(e)?),
+            None => bail!("no MCP server {name:?}"),
+        },
+        McpCmd::Load { .. } | McpCmd::Unload { .. } => unreachable!("handled with a client"),
         McpCmd::Ls | McpCmd::Status => {
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&Value::Object(m))?);
@@ -183,6 +229,19 @@ mod tests {
         assert!(setup_line_for(&m, "copilot").is_empty());
         let sh = std::process::Command::new("sh").args(["-n", "-c", &c]).status().unwrap();
         assert!(sh.success());
+    }
+
+    #[test]
+    fn load_and_unload_scripts_are_valid_shell() {
+        let mut m = Map::new();
+        m.insert("fs".into(), json!({"command": "npx", "args": ["-y", "srv"], "env": {}}));
+        let l = load_script(&m);
+        assert!(l.contains("claude) claude mcp remove -s user fs"), "{l}");
+        let u = unload_script(&["fs".into()]);
+        assert!(u.contains("codex) codex mcp remove fs"), "{u}");
+        for sc in [l, u] {
+            assert!(std::process::Command::new("sh").args(["-n", "-c", &sc]).status().unwrap().success());
+        }
     }
 
     #[test]
