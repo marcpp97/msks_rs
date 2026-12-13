@@ -229,6 +229,24 @@ pub async fn start_workspace(st: &Arc<AppState>, workspace: &str) {
         publish_transition(st, r, &status, reason.as_deref(), workspace).await;
     }
     refresh_admission(st, workspace).await;
+    listen_host_tools(st, workspace).await;
+}
+
+/// Open the workspace's host-tool socket (vsock port 1025, guest → host).
+async fn listen_host_tools(st: &Arc<AppState>, workspace: &str) {
+    let sock = msks_vmm::paths::vsock_socket(&st.vmm.state_dir, workspace);
+    let (store, id) = (st.store.clone(), workspace.to_string());
+    st.host_tools.listen(&sock, workspace, move || {
+        let w = store.resolve(&id, msks_store::Viewer::Daemon).ok().flatten()?;
+        let mounts = w
+            .mounts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["guest"].as_str()?.to_string(), m["host"].as_str()?.to_string())))
+            .collect();
+        Some(crate::host_tools::Caller { id: w.id, name: w.name.unwrap_or_default(), owner_uid: w.owner_uid, mounts })
+    });
 }
 
 pub async fn refresh_admission(st: &Arc<AppState>, workspace: &str) {
@@ -270,6 +288,7 @@ async fn publish_transition(
 pub async fn stop_workspace(st: &Arc<AppState>, w: &msks_store::Workspace) {
     let had_remote = !st.proxies.remote_ports(&w.id).is_empty();
     st.proxies.stop_workspace(&w.id);
+    st.host_tools.stop(&w.id);
     if had_remote {
         refresh_admission(st, &w.id).await;
     }

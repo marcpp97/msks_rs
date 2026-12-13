@@ -14,6 +14,7 @@ mod forward;
 mod host;
 mod images_api;
 mod interceptor;
+mod host_tools;
 mod policy;
 mod llm;
 mod llm_xlate;
@@ -288,6 +289,7 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
         hub,
         consent,
         proxies: Default::default(),
+        host_tools: Arc::new(host_tools::HostTools::load(&vmm.state_dir)),
         secrets,
         store,
         driver,

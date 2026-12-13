@@ -2,6 +2,8 @@
 //! ways, report `Exit`. Generic over a `File` so tests use a socketpair and
 //! the real agent uses a vsock fd.
 
+pub mod hostcall;
+
 use msks_agent_proto::{Exec, Exit, Frame, Kind, Resize, SetTime, Signal};
 use std::ffi::{CStr, CString};
 use std::fs::File;

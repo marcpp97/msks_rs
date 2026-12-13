@@ -7,6 +7,17 @@ use std::os::unix::net::UnixListener;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A host-tool shim: `/usr/local/bin/git` is a link to this binary.
+    let argv0 = std::env::args().next().unwrap_or_default();
+    let base = argv0.rsplit('/').next().unwrap_or("").to_string();
+    if !base.is_empty() && !base.starts_with("msks-guestd") {
+        std::process::exit(msks_guestd::hostcall::call(&base, &args));
+    }
+    if let [f, tool, rest @ ..] = args.as_slice()
+        && f == "--host-tool"
+    {
+        std::process::exit(msks_guestd::hostcall::call(tool, rest));
+    }
     if let Some(code) = msks_guestd::tar_main(&args) {
         std::process::exit(code);
     }
@@ -14,7 +25,7 @@ fn main() {
         [] => listen_vsock(msks_agent_proto::AGENT_PORT),
         [f, p] if f == "--unix" => listen_unix(p),
         _ => {
-            eprintln!("usage: msks-guestd [--unix PATH | --tar-put DST | --tar-get SRC]");
+            eprintln!("usage: msks-guestd [--unix PATH | --tar-put DST | --tar-get SRC | --host-tool NAME ARGS…]");
             std::process::exit(2);
         }
     };

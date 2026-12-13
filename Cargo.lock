@@ -2981,6 +2981,7 @@ dependencies = [
  "libc",
  "msks-agent-proto",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3078,6 +3079,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "msks-age",
+ "msks-agent-proto",
  "msks-core",
  "msks-images",
  "msks-net",

@@ -30,6 +30,7 @@ pub struct AppState {
     pub hub: Arc<crate::events::EventHub>,
     pub consent: Arc<crate::consent::ConsentEngine>,
     pub proxies: crate::proxies::Proxies,
+    pub host_tools: Arc<crate::host_tools::HostTools>,
     pub secrets: Arc<crate::secrets::SecretState>,
     pub interceptor: Arc<crate::interceptor::Interceptor>,
 }
@@ -127,6 +128,12 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .post(crate::policy::add)
                 .delete(crate::policy::reset),
         )
+        .route(
+            "/api/v1/host-tools",
+            get(crate::host_tools::list).post(crate::host_tools::add),
+        )
+        .route("/api/v1/host-tools/log", get(crate::host_tools::log))
+        .route("/api/v1/host-tools/{id}", delete(crate::host_tools::remove))
         .route("/api/v1/policy/{id}", delete(crate::policy::remove))
         .route("/api/v1/policy/check", post(crate::policy::check))
         .route("/api/v1/policy/log", get(crate::policy::log))

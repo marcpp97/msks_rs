@@ -12,6 +12,12 @@ pub mod copy;
 
 /// vsock port the guest agent listens on.
 pub const AGENT_PORT: u32 = 1024;
+
+/// vsock port the host listens on for the guest's host-tool calls (guest →
+/// host: cloud-hypervisor hands the connection to `<vsock socket>_1025`).
+/// The guest sends `Exec` (argv = tool and arguments, cwd), then `Stdin`/`Eof`;
+/// the host answers `Stdout`, `Stderr`, `Exit` or `Error`.
+pub const HOST_TOOL_PORT: u32 = 1025;
 /// A frame's payload may not exceed this (a corrupt length must not allocate).
 pub const MAX_FRAME: usize = 1 << 20;
 
