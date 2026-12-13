@@ -18,7 +18,7 @@ cat "$out"/*.log >"$out/all.log"
 bad=0
 check() {
   local name=$1 op=$2 lim=$3 what=$4 v
-  v=$(grep -h "PERF $name=" "$out/all.log" | tail -n1 | sed "s/.*PERF $name=\([0-9.]*\).*/\1/")
+  v=$(awk -v k="$name" '/^PERF /{for(i=2;i<=NF;i++){split($i,a,"="); if(a[1]==k) r=a[2]}} END{print r}' "$out/all.log")
   if [ -z "$v" ]; then echo "MISSING  $what ($name)"; bad=1; return; fi
   if awk -v v="$v" -v l="$lim" "BEGIN{exit !(v $op l)}"; then echo "ok       $what: $v (target $op $lim)"
   else echo "MISS     $what: $v (target $op $lim)"; bad=1; fi

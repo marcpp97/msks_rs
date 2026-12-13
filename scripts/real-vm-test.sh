@@ -145,6 +145,8 @@ cat > "$ROOT/etc/inittab" <<'EOF'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sys /sys
 ::sysinit:/bin/mount -t devtmpfs dev /dev
+::sysinit:/bin/mkdir -p /dev/pts
+::sysinit:/bin/mount -t devpts devpts /dev/pts
 ::sysinit:/bin/echo MSKS-GUEST-UP
 ::once:/bin/sh /selftest.sh
 ::respawn:/sbin/acpid -f
@@ -393,7 +395,7 @@ gexec() {
   echo "X $1 $(printf '%s' "$2" | base64 -w0)" >>"$WORK/console-in-real5"
   for _ in $(seq 1 120); do grep -q "^X-$1-RC=" "$WORK/console5.log" && break; sleep 1; done
   grep -q "^X-$1-RC=" "$WORK/console5.log" || fail "guest exec '$1' timed out"
-  OUT=$(grep "^X-$1| " "$WORK/console5.log" | sed "s/^X-$1| //" | tr -d '\r')
+  OUT=$(grep "^X-$1| " "$WORK/console5.log" | sed "s/^X-$1| //" | tr -d "\r") || true
   RC=$(grep -m1 "^X-$1-RC=" "$WORK/console5.log" | sed 's/.*RC=\([0-9]*\).*/\1/')
 }
 SHARE_OK=0
