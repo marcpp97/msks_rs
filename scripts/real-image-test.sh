@@ -7,8 +7,8 @@
 #                                            # any image archive: the boot pass of `msks image check`
 #
 # Imports .cache/images/workspace-<name>-<version>.tar[.zst] into a throwaway
-# msksd, creates a workspace from it, waits for `msks ssh`, then reports:
-#   PERF image-ssh-ready-s, rss, guest memory (free), tools present, stop time.
+# msksd, creates a workspace from it, waits for the guest agent (`msks ssh`, no sshd), then reports:
+#   PERF image-agent-ready-s, rss, guest memory (free), tools present, stop time.
 # Env: MSKSD_BALLOON (default true), IMAGE_TOOLS ("cmd cmd ..." to check in the guest).
 set -euo pipefail
 
@@ -109,17 +109,15 @@ msks start imgtest | grep -q running || fail "start"
 T1=$(now)
 OK=0
 for _ in $(seq 1 600); do
-  if timeout 5 "$BIN/msks" ssh imgtest -v -o BatchMode=yes -o ConnectTimeout=2 true >/dev/null 2>"$WORK/ssh.err"; then OK=1; break; fi
+  if timeout 5 "$BIN/msks" ssh imgtest -- true >/dev/null 2>"$WORK/ssh.err"; then OK=1; break; fi
   sleep 0.2
 done
 T2=$(now)
 if [ "$OK" != 1 ]; then
   gip=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/msksd.log" | grep -o 'guest="*[0-9.]*' | head -n1 | tr -d 'guest="')
-  echo "---- direct probe of $gip:22 from the host side (socat, 3 s)" >&2
-  { echo | socat -T3 - "TCP:$gip:22" 2>&1 | head -c 120; echo "(socat done)"; } >&2 || true
   ip addr show 2>&1 | grep -E "^[0-9]+: msks|inet 172" >&2 || true
   ip neigh show 2>&1 | head -n 5 >&2 || true
-  echo "---- last 'msks ssh -v' stderr" >&2; tail -n 40 "$WORK/ssh.err" >&2 || true
+  echo "---- last 'msks ssh' stderr" >&2; tail -n 40 "$WORK/ssh.err" >&2 || true
   # The guest's serial shell is root: ask it what the seed left behind.
   echo "---- guest diagnostics (typed on its console)" >&2
   mark=$(wc -c <"$WORK/console.log")
@@ -127,18 +125,16 @@ if [ "$OK" != 1 ]; then
     echo 'echo DIAG-""BEGIN'
     echo 'ip addr show; ip route; cat /run/udhcpc.log; cat /etc/resolv.conf; ls /sys/class/net'
     echo 'lsmod | head -n 20; dmesg | grep -iE "virtio|eth0|net" | tail -n 15'
-    echo "sshd -T 2>&1 | grep -iE '^(authorizedkeysfile|permitrootlogin|pubkeyauth|passwordauth|usepam|allowusers|hostkey) '"
-    echo 'grep msks /etc/passwd; ls -ld /home /home/msks /home/msks/.ssh; mount | grep -E " /home | / "'
-    echo 'ls -l /etc/ssh/ssh_host_* /run/ud /var/lib/msks; cat /var/lib/msks/instance-id'
+    echo 'ps | grep msks-guestd; ls -l /dev/vsock; lsmod | grep vsock; grep msks /etc/passwd; mount | grep -E " /home | / "'
     echo 'head -n 60 /run/ud/00'
     echo 'echo DIAG-""END'
   } >>"$WORK/console-in"
   for _ in $(seq 1 20); do tail -c +$((mark + 1)) "$WORK/console.log" | grep -q '^DIAG-END' && break; sleep 0.5; done
   tail -c +$((mark + 1)) "$WORK/console.log" >&2 || true
-  fail "msks ssh never worked within 120 s"
+  fail "msks ssh (guest agent over vsock) never worked within 120 s"
 fi
-echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-ssh-ready-s=$(elapsed "$T2" "$T0") (${IMAGE_MEM_MIB:-256} MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
-sh_() { timeout 900 "$BIN/msks" ssh imgtest -o BatchMode=yes "$@"; }
+echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-agent-ready-s=$(elapsed "$T2" "$T0") (${IMAGE_MEM_MIB:-256} MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
+sh_() { timeout 900 "$BIN/msks" ssh imgtest -- "$@"; }
 echo "guest: $(sh_ 'uname -r; hostname')"
 echo "PERF guest-free-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" free=\" \$4 \" available=\" \$7}'")"
 echo "PERF guest-rootfs: $(sh_ "df -m / | awk 'NR==2 {print \"size=\" \$2 \"MiB used=\" \$3 \"MiB\"}'")"
@@ -269,4 +265,4 @@ fi
 echo "PERF image-graceful-stop-s=$(elapsed "$(now)" "$TS")"
 msks rm imgtest | grep -q deleted || fail "rm"
 echo
-echo "PASS: image $NAME:$VERSION booted, took ssh, stopped on the power button."
+echo "PASS: image $NAME:$VERSION booted, answered through the guest agent, stopped on the power button."

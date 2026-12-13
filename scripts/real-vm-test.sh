@@ -15,10 +15,12 @@
 # Checks: boot, power-button stop, restart/reset/delete, the cidata seed disk
 # mounted and printed by the guest, and guest networking (DHCP lease, DNS,
 # egress, host.msks, host port blocked, outside DNS blocked).
-# Second guest (real5, sshd + rsync from Alpine's package repository): the
-# interceptor's CA reaching the guest and a sentinel swapped on the way to the
-# built-in HTTPS probe, the LLM proxy against a fake upstream (the guest never
-# sees the key), `msks ssh`, `msks rsync`, a -R proxy, and a virtiofs share
+# Second guest (real5: Alpine + rsync from Alpine's package repository + the
+# msks-guestd agent, no sshd): the interceptor's CA reaching the guest and a
+# sentinel swapped on the way to the built-in HTTPS probe, the LLM proxy against
+# a fake upstream (the guest never sees the key), `msks ssh/exec/cp/rsync`
+# through the guest agent over vsock, a -L proxy to an echo service in the guest,
+# a -R proxy, and a virtiofs share
 # when a usable virtiofsd (>= 1.13) is installed. Parts that cannot run here
 # are reported as SKIP in the final line, never silently passed.
 #
@@ -54,6 +56,8 @@ if [ "${1:-}" != "--inner" ]; then
   [ -c /dev/kvm ] || { echo "FAIL: /dev/kvm not found on this host" >&2; exit 2; }
   command -v docker >/dev/null || { echo "FAIL: docker not found" >&2; exit 2; }
   mkdir -p "$cache"
+  # The guest agent, static (musl), built in Docker: nothing is installed on the host.
+  "$repo/scripts/build-guestd.sh" >&2
   [ -c /dev/net/tun ] || { echo "FAIL: /dev/net/tun not found on this host" >&2; exit 2; }
   extra=()
   if [ "${REAL_VM_VIRTIOFS_SANDBOX:-chroot}" = namespace ]; then
@@ -117,8 +121,11 @@ BIN=/cache/target/debug
 step "guest image (Alpine minirootfs + busybox acpid, ext4)"
 ROOT=$WORK/rootfs
 mkdir -p "$ROOT" && tar -xzf /cache/dl/alpine-minirootfs.tar.gz -C "$ROOT"
-# sshd + rsync from Alpine's repository (apk checks its package signatures).
-SSH_GUEST=1
+# rsync from Alpine's repository (apk checks its package signatures); the
+# agent (msks-guestd, built by build-guestd.sh) replaces sshd.
+SSH_GUEST=1   # name kept: 1 when the guest has the agent and rsync
+[ -x /src/.cache/guestd/msks-guestd ] || { echo "FAIL: /src/.cache/guestd/msks-guestd missing (scripts/build-guestd.sh)" >&2; exit 1; }
+install -D -m 0755 /src/.cache/guestd/msks-guestd "$ROOT/usr/sbin/msks-guestd"
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
 # The chroot needs a few device nodes (apk and ssh-keygen open /dev/null, /dev/urandom).
 mkdir -p "$ROOT/dev"
@@ -130,13 +137,8 @@ zero c 1 5
 random c 1 8
 urandom c 1 9
 DEVS
-if chroot "$ROOT" /sbin/apk add --no-cache openssh-server rsync >"$WORK/apk.log" 2>&1 \
-   && chroot "$ROOT" /usr/bin/ssh-keygen -A >>"$WORK/apk.log" 2>&1; then
-  ssh-keygen -q -t ed25519 -N '' -f "$WORK/id_test"
-  install -d -m 0700 "$ROOT/root/.ssh"
-  install -m 0600 "$WORK/id_test.pub" "$ROOT/root/.ssh/authorized_keys"
-else
-  SSH_GUEST=0; cat "$WORK/apk.log"; skip ssh "could not install sshd/rsync into the guest image (apk)"
+if ! chroot "$ROOT" /sbin/apk add --no-cache rsync >"$WORK/apk.log" 2>&1; then
+  SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install rsync into the guest image (apk)"
 fi
 rm -f "$ROOT/etc/resolv.conf" "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/random" "$ROOT/dev/urandom"
 cat > "$ROOT/etc/inittab" <<'EOF'
@@ -146,10 +148,13 @@ cat > "$ROOT/etc/inittab" <<'EOF'
 ::sysinit:/bin/echo MSKS-GUEST-UP
 ::once:/bin/sh /selftest.sh
 ::respawn:/sbin/acpid -f
-::respawn:/usr/sbin/sshd -D -e
+::respawn:/usr/sbin/msks-guestd
+::respawn:/usr/sbin/tcpsvd 0.0.0.0 7003 /echo.sh
 ::ctrlaltdel:/sbin/poweroff
 EOF
 mkdir -p "$ROOT/etc/acpi"
+# Echo service for the -L proxy check (replaces the sshd banner).
+printf '#!/bin/sh\necho ECHO-BANNER\nexec cat\n' > "$ROOT/echo.sh"; chmod 755 "$ROOT/echo.sh"
 # REAL_VM_FASTOFF=1: sync and halt at once (busybox's plain poweroff waits 1 s
 # between SIGTERM and SIGKILL); the default keeps the clean path for comparison.
 if [ "${REAL_VM_FASTOFF:-0}" = 1 ]; then
@@ -158,6 +163,10 @@ else
   printf '#!/bin/sh\n/sbin/poweroff\n' > "$ROOT/etc/acpi/power.sh"
 fi; chmod 755 "$ROOT/etc/acpi/power.sh"
 echo 'button/power power.sh' > "$ROOT/etc/acpid.conf"
+# The agent's default user (msks, uid 1000), as in the msks images.
+echo 'msks:x:1000:1000:msks:/home/msks:/bin/sh' >> "$ROOT/etc/passwd"
+echo 'msks:x:1000:' >> "$ROOT/etc/group"
+install -d -o 1000 -g 1000 -m 0755 "$ROOT/home/msks"
 # Guest self-test: prints marker lines on the serial console.
 HOSTIP=$(hostname -i | awk '{print $1}')
 mkdir -p "$ROOT/usr/share/udhcpc" "$ROOT/mnt"
@@ -436,7 +445,7 @@ if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])
 else
   skip virtiofs "no virtiofsd >= 1.13 in this container ($(virtiofsd --version 2>&1 | head -n1))"
 fi
-if [ "$SSH_GUEST" = 1 ]; then VMKEY=$(cat "$WORK/id_test.pub"); else VMKEY=$SSHKEY; fi
+VMKEY=$SSHKEY
 VMEXTRA=""; [ "$SHARE_OK" = 1 ] && VMEXTRA="--share $WORK/private/share:/mnt/share:rw"
 create_vm real5; ID5=$VMID; VMKEY=""; VMEXTRA=""
 attach_console real5 "$ID5" "$WORK/console5.log"
@@ -487,23 +496,33 @@ else
   echo "WARN: no cloud-hypervisor pid for real5; memory churn not measured"
 fi
 
-# -- ssh and rsync over the daemon's forward
+# -- shell, exec, cp and rsync through the guest agent (vsock), no ssh
 if [ "$SSH_GUEST" = 1 ]; then
-  export MSKSC_IDENTITY_FILE=$WORK/id_test HOME=$WORK/home; mkdir -p "$HOME"
+  export HOME=$WORK/home; mkdir -p "$HOME"
   for _ in $(seq 1 20); do
-    SSHOUT=$(timeout 30 "$BIN/msks" ssh real5 -o BatchMode=yes -o ConnectTimeout=10 echo SSH-OK 2>"$WORK/ssh.err") && break; sleep 2; done
-  echo "$SSHOUT" | grep -q SSH-OK || { cat "$WORK/ssh.err"; fail "msks ssh did not run a command in the guest"; }
+    SSHOUT=$(timeout 30 "$BIN/msks" ssh real5 -- echo AGENT-OK 2>"$WORK/ssh.err") && break; sleep 2; done
+  echo "$SSHOUT" | grep -q AGENT-OK || { cat "$WORK/ssh.err"; fail "msks ssh did not run a command through the guest agent"; }
+  [ "$(timeout 30 "$BIN/msks" ssh real5 -- id -un)" = msks ] || fail "msks ssh: the default user is not msks"
+  [ "$(timeout 30 "$BIN/msks" ssh real5 -l root -- id -un)" = root ] || fail "msks ssh -l root: not root"
+  # stdout/stderr and the exit code come back; a pty is allocated with -t
+  timeout 30 "$BIN/msks" exec real5 'echo out; echo err >&2; exit 7' >"$WORK/ex.out" 2>"$WORK/ex.err" && fail "msks exec: exit code 7 was lost"
+  grep -q out "$WORK/ex.out" && grep -q err "$WORK/ex.err" || fail "msks exec: stdout/stderr not carried"
+  timeout 30 "$BIN/msks" exec -w /tmp real5 pwd | grep -qx /tmp || fail "msks exec -w"
+  echo piped-stdin | timeout 30 "$BIN/msks" exec real5 cat | grep -qx piped-stdin || fail "msks exec: stdin not carried"
   mkdir -p "$WORK/rs-src"; echo rsync-payload >"$WORK/rs-src/f"
   timeout 60 "$BIN/msks" rsync -a "$WORK/rs-src/" real5:/tmp/rs-dst/ || fail "msks rsync failed"
-  timeout 30 "$BIN/msks" ssh real5 -o BatchMode=yes cat /tmp/rs-dst/f | grep -q rsync-payload || fail "rsync: the file did not arrive"
-  unset MSKSC_IDENTITY_FILE
-  echo "ok: msks ssh ran a command and msks rsync copied a file into the guest"
-  # -L proxy: daemon-host port -> the guest's sshd (banner proves the bridge)
-  msks proxy add real5 -L 7002:localhost:22 | grep -q . || fail "proxy add -L"
+  timeout 30 "$BIN/msks" ssh real5 -- cat /tmp/rs-dst/f | grep -q rsync-payload || fail "rsync: the file did not arrive"
+  echo cp-payload >"$WORK/cp-src"
+  timeout 60 "$BIN/msks" cp "$WORK/cp-src" real5:/tmp/cp-dst || fail "msks cp to the guest failed"
+  timeout 60 "$BIN/msks" cp real5:/tmp/cp-dst "$WORK/cp-back" || fail "msks cp from the guest failed"
+  grep -q cp-payload "$WORK/cp-back" || fail "msks cp: the file did not come back"
+  echo "ok: msks ssh/exec/cp/rsync worked through the guest agent (vsock), default user msks and -l root"
+  # -L proxy: daemon-host port -> an echo service in the guest (banner proves the bridge)
+  msks proxy add real5 -L 7002:localhost:7003 | grep -q . || fail "proxy add -L"
   sleep 1
   BANNER=$(exec 3<>/dev/tcp/127.0.0.1/7002 && timeout 5 head -n1 <&3) || true
-  echo "$BANNER" | grep -q '^SSH-' || fail "-L proxy: no sshd banner through the bridge: $BANNER"
-  echo "ok: -L proxy bridged a daemon-host port to the guest's sshd"
+  echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "-L proxy: no banner through the bridge (tcpsvd missing in the guest's busybox?): $BANNER"
+  echo "ok: -L proxy bridged a daemon-host port to a guest service"
 fi
 
 # -- virtiofs share
@@ -518,16 +537,16 @@ msks stop real5 | grep -q stopped || fail "stop real5"
 msks rm real5 | grep -q deleted || fail "rm real5"
 
 if [ "$SSH_GUEST" = 1 ]; then
-  step "suspend/resume through a snapshot (real6: ssh, no mounts; NOT yet run on KVM)"
-  VMKEY=$(cat "$WORK/id_test.pub"); VMEXTRA=""
+  step "suspend/resume through a snapshot (real6: agent, no mounts; NOT yet run on KVM)"
+  VMKEY=$SSHKEY; VMEXTRA=""
   create_vm real6; ID6=$VMID; VMKEY=""
-  export MSKSC_IDENTITY_FILE=$WORK/id_test HOME=$WORK/home; mkdir -p "$HOME"
-  gssh() { timeout 30 "$BIN/msks" ssh real6 -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
+  export HOME=$WORK/home; mkdir -p "$HOME"
+  gssh() { timeout 30 "$BIN/msks" ssh real6 -l root -- "$@"; }
   TC0=$(now)
   msks start real6 | grep -q '"resumed": false' || fail "real6: first start should be cold"
-  for _ in $(seq 1 60); do gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK && break; sleep 1; done
-  gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK || fail "real6: ssh never answered"
-  echo "PERF cold-ssh-ready-s=$(echo "$(now) $TC0" | awk '{printf "%.2f", $1-$2}')"
+  for _ in $(seq 1 60); do gssh echo AGENT-OK 2>/dev/null | grep -q AGENT-OK && break; sleep 1; done
+  gssh echo AGENT-OK 2>/dev/null | grep -q AGENT-OK || fail "real6: the agent never answered"
+  echo "PERF cold-agent-ready-s=$(echo "$(now) $TC0" | awk '{printf "%.2f", $1-$2}')"
   # State that only lives in memory: a tmpfs file and a running process.
   gssh 'echo snap-marker >/run/snapmark; (sleep 3600 >/dev/null 2>&1 </dev/null & echo $! >/run/sleeppid); cut -d" " -f1 /proc/uptime' >"$WORK/up1" 2>"$WORK/ssh6.err" || { cat "$WORK/ssh6.err"; fail "real6: cannot write the marker"; }
   TS=$(now)
@@ -541,19 +560,19 @@ if [ "$SSH_GUEST" = 1 ]; then
   RES=$(msks start real6) || fail "resume real6"
   echo "$RES" | grep -q '"resumed": true' || fail "start after suspend did not resume: $RES"
   echo "PERF resume-call-s=$(echo "$(now) $TR" | awk '{printf "%.2f", $1-$2}')"
-  for _ in $(seq 1 60); do gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK && break; sleep 0.2; done
-  gssh echo SSH-OK 2>/dev/null | grep -q SSH-OK || fail "real6: ssh does not answer after resume"
-  echo "PERF resume-ssh-ready-s=$(echo "$(now) $TR" | awk '{printf "%.2f", $1-$2}') (cold-ssh-ready-s above)"
+  for _ in $(seq 1 60); do gssh echo AGENT-OK 2>/dev/null | grep -q AGENT-OK && break; sleep 0.2; done
+  gssh echo AGENT-OK 2>/dev/null | grep -q AGENT-OK || fail "real6: the agent does not answer after resume"
+  echo "PERF resume-agent-ready-s=$(echo "$(now) $TR" | awk '{printf "%.2f", $1-$2}') (cold-agent-ready-s above)"
   gssh 'cat /run/snapmark; kill -0 $(cat /run/sleeppid) && echo SLEEP-ALIVE; cut -d" " -f1 /proc/uptime; date +%s' >"$WORK/after" 2>"$WORK/ssh6.err" || { cat "$WORK/ssh6.err"; fail "real6: cannot read the state after resume"; }
   grep -q snap-marker "$WORK/after" || fail "resume lost the tmpfs file"
   grep -q SLEEP-ALIVE "$WORK/after" || fail "resume lost the running process"
   awk -v a="$(cat "$WORK/up1")" -v b="$(sed -n 3p "$WORK/after")" 'BEGIN{exit !(b>a)}' || fail "guest uptime restarted: $(cat "$WORK/up1") -> $(sed -n 3p "$WORK/after")"
   SKEW=$(( $(date +%s) - $(sed -n 4p "$WORK/after") ))
-  echo "PERF guest-clock-skew-s=$SKEW (host minus guest after a 5 s suspension; was 6 before the client-side fix-up in msks ssh)"
+  echo "PERF guest-clock-skew-s=$SKEW (host minus guest after a 5 s suspension; was 6 before the client-side fix-up in msks)"
   [ "${SKEW#-}" -le 2 ] || fail "the guest clock was not corrected after the resume (skew $SKEW s)"
   echo "ok: resumed from a snapshot with its memory state intact (marker file, process, uptime)"
   # Same VM, now with the guest's page cache dropped first: compare snapshot sizes.
-  gssh 'cat /usr/bin/ssh* /bin/busybox >/dev/null 2>&1; true' || true   # warm some page cache
+  gssh 'cat /usr/bin/* /bin/busybox >/dev/null 2>&1; true' || true   # warm some page cache
   TT=$(now)
   SUSP2=$(msks suspend real6 --trim) || fail "second suspend (--trim)"
   echo "PERF suspend-trim-s=$(echo "$(now) $TT" | awk '{printf "%.2f", $1-$2}') trimmed: $(echo "$SUSP2" | grep -o '"snapshot_mib": [0-9]*') vs untrimmed above"
@@ -563,7 +582,6 @@ if [ "$SSH_GUEST" = 1 ]; then
   [ ! -d "$STATE/vms/$ID6/snapshot" ] || fail "--cold left the snapshot behind"
   msks stop real6 | grep -q stopped || fail "stop real6"
   msks rm real6 | grep -q deleted || fail "rm real6"
-  unset MSKSC_IDENTITY_FILE
 fi
 
 step "graceful stop (ACPI power button -> guest acpid -> poweroff)"

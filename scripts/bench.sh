@@ -13,6 +13,10 @@
 #               user-data/meta-data/network-config, the serial console, daemon
 #               and VMM logs, and over ssh systemd-analyze blame/critical-chain,
 #               cloud-init analyze blame, journalctl -b -o short-monotonic, dmesg.
+# NOTE: the Rust client no longer uses ssh. It needs an image that carries the
+# guest agent (the msks Alpine images); the original Debian/cloud-init images do not
+# (agent injection through the seed is deferred), so a same-image comparison with
+# the Python daemon is not possible until then. The Python side still uses ssh.
 # Same flow for both: import -> create -> start -> ssh ready -> cloud-init done
 # (if the guest has it) -> idle -> stop. Memory is PSS of the daemon and its
 # children, cloud-hypervisor excluded and reported on its own (RSS).
@@ -77,8 +81,8 @@ ssh-keygen -q -t ed25519 -N '' -f /root/id
 export MSKSC_IDENTITY_FILE=/root/id HOME=/root
 
 PASSN=0
-# gssh <cmd...>: a command in the guest through the daemon's own ssh
-gssh() { timeout 120 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND "$@"; }
+# gssh <cmd...>: a command in the guest (Rust client: the guest agent over vsock; Python client: its ssh)
+gssh() { timeout 120 "$BIN/msks" ssh bench $SSHOPTS "$@"; }
 diag_collect() {
   local impl=$1 D=/cache/diag/$1/pass$2 CHPID f
   mkdir -p "$D"
@@ -110,7 +114,7 @@ run_one() {
   PASSN=$((PASSN + 1))
   WORK=/tmp/run-$impl; rm -rf $WORK; mkdir -p $WORK; STATE=$WORK/state; SOCK=$WORK/msksd.sock
   step "[$impl] start daemon"
-  if [ "$kind" = rust ]; then BIN=$RBIN; SSHEND=; KEYARG=(--ssh-key "$(cat /root/id.pub)"); else BIN=$PBIN; SSHEND=--; KEYARG=(--pubkey /root/id.pub); fi
+  if [ "$kind" = rust ]; then BIN=$RBIN; SSHOPTS=--; KEYARG=(--ssh-key "$(cat /root/id.pub)"); else BIN=$PBIN; SSHOPTS="-o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null --"; KEYARG=(--pubkey /root/id.pub); fi
   rm -rf /root/.config/msks /root/.cache/msks; unset MSKSC_URL MSKSC_SOCKET
   if [ "$kind" = rust ]; then export MSKSC_URL=unix://$SOCK; else export MSKSC_SOCKET=$SOCK; fi
   T=$(now)
@@ -156,15 +160,15 @@ run_one() {
   # are the ones to compare.
   OK=0; AUTHFAILS=0
   for _ in $(seq 1 300); do
-    if timeout 8 "$BIN/msks" ssh bench -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -v $SSHEND true >/dev/null 2>$WORK/ssh.err; then OK=1; break; fi
+    if timeout 8 "$BIN/msks" ssh bench $SSHOPTS true >/dev/null 2>$WORK/ssh.err; then OK=1; break; fi
     if grep -qE "Permission denied|Authentications that can continue" $WORK/ssh.err; then AUTHFAILS=$((AUTHFAILS + 1)); sleep 3; else sleep 0.5; fi
   done
   T2=$(now)
   [ $OK = 1 ] || { echo "FAIL[$impl] ssh never ready"; grep -vE "^debug1: (Reading|Connecting|identity|Local|Remote|kex|SSH2|Host|Will|Server|expecting|Authentic|Offering)" $WORK/ssh.err | tail -25; find $STATE/vms/$VMID -maxdepth 2 | head -20; for f in $STATE/vms/$VMID/*.log $STATE/vms/$VMID/console*; do [ -f "$f" ] && { echo "--- $f"; tail -c 3000 "$f" | tr -d "\r"; }; done; kill $DP; return 1; }
   echo "RESULT $impl start-call-s=$(el $T1 $T0) ssh-ready-s=$(el $T2 $T0) probe-auth-fails=$AUTHFAILS cpu-ms-start-to-ssh=$(( ($(tree_cpu $DP) - cs) * 10 ))"
   # Guests with cloud-init (the Debian/Fedora/NixOS images): wait for it to finish.
-  if timeout 20 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND command -v cloud-init >/dev/null 2>&1; then
-    timeout 900 "$BIN/msks" ssh bench -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SSHEND cloud-init status --wait >"$WORK/ci.txt" 2>&1
+  if timeout 20 "$BIN/msks" ssh bench $SSHOPTS command -v cloud-init >/dev/null 2>&1; then
+    timeout 900 "$BIN/msks" ssh bench $SSHOPTS cloud-init status --wait >"$WORK/ci.txt" 2>&1
     echo "RESULT $impl cloud-init-done-s=$(el "$(now)" "$T0") cloud-init=$(tr -d '\n' <"$WORK/ci.txt" | sed 's/.*status: //')"
   else
     echo "RESULT $impl cloud-init-done-s=n/a"
