@@ -8,7 +8,8 @@
 #   - the cache is over MIN_KB, and has grown by MIN_GROWTH_KB since the last
 #     drop (so an idle guest is not woken every interval for nothing).
 # Off with `msks.dropcaches=0` on the kernel cmdline (msksd: --cmdline) or an
-# empty /etc/msks/no-idle-reclaim. Never exits with work pending: it only
+# empty /etc/msks/no-idle-reclaim. After a busy period it also asks the kernel
+# to compact memory once (see below). Never exits with work pending: it only
 # sleeps, samples /proc and writes /proc/sys/vm/drop_caches.
 INTERVAL=${MSKS_RECLAIM_INTERVAL:-30}
 MIN_KB=${MSKS_RECLAIM_MIN_KB:-32768}
@@ -22,13 +23,22 @@ cpu() { # prints "busy total" from the aggregate cpu line
 }
 cached() { awk '/^Cached:/ { print $2; exit }' "$STAMP/proc/meminfo"; }
 last=0
+busy=0
 set -- $(cpu); b0=$1; t0=$2
 while :; do
   sleep "$INTERVAL"
   set -- $(cpu); b1=$1; t1=$2
   db=$((b1 - b0)); dt=$((t1 - t0)); b0=$b1; t0=$t1
   [ "$dt" -gt 0 ] || continue
-  [ $((db * 100)) -le $((dt * 2)) ] || continue        # busy: leave it alone
+  [ $((db * 100)) -le $((dt * 2)) ] || { busy=1; continue; }   # busy: leave it alone
+  # First idle interval after work: compact free memory, so the free pages
+  # form whole blocks that free page reporting can hand back (it ignores small
+  # fragments). Experimental: a gain is not measured yet; off with
+  # MSKS_RECLAIM_COMPACT=0.
+  if [ "$busy" = 1 ] && [ "${MSKS_RECLAIM_COMPACT:-1}" = 1 ]; then
+    busy=0
+    echo 1 >"$STAMP/proc/sys/vm/compact_memory" 2>/dev/null
+  fi
   c=$(cached); [ -n "$c" ] || continue
   [ "$c" -ge "$MIN_KB" ] || continue
   [ $((c - last)) -ge "$MIN_GROWTH_KB" ] || continue

@@ -72,3 +72,16 @@ An idea, not enabled: a guest job that drops clean page cache when the guest
 is idle (`echo 1 > /proc/sys/vm/drop_caches`). It would return the cache to the
 host at the price of re-reading files. Changing what the guest does by default
 needs the owner's approval.
+
+**Memory that stays with the host after a load (b3c8cb7, dev, 256 MiB; measured by the coordinator).**
+Idle after boot: CH RSS 114 MiB (guest used 33, free 176). After `dockerd` and a
+compile: RSS 195-263 MiB while the guest again has ~181 MiB *available* and
+used 36 (so the memory is free in the guest, not in use). Idle-reclaim (page
+cache 77 → 2 MiB) moved RSS only 195 → 183. Reading, not verified: free page
+reporting hands back blocks of at least `page_reporting_order` (the pageblock
+order, 2 MiB on x86) and the free pages after a load are fragmented, so most
+of them are never reported. Change made (untested in a VM): `idle-reclaim`
+compacts memory once on the first idle interval after a busy one
+(`MSKS_RECLAIM_COMPACT=0` disables it; host test `scripts/idle-reclaim-test.sh`).
+Next candidate if that is not enough: lower `page_reporting.page_reporting_order`
+on the kernel command line (more reports, more CPU; needs a measurement).
