@@ -231,7 +231,7 @@ enum Cmd {
         #[arg(long)]
         listen: Option<String>,
     },
-    /// Ssh into a workspace over the forward (arguments go to ssh verbatim).
+    /// Shell or command in a workspace through its agent: `msks ssh ws [-l user] [-t|-T] [-- cmd]`.
     Ssh {
         workspace: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -348,6 +348,7 @@ enum Cmd {
     #[command(subcommand)]
     Workspace(WsCmd),
     /// Install the desktop entry and icon for the GUI window (Linux).
+    #[command(hide = true)]
     GuiShortcut,
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
@@ -499,6 +500,7 @@ enum Cmd {
         #[arg(long)]
         cold: bool,
     },
+    /// Stop a workspace (sbx stop); `--suspend` snapshots it instead.
     Stop {
         workspace: String,
         /// Snapshot instead of shutting down (like `suspend`; `start` resumes).
@@ -516,6 +518,8 @@ enum Cmd {
         #[arg(long)]
         trim: bool,
     },
+    /// Return a workspace to its image: root disk back to pristine, home kept
+    /// (for sbx's reset-everything use `msks prune --all`).
     Reset {
         workspace: String,
     },

@@ -101,3 +101,27 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 ## Pendiente de esta tabla
 
 Ver `PLAN-RUST.md`, sección «Producto final comparable a sbx».
+
+## Verbo a verbo (revisión del 13/12, con `msks --help`)
+
+Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
+
+| sbx | msks | |
+|---|---|---|
+| attach, cp, create, exec, ls, rm, run, stop, prune, tui, completion, settings, mcp, env, policy, secret, daemon | mismo nombre visible en `msks --help` | igual |
+| inspect | `msks info` (alias `inspect`, visible) | igual |
+| port | `msks proxy` (alias `port`, visible) | igual |
+| template | `msks image` (alias `template`, visible) | igual |
+| diagnose | `msks doctor` (alias `diagnose`; sin ejecutar `sudo`) | igual |
+| df | `msks storage` (alias `df`) | igual |
+| reset | `msks reset <ws>` = un workspace a su imagen; el «todo» de sbx es `msks prune --all` | peor (semántica distinta, documentada en el help) |
+| exec / attach / run | por el agente vsock, sin ssh ni tmux; sesiones persistentes | mejor |
+| policy | red cerrada por defecto con `balanced`, 403 que dice cómo permitir | mejor |
+| version | `msks --version` / `-V` (no hay verbo `version`) | igual (otra forma) |
+| setup | `msksd setup` (no `msks setup`) | peor (otro binario, necesita root) |
+| move | `msks workspace export/import` entre instalaciones | peor (otro verbo) |
+| volume | `msks home/root export/import`; sin volúmenes con nombre | falta |
+| ttl, schedule, kit, skills, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
+
+Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
+tienen descripción; `gui-shortcut` oculto (sigue funcionando, lo instala `msksd setup`).
