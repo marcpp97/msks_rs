@@ -124,4 +124,4 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 | ttl, schedule, kit, skills, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
-tienen descripción; `gui-shortcut` oculto (sigue funcionando, lo instala `msksd setup`).
+tienen descripción; `gui-shortcut` oculto (sigue funcionando; `setup` no lo instala).
