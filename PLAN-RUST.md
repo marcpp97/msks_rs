@@ -459,6 +459,20 @@ Coordinación: `real-vm-test.sh` PASS sobre fccc8a6 (rc=0): arranque 0,68 s, ssh
 
 **Requiere el PC del usuario (no hecho aquí):** ejecutar `setup --uninstall` real; probar la política firewalld con la salida a internet del guest; reprobar `msks run shell`; `ufw`/Ubuntu; rpm/Fedora Server.
 
+## Fase 13: agente en el guest por vsock, sin ssh (decidido por el usuario, 13/12)
+
+Decisión: el cliente deja de usar ssh. `msks shell/ssh`, `exec`, `agent`, `run`, la pestaña Terminal de la GUI y el ajuste de reloj pasan por un agente dentro del guest (`msks-guestd`) al que el demonio habla por vsock. Ventajas: sin `sshd`, sin claves ni `known_hosts`, sin esperar a la red (ssh listo ≈1,05 s en Alpine, ≈8 s en Debian: sin medir cuánto se gana), y funciona aunque el guest no tenga NIC.
+
+Diseño:
+- vsock de cloud-hypervisor: `"vsock": {"cid": 3, "socket": "<vm>/vsock.sock"}`. El host abre el socket unix, envía `CONNECT 1024\n` y recibe `OK <n>\n`; después es un flujo en bruto. El cid puede ser el mismo en todas las VMs (el socket es por VM).
+- Protocolo (`crates/msks-agent-proto`): tramas `kind u8, len u32 BE, payload`. `Exec{argv, env, cwd, user, tty, rows, cols}`, `Stdin`, `Stdout`, `Stderr`, `Resize`, `Signal`, `Eof`, `Exit{code}`, `Error`, `SetTime`.
+- Agente (`crates/msks-guestd`, binario estático musl en las imágenes, lanzado por el init): escucha en el puerto 1024, una conexión = un comando; pty o pipes; corre como root y baja al usuario pedido (`msks`).
+- Demonio: websocket `/workspaces/{id}/exec` (como `console`/`forward`) que abre el vsock y puentea tramas; autorización por uid como el resto.
+- Cliente: `msks shell`/`ssh`, `exec`, `agent`, `run` usan ese canal; `rsync`/`cp`/`home` y los reenvíos se hacen por tramas o `tar` sobre el mismo canal (a diseñar).
+- Compatibilidad: la API del original (`/ssh-key`, imágenes con `sshd`) sigue existiendo y un test la fija, pero el cliente propio no la usa. Imágenes del original (Debian) no llevan agente: para ellas queda ssh o hay que añadirlo (decisión pendiente).
+
+Estado: (1) `msks-agent-proto` hecho, 3 tests. (2) `msks-guestd` escrito (pty y pipes, usuario, SetTime), probado con un socketpair en el host. Sin hacer: vsock en `vm_config`, cliente del demonio, websocket, cambio del cliente, agente en `images/*` y en el init, GUI. Sin KVM: lo de vsock real solo lo prueba coordinación.
+
 ## Pendiente
 
 **Logs:** `.cache/` (incluido `.cache/real-vm/<script>-<hash>.log`) se borró a petición del usuario. Las cifras de las pruebas reales están copiadas arriba; los logs ya no están en el repo.

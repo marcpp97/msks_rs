@@ -2855,6 +2855,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "msks-agent-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "msks-core"
 version = "0.1.0"
 dependencies = [
@@ -2864,6 +2872,15 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "msks-guestd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "msks-agent-proto",
+ "serde_json",
 ]
 
 [[package]]

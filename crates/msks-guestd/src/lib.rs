@@ -1,0 +1,394 @@
+//! Serve one connection: read `Exec`, run it (pty or pipes), pump bytes both
+//! ways, report `Exit`. Generic over a `File` so tests use a socketpair and
+//! the real agent uses a vsock fd.
+
+use msks_agent_proto::{Exec, Exit, Frame, Kind, Resize, SetTime, Signal};
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+type Out = Arc<Mutex<File>>;
+
+fn send(out: &Out, f: Frame) -> io::Result<()> {
+    out.lock().unwrap().write_all(&f.encode())
+}
+
+struct Reader {
+    f: File,
+    buf: Vec<u8>,
+}
+
+impl Reader {
+    fn next(&mut self) -> io::Result<Option<Frame>> {
+        loop {
+            match Frame::decode(&mut self.buf) {
+                Ok(Some(f)) => return Ok(Some(f)),
+                Ok(None) => {}
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
+            }
+            let mut chunk = [0u8; 16384];
+            let n = self.f.read(&mut chunk)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+}
+
+struct Account {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    groups: Vec<libc::gid_t>,
+    name: String,
+    home: String,
+    shell: String,
+}
+
+fn lookup(user: &str) -> io::Result<Account> {
+    let cname = CString::new(user).map_err(|_| io::Error::other("bad user name"))?;
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0u8; 4096];
+    let mut res: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe { libc::getpwnam_r(cname.as_ptr(), &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut res) };
+    if rc != 0 || res.is_null() {
+        return Err(io::Error::other(format!("no such user: {user}")));
+    }
+    let s = |p: *const libc::c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    let mut n: libc::c_int = 32;
+    let mut groups = vec![0 as libc::gid_t; n as usize];
+    unsafe {
+        if libc::getgrouplist(cname.as_ptr(), pw.pw_gid, groups.as_mut_ptr(), &mut n) < 0 {
+            groups = vec![0 as libc::gid_t; n as usize];
+            libc::getgrouplist(cname.as_ptr(), pw.pw_gid, groups.as_mut_ptr(), &mut n);
+        }
+    }
+    groups.truncate(n.max(0) as usize);
+    Ok(Account {
+        uid: pw.pw_uid,
+        gid: pw.pw_gid,
+        groups,
+        name: user.to_string(),
+        home: s(pw.pw_dir),
+        shell: s(pw.pw_shell),
+    })
+}
+
+fn open_pty(rows: u16, cols: u16) -> io::Result<(File, File, String)> {
+    unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        if m < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let master = File::from_raw_fd(m);
+        if libc::grantpt(m) < 0 || libc::unlockpt(m) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut name = [0 as libc::c_char; 128];
+        if libc::ptsname_r(m, name.as_mut_ptr(), name.len()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let path = CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned();
+        let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        if s < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let slave = File::from_raw_fd(s);
+        set_winsize(m, rows, cols);
+        Ok((master, slave, path))
+    }
+}
+
+fn set_winsize(fd: i32, rows: u16, cols: u16) {
+    let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
+}
+
+/// Where the host's stdin bytes go.
+enum Sink {
+    Pipe(Option<std::process::ChildStdin>),
+    Pty(File),
+}
+
+fn build(e: &Exec) -> io::Result<(Command, Option<Account>)> {
+    let acct = match e.user.as_deref() {
+        Some(u) => Some(lookup(u)?),
+        None => None,
+    };
+    let mut argv = e.argv.clone();
+    let mut login = None;
+    if argv.is_empty() {
+        let shell = acct.as_ref().map(|a| a.shell.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        let base = shell.rsplit('/').next().unwrap_or("sh").to_string();
+        login = Some(format!("-{base}"));
+        argv.push(shell);
+    }
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..]);
+    if let Some(l) = login {
+        c.arg0(l);
+    }
+    c.env_clear();
+    c.env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    if let Some(a) = &acct {
+        c.env("HOME", &a.home).env("USER", &a.name).env("LOGNAME", &a.name).env("SHELL", &a.shell);
+    }
+    if e.tty {
+        c.env("TERM", "xterm-256color");
+    }
+    for (k, v) in &e.env {
+        c.env(k, v);
+    }
+    if let Some(d) = e.cwd.clone().or_else(|| acct.as_ref().map(|a| a.home.clone())) {
+        c.current_dir(d);
+    }
+    Ok((c, acct))
+}
+
+/// Applied in the child after fork: only raw syscalls.
+fn pre_exec_for(acct: Option<(libc::uid_t, libc::gid_t, Vec<libc::gid_t>)>, tty: bool) -> impl FnMut() -> io::Result<()> {
+    move || unsafe {
+        if tty {
+            if libc::setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::ioctl(0, libc::TIOCSCTTY, 0);
+        }
+        if let Some((uid, gid, groups)) = &acct
+            && (libc::setgroups(groups.len(), groups.as_ptr()) < 0 || libc::setgid(*gid) < 0 || libc::setuid(*uid) < 0)
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+fn pump(mut src: impl Read, out: Out, kind: Kind) {
+    let mut b = [0u8; 16384];
+    loop {
+        match src.read(&mut b) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if send(&out, Frame::new(kind, &b[..n])).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub fn serve(conn: File) -> io::Result<()> {
+    let out: Out = Arc::new(Mutex::new(conn.try_clone()?));
+    let mut rd = Reader { f: conn, buf: Vec::new() };
+    let first = match rd.next()? {
+        Some(f) => f,
+        None => return Ok(()),
+    };
+    match first.kind {
+        Kind::SetTime => {
+            let t: SetTime = first.parse().map_err(io::Error::other)?;
+            let ts = libc::timespec { tv_sec: t.epoch, tv_nsec: 0 };
+            let rc = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+            if rc < 0 {
+                send(&out, Frame::new(Kind::Error, io::Error::last_os_error().to_string()))?;
+                return send(&out, Frame::exit(1));
+            }
+            return send(&out, Frame::exit(0));
+        }
+        Kind::Exec => {}
+        k => {
+            send(&out, Frame::new(Kind::Error, format!("expected exec, got {k:?}")))?;
+            return send(&out, Frame::exit(1));
+        }
+    }
+    let e: Exec = first.parse().map_err(io::Error::other)?;
+    let (mut cmd, acct) = match build(&e) {
+        Ok(x) => x,
+        Err(err) => {
+            send(&out, Frame::new(Kind::Error, err.to_string()))?;
+            return send(&out, Frame::exit(127));
+        }
+    };
+    let ids = acct.as_ref().map(|a| (a.uid, a.gid, a.groups.clone()));
+    unsafe { cmd.pre_exec(pre_exec_for(ids, e.tty)) };
+
+    let mut readers: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let (mut child, sink, master_fd) = if e.tty {
+        let (master, slave, path) = match open_pty(e.rows.max(1), e.cols.max(1)) {
+            Ok(x) => x,
+            Err(err) => {
+                send(&out, Frame::new(Kind::Error, format!("pty: {err}")))?;
+                return send(&out, Frame::exit(127));
+            }
+        };
+        if let Some(a) = &acct
+            && let Ok(p) = CString::new(path)
+        {
+            unsafe { libc::chown(p.as_ptr(), a.uid, a.gid) };
+        }
+        cmd.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
+        let child = spawn(&mut cmd, &out)?;
+        // `cmd` still holds the slave fds: without this the master never
+        // sees EOF when the command ends.
+        drop(cmd);
+        let o = out.clone();
+        let m2 = master.try_clone()?;
+        readers.push(std::thread::spawn(move || pump(m2, o, Kind::Stdout)));
+        let fd = master.as_raw_fd();
+        (child, Sink::Pty(master), fd)
+    } else {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = spawn(&mut cmd, &out)?;
+        let (so, se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let (o1, o2) = (out.clone(), out.clone());
+        readers.push(std::thread::spawn(move || pump(so, o1, Kind::Stdout)));
+        readers.push(std::thread::spawn(move || pump(se, o2, Kind::Stderr)));
+        let si = child.stdin.take();
+        (child, Sink::Pipe(si), -1)
+    };
+    let sink = Arc::new(Mutex::new(sink));
+    let pid = child.id() as i32;
+    let tty = e.tty;
+    let s2 = sink.clone();
+    // Host → guest. Detached: it ends when the host closes the connection.
+    std::thread::spawn(move || {
+        while let Ok(Some(f)) = rd.next() {
+            match f.kind {
+                Kind::Stdin => {
+                    let mut g = s2.lock().unwrap();
+                    let _ = match &mut *g {
+                        Sink::Pipe(Some(p)) => p.write_all(&f.payload),
+                        Sink::Pty(m) => m.write_all(&f.payload),
+                        _ => Ok(()),
+                    };
+                }
+                Kind::Eof => {
+                    let mut g = s2.lock().unwrap();
+                    match &mut *g {
+                        Sink::Pipe(p) => *p = None,
+                        Sink::Pty(m) => {
+                            let _ = m.write_all(&[4]);
+                        }
+                    }
+                }
+                Kind::Resize => {
+                    if let Ok(r) = f.parse::<Resize>()
+                        && master_fd >= 0
+                    {
+                        set_winsize(master_fd, r.rows, r.cols);
+                        unsafe { libc::kill(-pid, libc::SIGWINCH) };
+                    }
+                }
+                Kind::Signal => {
+                    if let Ok(s) = f.parse::<Signal>() {
+                        unsafe { libc::kill(if tty { -pid } else { pid }, s.signo) };
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Host went away: do not leave the command running.
+        unsafe { libc::kill(if tty { -pid } else { pid }, libc::SIGHUP) };
+    });
+
+    let status = child.wait()?;
+    for h in readers {
+        let _ = h.join();
+    }
+    let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+    send(&out, Frame::json(Kind::Exit, &Exit { code }))
+}
+
+fn spawn(cmd: &mut Command, out: &Out) -> io::Result<std::process::Child> {
+    cmd.spawn().inspect_err(|e| {
+        let _ = send(out, Frame::new(Kind::Error, format!("{e}")));
+        let _ = send(out, Frame::exit(127));
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    fn pair() -> (File, UnixStream) {
+        let (a, b) = UnixStream::pair().unwrap();
+        let f = unsafe { File::from_raw_fd(std::os::fd::IntoRawFd::into_raw_fd(a)) };
+        (f, b)
+    }
+
+    fn collect(host: &mut UnixStream) -> (Vec<u8>, Vec<u8>, i32) {
+        let (mut so, mut se, mut buf) = (vec![], vec![], vec![]);
+        loop {
+            let mut chunk = [0u8; 4096];
+            let n = host.read(&mut chunk).unwrap();
+            assert!(n > 0, "connection closed before Exit");
+            buf.extend_from_slice(&chunk[..n]);
+            while let Some(fr) = Frame::decode(&mut buf).unwrap() {
+                match fr.kind {
+                    Kind::Stdout => so.extend(fr.payload),
+                    Kind::Stderr => se.extend(fr.payload),
+                    Kind::Exit => return (so, se, fr.parse::<Exit>().unwrap().code),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn run(e: Exec, extra: Vec<Frame>) -> (Vec<u8>, Vec<u8>, i32) {
+        let (f, mut host) = pair();
+        let t = std::thread::spawn(move || serve(f));
+        host.write_all(&Frame::json(Kind::Exec, &e).encode()).unwrap();
+        for x in extra {
+            host.write_all(&x.encode()).unwrap();
+        }
+        let r = collect(&mut host);
+        t.join().unwrap().unwrap();
+        r
+    }
+
+    fn sh(script: &str, tty: bool) -> Exec {
+        Exec { argv: vec!["sh".into(), "-c".into(), script.into()], tty, rows: 24, cols: 80, ..Default::default() }
+    }
+
+    #[test]
+    fn pipes_keep_stdout_stderr_and_exit_code_apart() {
+        let (so, se, code) = run(sh("echo out; echo err >&2; exit 3", false), vec![]);
+        assert_eq!((so, se, code), (b"out\n".to_vec(), b"err\n".to_vec(), 3));
+    }
+
+    #[test]
+    fn stdin_reaches_the_command_until_eof() {
+        let extra = vec![Frame::new(Kind::Stdin, "hola\n"), Frame::new(Kind::Eof, "")];
+        let (so, _, code) = run(sh("tr a-z A-Z", false), extra);
+        assert_eq!((so, code), (b"HOLA\n".to_vec(), 0));
+    }
+
+    #[test]
+    fn a_pty_has_the_requested_size_and_a_tty() {
+        let (so, _, code) = run(sh("test -t 0 && stty size", true), vec![]);
+        assert_eq!(code, 0);
+        assert!(String::from_utf8_lossy(&so).contains("24 80"), "{so:?}");
+    }
+
+    #[test]
+    fn a_missing_program_is_an_error_and_127() {
+        let e = Exec { argv: vec!["/no/such/prog".into()], ..Default::default() };
+        let (f, mut host) = pair();
+        let t = std::thread::spawn(move || serve(f));
+        host.write_all(&Frame::json(Kind::Exec, &e).encode()).unwrap();
+        let (_, _, code) = collect(&mut host);
+        let _ = t.join();
+        assert_eq!(code, 127);
+    }
+
+    #[test]
+    fn a_killed_command_reports_128_plus_the_signal() {
+        let (so, _, code) = run(sh("kill -TERM $$", false), vec![]);
+        assert_eq!((so, code), (vec![], 128 + 15));
+    }
+}
