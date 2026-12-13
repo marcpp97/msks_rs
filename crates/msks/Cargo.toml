@@ -10,6 +10,7 @@ description = "msks client (Rust rewrite)"
 anyhow.workspace = true
 msks-age.workspace = true
 msks-core.workspace = true
+libc.workspace = true
 msks-agent-proto = { path = "../msks-agent-proto" }
 msks-images.workspace = true
 base64 = "0.22"

@@ -139,37 +139,42 @@ pub async fn console(c: Client, path: String) -> Result<()> {
     r
 }
 
-/// Puts the terminal in raw mode via `stty` and restores it on drop.
-pub(crate) struct RawTty(Option<String>);
+/// Puts the terminal on stdin in raw mode (no echo) and restores it on drop.
+/// Nothing happens when stdin is not a terminal.
+pub(crate) struct RawTty(Option<libc::termios>);
 
 impl RawTty {
     pub(crate) fn enter() -> Self {
-        use std::process::{Command, Stdio};
-        let saved = Command::new("stty")
-            .arg("-g")
-            .stdin(Stdio::inherit())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        if saved.is_some() {
-            let _ = Command::new("stty")
-                .arg("raw")
-                .arg("-echo")
-                .stdin(Stdio::inherit())
-                .status();
+        // SAFETY: termios calls on fd 0 with a zeroed, correctly sized struct.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) != 0 {
+                return RawTty(None);
+            }
+            let saved = t;
+            libc::cfmakeraw(&mut t);
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+            RawTty(Some(saved))
         }
-        RawTty(saved)
     }
 }
 
 impl Drop for RawTty {
     fn drop(&mut self) {
-        if let Some(s) = &self.0 {
-            let _ = std::process::Command::new("stty")
-                .arg(s)
-                .stdin(std::process::Stdio::inherit())
-                .status();
+        if let Some(t) = &self.0 {
+            // SAFETY: restores what `enter` read from the same descriptor.
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
         }
     }
 }
+
+/// Rows and columns of the terminal on stdin, if it is one.
+pub(crate) fn terminal_size() -> Option<(u16, u16)> {
+    // SAFETY: TIOCGWINSZ fills a winsize.
+    let ws = unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        (libc::ioctl(0, libc::TIOCGWINSZ, &mut ws) == 0).then_some(ws)
+    }?;
+    (ws.ws_row > 0 && ws.ws_col > 0).then_some((ws.ws_row, ws.ws_col))
+}
+

@@ -46,20 +46,48 @@ pub fn clone_file(src: &FsPath, dst: &FsPath) -> Result<(), String> {
     let mut scratch = dst.as_os_str().to_owned();
     scratch.push(".clone-tmp");
     let scratch = std::path::PathBuf::from(scratch);
-    let out = std::process::Command::new("cp")
-        .args(["--reflink=auto", "--sparse=always"])
-        .arg(src)
-        .arg(&scratch)
-        .output()
-        .map_err(|e| format!("cp: {e}"))?;
-    if !out.status.success() {
+    if let Err(e) = copy_sparse(src, &scratch) {
         let _ = std::fs::remove_file(&scratch);
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(format!("{}: {e}", src.display()));
     }
     std::fs::rename(&scratch, dst).map_err(|e| {
         let _ = std::fs::remove_file(&scratch);
         e.to_string()
     })
+}
+
+/// Copy a file keeping its holes: a reflink where the filesystem has them,
+/// else only the data extents are read and written.
+fn copy_sparse(src: &FsPath, dst: &FsPath) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+    let mut from = std::fs::File::open(src)?;
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+    const FICLONE: libc::c_ulong = 0x4004_9409;
+    // SAFETY: FICLONE takes the source descriptor as its argument.
+    if unsafe { libc::ioctl(to.as_raw_fd(), FICLONE as _, from.as_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    let len = from.metadata()?.len();
+    to.set_len(len)?;
+    let mut pos: i64 = 0;
+    loop {
+        // SAFETY: lseek on a descriptor we own.
+        let data = unsafe { libc::lseek(from.as_raw_fd(), pos, libc::SEEK_DATA) };
+        if data < 0 {
+            break; // ENXIO: no more data
+        }
+        let hole = unsafe { libc::lseek(from.as_raw_fd(), data, libc::SEEK_HOLE) };
+        let end = if hole < 0 { len as i64 } else { hole };
+        from.seek(SeekFrom::Start(data as u64))?;
+        to.seek(SeekFrom::Start(data as u64))?;
+        std::io::copy(&mut (&mut from).take((end - data) as u64), &mut to)?;
+        pos = end;
+        if pos as u64 >= len {
+            break;
+        }
+    }
+    to.sync_all()
 }
 
 /// The source's public key with its `msks-client:` comment rewritten.
@@ -204,5 +232,25 @@ pub async fn clone_workspace(
             }
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn copy_sparse_keeps_content_and_holes() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        let mut f = std::fs::File::create(&a).unwrap();
+        f.write_all(b"head").unwrap();
+        f.seek(SeekFrom::Start(8 << 20)).unwrap();
+        f.write_all(b"tail").unwrap();
+        drop(f);
+        super::copy_sparse(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        // 8 MiB of hole stays a hole (a reflink shares blocks: also small).
+        assert!(std::fs::metadata(&b).unwrap().blocks() * 512 < 1 << 20);
     }
 }

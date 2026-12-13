@@ -115,18 +115,7 @@ pub fn exec_for(o: &Opts, tty: bool, rows: u16, cols: u16) -> Exec {
 }
 
 fn term_size() -> (u16, u16) {
-    let out = std::process::Command::new("stty")
-        .arg("size")
-        .stdin(std::process::Stdio::inherit())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    out.and_then(|s| {
-        let mut it = s.split_whitespace().filter_map(|n| n.parse::<u16>().ok());
-        Some((it.next()?, it.next()?))
-    })
-    .unwrap_or((24, 80))
+    crate::forward::terminal_size().unwrap_or((24, 80))
 }
 
 /// Run it; the exit status of the command (128+signal if it was killed).
