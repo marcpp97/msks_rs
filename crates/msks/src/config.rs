@@ -202,13 +202,6 @@ pub fn apply(daemon: Option<&str>, config: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// `ssh_options` from the config, split on whitespace.
-pub fn ssh_options() -> Vec<String> {
-    std::env::var("MSKSC_SSH_OPTIONS")
-        .map(|s| s.split_whitespace().map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Boot as fast as the contract allows: mounts, modules, DHCP in the background,
-# the seed, then init starts acpid and sshd.
+# the guest agent, the seed, then init starts acpid and sshd.
 mount -t proc proc /proc
 mount -t sysfs sys /sys 2>/dev/null || true
 mount -t devtmpfs dev /dev 2>/dev/null || true
@@ -20,6 +20,13 @@ echo 1 > /proc/sys/vm/overcommit_memory
 grep -v '^#' /etc/msks/modules | while read -r m; do
   [ -n "$m" ] && modprobe -q "$m" 2>/dev/null
 done
+
+# The guest agent: how msks opens shells and runs commands (vsock, no network,
+# no ssh). Up as soon as the transport module is, in the background; restarted
+# if it ever dies.
+if [ -x /usr/sbin/msks-guestd ]; then
+  ( while :; do /usr/sbin/msks-guestd; sleep 1; done ) &
+fi
 
 # Ten seconds after boot, so it never competes with DHCP and sshd on one vCPU.
 ( sleep 10; exec /etc/msks/zram-swap ) &

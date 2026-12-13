@@ -14,6 +14,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=${IMAGE_OUT:-$repo/.cache/images}
 recipes=("$@"); [ ${#recipes[@]} -gt 0 ] || recipes=(base dev)
+"$repo/scripts/build-guestd.sh"
 for r in "${recipes[@]}"; do "$repo/scripts/build-image.sh" "$r"; done
 entries=()
 for r in "${recipes[@]}"; do

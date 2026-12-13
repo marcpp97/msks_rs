@@ -502,7 +502,7 @@ fn images_rename_and_errors() {
         let (ok, out, err) = go(&["rsync", "-a", "src/", "seeded:/dst"]);
         assert!(ok, "{err}");
         assert!(
-            out.contains("alice@msks-") && out.contains(":/dst"),
+            out.contains("-e ") && out.contains("__rsh") && out.contains("seeded:/dst"),
             "{out}"
         );
         let (ok, _, err) = go(&["rsync", "-a", "src/", "dst/"]);
@@ -1957,6 +1957,9 @@ fn shell_runs_commands_through_the_guest_agent() {
     assert_eq!((code, out.as_str()), (3, "hola\n"), "{err}");
     let (code, out, _) = run(&["ssh", "agentws", "-l", &me, "-T", "echo $HOME >&2; echo out"]);
     assert_eq!((code, out.as_str()), (0, "out\n"));
+    // What rsync runs as its remote shell: `__rsh [-l user] workspace cmd...`.
+    let (code, out, err) = run(&["__rsh", "-l", &me, "agentws", "printf", "'%s\\n'", "viarsh"]);
+    assert_eq!((code, out.as_str()), (0, "viarsh\n"), "{err}");
     let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");

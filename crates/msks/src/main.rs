@@ -16,7 +16,6 @@ mod sbx;
 mod secret;
 mod session;
 mod ssh;
-mod sshpace;
 mod sshsessions;
 mod tabular;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -303,6 +302,12 @@ enum Cmd {
     GuiShortcut,
     /// Check this host for what msksd needs (runs `msksd doctor`).
     Doctor {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// rsync's remote shell (`rsync -e`): `[-l user] workspace command...`.
+    #[command(name = "__rsh", hide = true)]
+    Rsh {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -1150,13 +1155,15 @@ async fn run(mut cli: Cli) -> Result<()> {
         drop(guard);
         std::process::exit(code?);
     }
+    if let Cmd::Rsh { args } = &cli.cmd {
+        let (opts, host) = session::parse_rsh(args)?;
+        std::process::exit(session::run(&c, &host, &opts).await?);
+    }
     if let Cmd::Rsync { args } = &cli.cmd {
         let hosts = ssh::remote_hosts(args);
-        let host = ssh::single_workspace(&hosts)?;
-        let row = call(&c, Method::GET, &ws(host, "/ssh-key"), None).await?;
-        let id = ssh::Identity::from_row(&row)?;
+        ssh::single_workspace(&hosts)?;
         let exe = std::env::current_exe()?.to_string_lossy().into_owned();
-        let argv = ssh::rsync_argv(&id, &exe, OWNER.get().map(|s| s.as_str()), args)?;
+        let argv = ssh::rsync_argv(&exe, args)?;
         std::process::exit(ssh::exec(&argv)?);
     }
     if let Cmd::Tui = &cli.cmd {
@@ -1223,6 +1230,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
         | Cmd::Rsync { .. }
+        | Cmd::Rsh { .. }
         | Cmd::Tui
         | Cmd::Console { .. }
         | Cmd::Logs { .. } => {
