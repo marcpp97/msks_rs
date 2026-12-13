@@ -1790,24 +1790,18 @@ fn configured_pubkey() -> Result<Option<String>> {
     if let Some(f) = identity::identity_file() {
         if env("MSKSC_IDENTITY_FILE").is_none() && identity::has_passphrase(&f) {
             eprintln!(
-                "msks: using {f}, which has a passphrase: ssh will ask for it, or load it once with `ssh-add {f}`.\n      \
+                "msks: using {f}, which has a passphrase; msks cannot unlock it, so anything that signs or decrypts with it will fail.\n      \
                  For no prompts, let msks make its own key (move this one aside) or set identity_file to another key."
             );
         }
         if let Ok(text) = std::fs::read_to_string(format!("{f}.pub")) {
             return one_pubkey_line(&text).map(Some);
         }
-        let out = std::process::Command::new("ssh-keygen")
-            .args(["-y", "-P", "", "-f", f.as_str()])
-            .stdin(std::process::Stdio::null())
-            .output();
-        if let Ok(o) = out
-            && o.status.success()
-        {
-            return one_pubkey_line(&String::from_utf8_lossy(&o.stdout)).map(Some);
+        if let Some(line) = identity::public_line(&f) {
+            return one_pubkey_line(&line).map(Some);
         }
         anyhow::bail!(
-            "cannot derive the public key of the identity file {f}: no {f}.pub and ssh-keygen could not read it; \
+            "cannot derive the public key of the identity file {f}: no {f}.pub and the key could not be read (passphrase?); \
              point pubkey_file / MSKSC_PUBKEY_FILE at the public half or pass --ssh-key"
         );
     }

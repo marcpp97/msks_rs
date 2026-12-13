@@ -12,6 +12,7 @@ msks-age.workspace = true
 msks-agent-proto = { path = "../msks-agent-proto" }
 msks-images.workspace = true
 base64 = "0.22"
+ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "rand_core", "getrandom"] }
 clap.workspace = true
 clap_complete = "4"
 serde_json.workspace = true

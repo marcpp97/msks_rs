@@ -62,43 +62,53 @@ fn pub_of(key: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Whether the private key is passphrase-protected (ssh-keygen cannot read
-/// it with an empty passphrase). `false` when that cannot be told.
+/// Whether the private key is passphrase-protected (msks cannot use it
+/// without asking). `false` when that cannot be told.
 pub fn has_passphrase(key: &str) -> bool {
-    std::process::Command::new("ssh-keygen")
-        .args(["-y", "-P", "", "-f", key])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| !s.success())
+    std::fs::read_to_string(key)
+        .ok()
+        .and_then(|t| ssh_key::PrivateKey::from_openssh(t).ok())
+        .is_some_and(|k| k.is_encrypted())
+}
+
+/// The OpenSSH public-key line of an unencrypted private key file, or `None`
+/// when it cannot be read or needs a passphrase.
+pub fn public_line(key: &str) -> Option<String> {
+    let k = ssh_key::PrivateKey::from_openssh(std::fs::read_to_string(key).ok()?).ok()?;
+    if k.is_encrypted() {
+        return None;
+    }
+    k.public_key().to_openssh().ok()
 }
 
 /// Generate the dedicated key (ed25519, no passphrase, 0600) and return its
-/// path. Refuses to overwrite.
+/// path. Refuses to overwrite. No ssh-keygen needed.
 pub fn generate_dedicated() -> Result<String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let key = dedicated_key().context("no HOME: cannot place the msks key")?;
     if key.exists() {
         bail!("{} exists but has no .pub; remove it or restore the .pub", key.display());
     }
     let dir = key.parent().context("key path has no parent")?;
     std::fs::create_dir_all(dir)?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let mut k = ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
+        .map_err(|e| anyhow::anyhow!("cannot generate a key: {e}"))?;
+    k.set_comment("msks");
+    let pem = k
+        .to_openssh(ssh_key::LineEnding::LF)
+        .map_err(|e| anyhow::anyhow!("cannot encode the key: {e}"))?;
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key)?;
+        f.write_all(pem.as_bytes())?;
     }
-    let out = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "msks"])
-        .arg("-f")
-        .arg(&key)
-        .output()
-        .context("cannot run ssh-keygen (install openssh-clients)")?;
-    if !out.status.success() {
-        bail!(
-            "ssh-keygen failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
+    let public = k.public_key().to_openssh().map_err(|e| anyhow::anyhow!("{e}"))?;
+    std::fs::write(pub_of(&key), format!("{public}\n"))?;
     Ok(key.to_string_lossy().into_owned())
 }
 
