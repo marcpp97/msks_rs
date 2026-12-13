@@ -52,7 +52,7 @@ tree_cpu() {
 
 step "tools"
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync zstd procps psmisc git gcc libffi-dev libc6-dev pkg-config libssl-dev >/dev/null
+apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs iproute2 nftables curl ca-certificates openssh-client rsync zstd procps psmisc git gcc libffi-dev libc6-dev pkg-config libssl-dev >/dev/null
 mkdir -p /cache/dl
 if ! { [ -f /cache/dl/cloud-hypervisor ] && echo "$CH_SHA256  /cache/dl/cloud-hypervisor" | sha256sum -c --status; }; then
   curl -fsSL --retry 3 -o /cache/dl/cloud-hypervisor "$CH_URL" && echo "$CH_SHA256  /cache/dl/cloud-hypervisor" | sha256sum -c --status || { echo "FAIL ch" >&2; exit 1; }

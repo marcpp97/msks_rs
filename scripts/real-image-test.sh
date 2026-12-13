@@ -61,7 +61,7 @@ rss_mib() { echo $(( $(awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null 
 
 step "tools and downloads"
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync zstd procps >/dev/null
+apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs iproute2 nftables curl ca-certificates openssh-client rsync zstd procps >/dev/null
 mkdir -p /cache/dl
 if ! { [ -f /cache/dl/cloud-hypervisor ] && echo "$CH_SHA256  /cache/dl/cloud-hypervisor" | sha256sum -c --status; }; then
   curl -fsSL --retry 3 -o /cache/dl/cloud-hypervisor "$CH_URL"

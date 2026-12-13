@@ -184,7 +184,6 @@ fn package_of(tool: &str) -> Option<(&'static str, &'static str, &'static str)> 
         "virtiofsd" => ("virtiofsd", "virtiofsd", "virtiofsd"),
         "qemu-img" => ("qemu-utils", "qemu-img", "qemu"),
         "mkfs.ext4" | "resize2fs" | "e2fsck" => ("e2fsprogs", "e2fsprogs", "e2fsprogs"),
-        "mkisofs" => ("genisoimage", "genisoimage", "cdrkit"),
         "ip" => ("iproute2", "iproute", "iproute2"),
         "nft" => ("nftables", "nftables", "nftables"),
         "conntrack" => ("conntrack", "conntrack-tools", "conntrack-tools"),
@@ -268,7 +267,6 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
     tool("mkfs.ext4", &vmm.mkfs_ext4, Level::Err);
     tool("resize2fs", &vmm.resize2fs, Level::Err);
     tool("e2fsck", &vmm.e2fsck, Level::Err);
-    tool("mkisofs", &vmm.mkisofs, Level::Err);
     if net.enabled {
         tool("ip", &net.ip_tool, Level::Err);
         tool("nft", &net.nft_tool, Level::Err);
@@ -693,7 +691,6 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             "virtiofsd",
             "qemu-img",
             "mkfs.ext4",
-            "mkisofs",
             "ip",
             "nft",
             "conntrack",
@@ -1213,9 +1210,9 @@ mod tests {
         h.tools
             .insert("qemu-img".into(), ("/usr/bin/qemu-img".into(), false));
         let rows = doctor(&h, &VmmSettings::default(), &net_on());
-        let mk = rows.iter().find(|r| r.name == "mkisofs").unwrap();
+        let mk = rows.iter().find(|r| r.name == "mkfs.ext4").unwrap();
         assert_eq!(mk.level, Level::Err);
-        assert_eq!(mk.hint, vec!["sudo apt-get install -y genisoimage"]);
+        assert_eq!(mk.hint, vec!["sudo apt-get install -y e2fsprogs"]);
         let ch = rows.iter().find(|r| r.name == "cloud-hypervisor").unwrap();
         assert!(ch.hint[0].contains("static release"));
         assert_eq!(
@@ -1224,7 +1221,7 @@ mod tests {
         );
         let (text, code) = render(&rows);
         assert_eq!(code, 1);
-        assert!(text.contains("✗ mkisofs") && text.contains("error"));
+        assert!(text.contains("✗ mkfs.ext4") && text.contains("error"));
     }
 
     #[test]
@@ -1337,7 +1334,6 @@ mod tests {
             "mkfs.ext4",
             "resize2fs",
             "e2fsck",
-            "mkisofs",
             "ip",
             "nft",
             "conntrack",

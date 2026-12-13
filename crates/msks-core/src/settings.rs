@@ -84,7 +84,6 @@ pub struct VmmSettings {
     pub mkfs_ext4: String,
     pub resize2fs: String,
     pub e2fsck: String,
-    pub mkisofs: String,
     pub root_mib: u64,
     pub home_mib: u64,
     pub storage_warn_pct: u64,
@@ -122,7 +121,6 @@ impl Default for VmmSettings {
             mkfs_ext4: "mkfs.ext4".into(),
             resize2fs: "resize2fs".into(),
             e2fsck: "e2fsck".into(),
-            mkisofs: "mkisofs".into(),
             root_mib: 20480,
             home_mib: 20480,
             storage_warn_pct: 90,
@@ -180,7 +178,6 @@ impl VmmSettings {
             mkfs_ext4: get(env, "MSKSD_MKFS_EXT4", &d.mkfs_ext4),
             resize2fs: get(env, "MSKSD_RESIZE2FS", &d.resize2fs),
             e2fsck: get(env, "MSKSD_E2FSCK", &d.e2fsck),
-            mkisofs: get(env, "MSKSD_MKISOFS", &d.mkisofs),
             root_mib: get_pos_u64(env, "MSKSD_ROOT_MIB", d.root_mib)?,
             home_mib: get_pos_u64(env, "MSKSD_HOME_MIB", d.home_mib)?,
             storage_warn_pct: {

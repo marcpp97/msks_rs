@@ -99,7 +99,7 @@ fetch() { # url sha256 dest
 
 step "tools"
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs genisoimage iproute2 nftables curl ca-certificates openssh-client rsync python3 >/dev/null
+apt-get install -y -qq --no-install-recommends socat qemu-utils e2fsprogs iproute2 nftables curl ca-certificates openssh-client rsync python3 >/dev/null
 # virtiofsd for the share check: optional (Debian 12 ships an old one).
 apt-get install -y -qq --no-install-recommends virtiofsd >/dev/null 2>&1 || true
 SKIPS=""

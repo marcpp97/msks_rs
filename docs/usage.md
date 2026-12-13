@@ -9,8 +9,7 @@ cargo build --release -p msks -p msksd -p virtiofsd-as   # all three: the helper
 sudo target/release/msksd setup      # user, group, directories, systemd unit, virtiofsd-as helper
 ```
 
-`msksd` needs `cloud-hypervisor`, `qemu-img`, `mkfs.ext4` and a ISO tool
-(`mkisofs`/`genisoimage`) on the host, plus KVM. `virtiofsd >= 1.13` is needed
+`msksd` needs `cloud-hypervisor`, `qemu-img` and `mkfs.ext4` on the host, plus KVM. `virtiofsd >= 1.13` is needed
 only for shared folders. These binaries are not part of this repository.
 
 Package dependencies (the `.deb` and rpm): `curl` and `ca-certificates` (setup

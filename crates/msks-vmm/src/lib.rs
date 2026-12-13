@@ -8,6 +8,7 @@ pub mod console;
 pub mod config;
 pub mod driver;
 pub mod fsproc;
+pub mod iso;
 pub mod paths;
 pub mod procs;
 pub mod seed;

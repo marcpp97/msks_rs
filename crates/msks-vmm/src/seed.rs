@@ -460,42 +460,24 @@ fn io(e: std::io::Error) -> MicrovmError {
 
 async fn build(
     spec: &VmSpec,
-    settings: &VmmSettings,
+    _settings: &VmmSettings,
     user_data: &str,
     stage: &Path,
     target: &Path,
     instance_suffix: Option<&str>,
 ) -> Result<()> {
-    std::fs::write(stage.join("user-data"), user_data).map_err(io)?;
-    std::fs::write(
-        stage.join("meta-data"),
-        seed_metadata(&spec.workspace_id, spec.name.as_deref(), instance_suffix),
+    let meta = seed_metadata(&spec.workspace_id, spec.name.as_deref(), instance_suffix);
+    let img = stage.join("seed.img");
+    crate::iso::write(
+        &img,
+        SEED_LABEL,
+        &[
+            ("user-data", user_data.as_bytes()),
+            ("meta-data", meta.as_bytes()),
+        ],
     )
     .map_err(io)?;
-    let out = tokio::process::Command::new(&settings.mkisofs)
-        .args([
-            "-quiet",
-            "-output",
-            "seed.img",
-            "-volid",
-            SEED_LABEL,
-            "-joliet",
-            "-rock",
-            "user-data",
-            "meta-data",
-        ])
-        .current_dir(stage)
-        .output()
-        .await
-        .map_err(|e| MicrovmError::failed(format!("mkisofs on the cidata seed: {e}")))?;
-    if !out.status.success() {
-        return Err(MicrovmError::failed(format!(
-            "mkisofs on the cidata seed failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
     use std::os::unix::fs::PermissionsExt;
-    let img = stage.join("seed.img");
     std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
     std::fs::rename(&img, target).map_err(io)
 }
@@ -575,14 +557,6 @@ mod tests {
 
     #[tokio::test]
     async fn mount_set_bakes_renews_and_prunes() {
-        if std::process::Command::new("mkisofs")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            eprintln!("mkisofs missing; skipped");
-            return;
-        }
         let d = tempfile::tempdir().unwrap();
         let settings = VmmSettings {
             state_dir: d.path().to_path_buf(),

@@ -69,14 +69,14 @@ in
         virtiofsd_as = "${config.security.wrapperDir}/msks-virtiofsd-as";
       } // cfg.settings
     );
-    environment.systemPackages = [ cfg.package pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs pkgs.cdrkit ];
+    environment.systemPackages = [ cfg.package pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs ];
 
     systemd.services.msksd = {
       description = "msks daemon (workspaces as cloud-hypervisor microvms)";
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
-      path = [ pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs pkgs.cdrkit pkgs.iproute2 pkgs.nftables ];
+      path = [ pkgs.cloud-hypervisor pkgs.virtiofsd pkgs.qemu-utils pkgs.e2fsprogs pkgs.iproute2 pkgs.nftables ];
       environment = {
         MSKSD_EGRESS_ENABLED = "true";
         MSKSD_SOCKET = "/run/msks/msksd.sock";
