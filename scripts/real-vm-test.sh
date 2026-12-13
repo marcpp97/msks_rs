@@ -121,7 +121,7 @@ BIN=/cache/target/debug
 step "guest image (Alpine minirootfs + busybox acpid, ext4)"
 ROOT=$WORK/rootfs
 mkdir -p "$ROOT" && tar -xzf /cache/dl/alpine-minirootfs.tar.gz -C "$ROOT"
-# busybox-extras (tcpsvd) from Alpine's repository (apk checks its signatures); the
+# busybox-extras (tcpsvd) and tmux (agent sessions) from Alpine's repository (apk checks its signatures); the
 # agent (msks-guestd, built by build-guestd.sh) replaces sshd.
 SSH_GUEST=1   # name kept: 1 when the guest has the agent
 [ -x /src/.cache/guestd/msks-guestd ] || { echo "FAIL: /src/.cache/guestd/msks-guestd missing (scripts/build-guestd.sh)" >&2; exit 1; }
@@ -137,7 +137,7 @@ zero c 1 5
 random c 1 8
 urandom c 1 9
 DEVS
-if ! chroot "$ROOT" /sbin/apk add --no-cache busybox-extras >"$WORK/apk.log" 2>&1; then
+if ! chroot "$ROOT" /sbin/apk add --no-cache busybox-extras tmux >"$WORK/apk.log" 2>&1; then
   SSH_GUEST=0; cat "$WORK/apk.log"; skip agent "could not install busybox-extras into the guest image (apk)"
 fi
 rm -f "$ROOT/etc/resolv.conf" "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/random" "$ROOT/dev/urandom"
