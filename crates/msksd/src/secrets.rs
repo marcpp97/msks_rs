@@ -230,7 +230,7 @@ fn eligible(r: BTreeMap<String, String>) -> BTreeMap<String, String> {
 }
 
 /// One age file per recipient plus its staleness hash.
-fn blob_recipients(
+pub(crate) fn blob_recipients(
     value: &[u8],
     recipients: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, (String, Vec<u8>)>, NotEncryptable> {

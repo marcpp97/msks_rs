@@ -1150,6 +1150,7 @@ impl Interceptor {
             }
         }
         let entries = self.entries_of(&ctx.ws);
+        let req_path = parts.uri.path().to_string();
         let head = self.swap(ctx, &host, &entries, &mut parts).await;
         let (body, in_body) = match self
             .swap_body(ctx, &host, &entries, &mut parts, body)
@@ -1200,7 +1201,7 @@ impl Interceptor {
                     strip_hop(r.headers_mut());
                 }
                 if swapped {
-                    self.scrub_response(&host, &entries, r).await
+                    self.scrub_response(ctx, &host, &req_path, &entries, r).await
                 } else {
                     r.map(|b| b.boxed())
                 }
@@ -1304,9 +1305,6 @@ impl Interceptor {
         parts: &mut Parts,
         body: Incoming,
     ) -> Result<(Body, bool), Response<Body>> {
-        let Some((len, kind)) = body_swappable(&parts.headers) else {
-            return Ok((body.boxed(), false));
-        };
         let cands: Vec<&Entry> = entries
             .iter()
             .filter(|e| e.covers && dest_covers(&e.dests, host))
@@ -1314,6 +1312,33 @@ impl Interceptor {
         if cands.is_empty() {
             return Ok((body.boxed(), false));
         }
+        let Some((len, kind)) = body_swappable(&parts.headers) else {
+            // Chunked or large text: replaced as it streams by.
+            let Some(kind) = body_kind(&parts.headers) else {
+                return Ok((body.boxed(), false));
+            };
+            let mut pairs = Vec::new();
+            for e in cands {
+                match self.valid(&e.sentinel).await {
+                    Err(()) => return Err(text(502, MSG_UNAVAILABLE)),
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                }
+                let Some(secret) = self.secrets.plain.read(&e.backend_ref) else {
+                    continue;
+                };
+                pairs.push((
+                    e.sentinel.clone().into_bytes(),
+                    encode_secret(kind, &secret).into_bytes(),
+                ));
+                self.announce("secret.swap", &ctx.ws, e, host);
+            }
+            if pairs.is_empty() {
+                return Ok((body.boxed(), false));
+            }
+            parts.headers.remove(hyper::header::CONTENT_LENGTH);
+            return Ok((crate::swapstream::ReplaceBody::new(body.boxed(), pairs).boxed(), true));
+        };
         let Ok(collected) = body.collect().await else {
             return Err(text(400, "msks: could not read the request body.\n"));
         };
@@ -1349,36 +1374,98 @@ impl Interceptor {
         Ok((b, swapped))
     }
 
-    /// The reverse swap: a small text answer to a request that carried a
-    /// secret gets that secret turned back into its placeholder, so an API
-    /// that echoes it never shows it to the guest. Compressed, binary or
-    /// unsized answers pass untouched.
+    /// The reverse swap: an answer to a request that carried a secret gets
+    /// that secret turned back into its placeholder, so an API that echoes it
+    /// never shows it to the guest. Small JSON answers are read whole; a
+    /// credential they hand out (an OAuth refresh, a created key) is stored
+    /// as a placeholder of its own and the answer carries that
+    /// (`rotate.rs`). Event streams and other text are replaced as they
+    /// stream by. Compressed or binary answers pass untouched.
     async fn scrub_response(
         &self,
+        ctx: &Ctx,
         host: &str,
+        path: &str,
         entries: &[Entry],
         r: Response<Incoming>,
     ) -> Response<Body> {
-        let Some((_, kind)) = body_swappable(r.headers()) else {
+        let Some(kind) = body_kind(r.headers()) else {
             return r.map(|b| b.boxed());
         };
+        let cands: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| e.covers && dest_covers(&e.dests, host))
+            .collect();
+        let mut reals: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        for e in &cands {
+            if let Some(secret) = self.secrets.plain.read(&e.backend_ref) {
+                reals.push((
+                    encode_secret(kind, &secret).into_bytes(),
+                    e.sentinel.clone().into_bytes(),
+                ));
+            }
+        }
+        let sized = r
+            .headers()
+            .get(hyper::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let whole = kind == BodyKind::Json && sized.is_none_or(|n| n <= BODY_LIMIT);
+        if !whole {
+            if reals.is_empty() {
+                return r.map(|b| b.boxed());
+            }
+            let (mut parts, body) = r.into_parts();
+            parts.headers.remove(hyper::header::CONTENT_LENGTH);
+            return Response::from_parts(
+                parts,
+                crate::swapstream::ReplaceBody::new(body.boxed(), reals).boxed(),
+            );
+        }
         let (mut parts, body) = r.into_parts();
-        let Ok(collected) = body.collect().await else {
+        let Ok(collected) = http_body_util::Limited::new(body, BODY_LIMIT as usize)
+            .collect()
+            .await
+        else {
             return text(502, MSG_UPSTREAM);
         };
         let mut data = collected.to_bytes().to_vec();
         let mut changed = false;
-        for e in entries
-            .iter()
-            .filter(|e| e.covers && dest_covers(&e.dests, host))
-        {
-            let Some(secret) = self.secrets.plain.read(&e.backend_ref) else {
-                continue;
-            };
-            let real = encode_secret(kind, &secret);
-            if let Some(n) = replace_bytes(&data, real.as_bytes(), e.sentinel.as_bytes()) {
+        for (real, sentinel) in &reals {
+            if let Some(n) = replace_bytes(&data, real, sentinel) {
                 data = n;
                 changed = true;
+            }
+        }
+        if parts.status.is_success()
+            && crate::rotate::path_hint(path)
+            && let Some(parent) = cands.first()
+            && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&data)
+        {
+            let (store, sec) = (self.store.clone(), self.secrets.clone());
+            let (owner, ws, pname, h) = (parent.owner, ctx.ws.to_string(), parent.name.clone(), host.to_string());
+            let out = tokio::task::spawn_blocking(move || {
+                let mut swap = |field: &str, value: &str| {
+                    crate::rotate::upsert(&store, &sec, owner, &ws, &pname, field, &h, value)
+                };
+                crate::rotate::walk(&mut v, &mut swap).map(|n| (n, v))
+            })
+            .await;
+            match out {
+                Ok(Ok((0, _))) => {}
+                Ok(Ok((_, v))) => {
+                    if let Ok(b) = serde_json::to_vec(&v) {
+                        data = b;
+                        changed = true;
+                        self.kick();
+                    }
+                }
+                // A credential came back and could not be kept as a placeholder:
+                // the guest does not get it.
+                _ => {
+                    tracing::warn!("interceptor {host}: a credential in the answer could not be stored; answer withheld");
+                    return text(502, "msks: the answer carried a credential that could not be kept as a placeholder; it was not delivered.\n");
+                }
             }
         }
         if changed && let Ok(v) = HeaderValue::from_str(&data.len().to_string()) {
@@ -1473,6 +1560,27 @@ enum BodyKind {
     Json,
     Form,
     Text,
+}
+
+/// The kind of an uncompressed text body (JSON, form, text, event stream).
+fn body_kind(h: &hyper::HeaderMap) -> Option<BodyKind> {
+    if h.contains_key(hyper::header::CONTENT_ENCODING) {
+        return None;
+    }
+    let ct = h
+        .get(hyper::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?
+        .to_ascii_lowercase();
+    if ct.starts_with("application/json") || ct.contains("+json") {
+        Some(BodyKind::Json)
+    } else if ct.starts_with("application/x-www-form-urlencoded") {
+        Some(BodyKind::Form)
+    } else if ct.starts_with("text/") || ct.starts_with("application/x-ndjson") {
+        Some(BodyKind::Text)
+    } else {
+        None
+    }
 }
 
 /// `Some` when the body is small, sized, uncompressed text.
@@ -1814,6 +1922,146 @@ mod tests {
         assert!(!out.contains("s3cret"), "{out}");
     }
 
+    /// Serve one connection through the interceptor and write `chunks` to it
+    /// with a pause between them; return what the client got back.
+    async fn drive(ic: Arc<Interceptor>, dst: SocketAddrV4, chunks: Vec<String>) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            ic.serve_conn("w".into(), s, dst).await;
+        });
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        for ch in chunks {
+            c.write_all(ch.as_bytes()).await.unwrap();
+            c.flush().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out).await;
+        out
+    }
+
+    #[tokio::test]
+    async fn chunked_request_with_a_split_sentinel_reaches_upstream_real() {
+        let (ic, _d) = setup("allow", true);
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(dst) = l.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut all = Vec::new();
+            let mut b = vec![0u8; 4096];
+            while !String::from_utf8_lossy(&all).contains("0\r\n\r\n") {
+                let n = s.read(&mut b).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                all.extend_from_slice(&b[..n]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&all).into_owned());
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        let (a, b) = SENT.split_at(9);
+        let out = drive(
+            ic,
+            dst,
+            vec![
+                "POST /t HTTP/1.1\r\nHost: up.test\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".into(),
+                format!("{:x}\r\n{{\"k\":\"{a}\r\n", a.len() + 6),
+                format!("{:x}\r\n{b}\"}}\r\n", b.len() + 2),
+                "0\r\n\r\n".into(),
+            ],
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        let seen = rx.await.unwrap();
+        assert!(seen.contains("s3cret"), "{seen}");
+        assert!(!seen.contains(SENT) && !seen.contains(a), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn sse_response_with_a_split_secret_shows_the_placeholder() {
+        let (ic, _d) = setup("allow", true);
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(dst) = l.local_addr().unwrap() else {
+            unreachable!()
+        };
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = vec![0u8; 4096];
+            let _ = s.read(&mut b).await.unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            for part in ["data: s3", "cr", "et done\n\n"] {
+                s.write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes())
+                    .await
+                    .unwrap();
+                s.flush().await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            }
+            s.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+        let out = drive(
+            ic,
+            dst,
+            vec![format!(
+                "GET /s HTTP/1.1\r\nHost: up.test\r\nAuthorization: Bearer {SENT}\r\nConnection: close\r\n\r\n"
+            )],
+        )
+        .await;
+        assert!(out.contains(SENT), "{out}");
+        assert!(!out.contains("s3cret"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn large_body_gets_the_secret_by_streaming() {
+        let (ic, _d) = setup("allow", true);
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(dst) = l.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut all = Vec::new();
+            let mut b = vec![0u8; 65536];
+            loop {
+                let n = s.read(&mut b).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                all.extend_from_slice(&b[..n]);
+                if all.ends_with(b"0\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = tx.send(all);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        let body = format!("{}{SENT}END", "x".repeat(1_200_000));
+        let out = drive(
+            ic,
+            dst,
+            vec![format!(
+                "POST /big HTTP/1.1\r\nHost: up.test\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )],
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        let seen = String::from_utf8_lossy(&rx.await.unwrap()).into_owned();
+        assert!(seen.contains("s3cretEND"));
+        assert!(!seen.contains(SENT));
+    }
+
     #[test]
     fn body_swap_applies_to_small_uncompressed_text_only() {
         let h = |ct: &str, cl: &str, enc: Option<&str>| {
@@ -2137,6 +2385,6 @@ mod tests {
         let mut out = String::new();
         let _ = t.read_to_string(&mut out).await;
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
-        assert!(out.ends_with("ok"), "{out}");
+        assert!(out.contains("\r\nok") && !out.contains("s3cret"), "{out}");
     }
 }

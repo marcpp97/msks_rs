@@ -37,7 +37,8 @@ pub enum SecretCmd {
         json: bool,
     },
     /// Mint a placeholder for a well-known service (sbx secret set):
-    /// anthropic, openai, github, google. The value comes from -t, else from
+    /// anthropic, openai, github, google/gemini, openrouter, mistral, groq,
+    /// xai, deepseek, cohere, together, npm. The value comes from -t, else from
     /// the service's usual host variable (ANTHROPIC_API_KEY, OPENAI_API_KEY,
     /// GH_TOKEN, GEMINI_API_KEY), else stdin.
     Set {
@@ -105,8 +106,18 @@ pub fn preset(service: &str) -> Result<(Vec<&'static str>, &'static str)> {
             vec!["github.com", "api.github.com", ".githubusercontent.com"],
             "GH_TOKEN",
         ),
-        "google" => (vec!["generativelanguage.googleapis.com"], "GEMINI_API_KEY"),
-        o => bail!("unknown service {o}: use anthropic, openai, github or google (or `secret mint`)"),
+        "google" | "gemini" => (vec!["generativelanguage.googleapis.com"], "GEMINI_API_KEY"),
+        "openrouter" => (vec!["openrouter.ai"], "OPENROUTER_API_KEY"),
+        "mistral" => (vec!["api.mistral.ai"], "MISTRAL_API_KEY"),
+        "groq" => (vec!["api.groq.com"], "GROQ_API_KEY"),
+        "xai" => (vec!["api.x.ai"], "XAI_API_KEY"),
+        "deepseek" => (vec!["api.deepseek.com"], "DEEPSEEK_API_KEY"),
+        "cohere" => (vec!["api.cohere.com"], "COHERE_API_KEY"),
+        "together" => (vec!["api.together.xyz"], "TOGETHER_API_KEY"),
+        "npm" => (vec!["registry.npmjs.org"], "NPM_TOKEN"),
+        o => bail!(
+            "unknown service {o}: use anthropic, openai, github, google, openrouter, mistral, groq, xai, deepseek, cohere, together or npm (or `secret mint`)"
+        ),
     })
 }
 
