@@ -2776,3 +2776,34 @@ fn image_import_streams_a_local_file_with_name_and_version() {
     let (ok, _, err) = run(&["image", "import", junk.to_str().unwrap()]);
     assert!(!ok && err.contains("400"), "{err}");
 }
+
+#[test]
+fn template_save_turns_a_stopped_workspace_into_an_image() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let img = make_image(dir, "tpl", "1.0");
+    let (ok, _, err) = run(&["image", "import", img.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&["create", "src", "--image", "tpl"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&["start", "src"]);
+    assert!(ok, "{err}");
+    // A running workspace cannot be saved.
+    let (ok, _, err) = run(&["template", "save", "src", "mine"]);
+    assert!(!ok && err.contains("409"), "{err}");
+    let (ok, _, err) = run(&["stop", "src"]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = run(&["template", "save", "src", "mine", "--version", "2"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("mine:2"), "{out}");
+    let (_, out, _) = run(&["template", "ls"]);
+    assert!(out.contains("mine"), "{out}");
+    // Same name again: taken by another hash only if the disk differs; a new workspace boots from it.
+    let (ok, _, err) = run(&["create", "copy", "--image", "mine"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&["start", "copy"]);
+    assert!(ok, "{err}");
+    let _ = run(&["stop", "copy"]);
+}

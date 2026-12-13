@@ -727,6 +727,94 @@ fn import_inner(
     record_from(&cache, &digest, &manifest, Some(now))
 }
 
+/// Save a stopped workspace's root disk as a new image (sbx template save):
+/// the overlay is flattened over its backing file into a raw ext4 rootfs,
+/// the kernel, initrd and manifest come from the image it was made from.
+/// The home volume is not part of it. The caller serializes catalog changes.
+pub fn save_template(
+    state_dir: &Path,
+    base: &ImageRecord,
+    overlay: &Path,
+    qemu_img: &str,
+    name: &str,
+    version: &str,
+) -> Result<ImageRecord, ImageError> {
+    checked_pair("name", name)?;
+    checked_pair("version", version)?;
+    if !overlay.is_file() {
+        return bad("the workspace has no root disk yet (start it once first)");
+    }
+    let root = images_dir(state_dir);
+    fs::create_dir_all(&root)?;
+    let staging = root.join(format!(".tpl-{}-{:08x}.tmp", std::process::id(), rand_u32()));
+    let result = save_inner(&root, &staging, state_dir, base, overlay, qemu_img, name, version);
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_inner(
+    root: &Path,
+    staging: &Path,
+    state_dir: &Path,
+    base: &ImageRecord,
+    overlay: &Path,
+    qemu_img: &str,
+    name: &str,
+    version: &str,
+) -> Result<ImageRecord, ImageError> {
+    fs::create_dir_all(staging)?;
+    let out = std::process::Command::new(qemu_img)
+        .args(["convert", "-f", "qcow2", "-O", "raw", "-S", "4k"])
+        .arg(overlay)
+        .arg(staging.join("rootfs.ext4"))
+        .output()
+        .map_err(|e| ImageError::Invalid(format!("{qemu_img}: {e}")))?;
+    if !out.status.success() {
+        return bad(format!(
+            "qemu-img convert failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    for (src, dst) in [
+        (&base.kernel, "kernel"),
+        (&base.initrd, "initrd"),
+        (&base.kernel.with_file_name("image.json"), "image.json"),
+    ] {
+        fs::copy(src, staging.join(dst))
+            .map_err(|e| ImageError::Invalid(format!("{}: {e}", src.display())))?;
+    }
+    // The id is not the content's hash: the raw disk is sparse and as big as
+    // the workspace's root, and reading it all just to name it is wasted work.
+    let digest = {
+        let mut h = Sha256::new();
+        h.update(base.hash.as_bytes());
+        h.update(name.as_bytes());
+        h.update(version.as_bytes());
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        h.update(t.as_nanos().to_le_bytes());
+        h.update(std::process::id().to_le_bytes());
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    refuse_collision(&(name.to_string(), version.to_string()), &digest, state_dir)?;
+    write_override(staging, name, version)?;
+    let now = Utc::now();
+    fs::write(staging.join(IMPORTED_STAMP), iso(&now) + "\n")?;
+    let cache = root.join(&digest);
+    let aside = root.join(format!(".{digest}.{}.old", std::process::id()));
+    let _ = fs::rename(&cache, &aside);
+    if let Err(e) = fs::rename(staging, &cache) {
+        let _ = fs::rename(&aside, &cache);
+        return Err(e.into());
+    }
+    let _ = fs::remove_dir_all(&aside);
+    let m: Value = serde_json::from_slice(&fs::read(cache.join("image.json"))?)
+        .map_err(|e| ImageError::Invalid(e.to_string()))?;
+    record_from(&cache, &digest, &m, Some(now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -817,6 +905,35 @@ mod tests {
         let p = d.path().join("bad.tar.zst");
         fs::write(&p, [0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4, 5, 6]).unwrap();
         assert!(import_archive(&p, &d.path().join("st"), None, None).is_err());
+    }
+
+    #[test]
+    fn template_save_flattens_the_overlay() {
+        let d = tempfile::tempdir().unwrap();
+        let st = d.path().join("state");
+        let a = make_archive(d.path(), "dev", "1", true, &vec![0u8; 1 << 20]);
+        let base = import_archive(&a, &st, None, None).unwrap();
+        let qi = "qemu-img";
+        // The archive's rootfs is a plain file here: wrap it as raw backing.
+        let overlay = d.path().join("root.qcow2");
+        let ok = std::process::Command::new(qi)
+            .args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
+            .arg(&base.rootfs)
+            .arg(&overlay)
+            .status();
+        let Ok(ok) = ok else { return }; // no qemu-img on this host
+        assert!(ok.success());
+        let t = save_template(&st, &base, &overlay, qi, "mine", "1").unwrap();
+        assert_eq!(t.reference(), "mine:1");
+        assert_ne!(t.hash, base.hash);
+        assert_eq!(fs::metadata(&t.rootfs).unwrap().len(), 1 << 20);
+        assert!(t.kernel.is_file() && t.initrd.is_file());
+        assert!(matches!(
+            save_template(&st, &base, &overlay, qi, "mine", "1"),
+            Err(ImageError::Collision(_))
+        ));
+        assert!(save_template(&st, &base, &overlay, qi, "bad:name", "1").is_err());
+        assert_eq!(list_images(&st).len(), 2);
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/v1/images/upload", post(upload_image))
         .route("/api/v1/images/catalog", get(list_catalog))
         .route("/api/v1/images/pull", post(pull_image))
+        .route("/api/v1/images/save", post(save_template))
         .route(
             "/api/v1/images/default",
             post(set_default).delete(unset_default),
@@ -365,6 +366,48 @@ async fn unset_default(State(st): Shared, _c: Caller) -> ApiResult<Json<Value>> 
 struct ImageRename {
     name: Option<String>,
     version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SaveBody {
+    workspace: String,
+    name: String,
+    version: Option<String>,
+}
+
+/// sbx template save: a stopped workspace's root disk becomes an image.
+async fn save_template(
+    State(st): Shared,
+    caller: Caller,
+    scope: crate::auth::Scoped,
+    Json(b): Json<SaveBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let ws = crate::api::workspace_or_404(&st, b.workspace.clone(), scope.0).await?;
+    let _ = caller;
+    if !["created", "stopped", "absent"].contains(&ws.status.as_str()) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!("workspace {} is {}; stop it before saving a template", ws.id, ws.status),
+        ));
+    }
+    let _guard = st.catalog_lock.lock().await;
+    let sd = st.vmm.state_dir.clone();
+    let hash = ws.image_hash.clone().unwrap_or_default();
+    let overlay = msks_vmm::paths::overlay_path(&sd, &ws.id);
+    let qemu = st.vmm.qemu_img.clone();
+    let version = b.version.unwrap_or_else(|| "1".into());
+    let name = b.name;
+    let rec = tokio::task::spawn_blocking(move || {
+        let base = msks_images::list_images(&sd)
+            .into_iter()
+            .find(|i| i.hash == hash)
+            .ok_or_else(|| ImageError::Invalid("the workspace was not made from an image; a template needs one".into()))?;
+        msks_images::save_template(&sd, &base, &overlay, &qemu, &name, &version)
+    })
+    .await
+    .map_err(blocking_err)?
+    .map_err(image_err)?;
+    Ok((StatusCode::CREATED, Json(short(&rec))))
 }
 
 async fn rename_image(

@@ -4,7 +4,9 @@
 mod bundle;
 mod client;
 mod config;
+mod daemon;
 mod egress;
+mod envfile;
 mod forward;
 #[cfg(feature = "gui")]
 mod gui;
@@ -318,7 +320,19 @@ enum Cmd {
     Workspace(WsCmd),
     /// Install the desktop entry and icon for the GUI window (Linux).
     GuiShortcut,
-    /// Check this host for what msksd needs (runs `msksd doctor`).
+    /// A sandbox described in `msksenv.yaml` (sbx env): plan, create, run, exec, rm.
+    Env {
+        /// The file (default: `msksenv.yaml` here or in a parent directory).
+        #[arg(short, long)]
+        file: Option<String>,
+        #[command(subcommand)]
+        cmd: envfile::EnvCmd,
+    },
+    /// The msksd service: status, start, stop, restart, logs (sbx daemon).
+    #[command(subcommand)]
+    Daemon(daemon::DaemonCmd),
+    /// Check this host for what msksd needs (runs `msksd doctor`) [alias: diagnose].
+    #[command(alias = "diagnose")]
     Doctor {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -518,6 +532,13 @@ enum Cmd {
 #[derive(Subcommand)]
 enum ImageCmd {
     Ls,
+    /// Save a stopped workspace's root disk as a new image (sbx template save).
+    Save {
+        workspace: String,
+        name: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// Check an archive's layout offline (the daemon's import checks, no VM boot).
     Check {
         archive: String,
@@ -1130,6 +1151,16 @@ async fn run(mut cli: Cli) -> Result<()> {
         println!("{}", entry.display());
         return Ok(());
     }
+    if let Cmd::Env { .. } = &cli.cmd
+        && let Cmd::Env { file, cmd } = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return envfile::run(cmd, file.as_deref());
+    }
+    if let Cmd::Daemon(_) = &cli.cmd
+        && let Cmd::Daemon(dc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return daemon::run(dc);
+    }
     if let Cmd::Settings(_) = &cli.cmd
         && let Cmd::Settings(sc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
@@ -1258,6 +1289,8 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Workspace(_)
         | Cmd::Doctor { .. }
         | Cmd::Settings(_)
+        | Cmd::Daemon(_)
+        | Cmd::Env { .. }
         | Cmd::Uninstall { .. }
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
@@ -1593,6 +1626,13 @@ async fn run(mut cli: Cli) -> Result<()> {
                     )
                     .await?
                 }
+            }
+            ImageCmd::Save { workspace, name, version } => {
+                let mut b = json!({"workspace": workspace, "name": name});
+                if let Some(v) = version {
+                    b["version"] = json!(v);
+                }
+                call(&c, Method::POST, "/api/v1/images/save", Some(b)).await?
             }
             ImageCmd::Rename {
                 digest,
