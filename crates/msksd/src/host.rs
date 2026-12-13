@@ -381,9 +381,9 @@ pub fn doctor(h: &dyn Host, vmm: &VmmSettings, net: &NetSettings) -> Vec<Row> {
             "shared-socket",
             Level::Warn,
             format!("permission denied in {dir} (old msksd; its socket directory is group-only)"),
-            vec![format!(
-                "the daemon is older than this client: run `sudo msksd setup` (or restart msksd) to open the socket directory"
-            )],
+            vec![
+                "the daemon is older than this client: run `sudo msksd setup` (or restart msksd) to open the socket directory".to_string(),
+            ],
         )
     } else {
         row(

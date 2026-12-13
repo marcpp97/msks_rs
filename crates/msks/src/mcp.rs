@@ -188,7 +188,7 @@ pub fn setup_line_for(servers: &Map<String, Value>, agent: &str) -> String {
                 if let Some(u) = e["url"].as_str() {
                     format!("gemini mcp add -s user -t http {n} {} >/dev/null 2>&1", quote(u))
                 } else {
-                    let mut l = format!("gemini mcp add -s user");
+                    let mut l = "gemini mcp add -s user".to_string();
                     for (k, v) in e["env"].as_object().into_iter().flatten() {
                         l += &format!(" -e {}", quote(&format!("{k}={}", v.as_str().unwrap_or(""))));
                     }

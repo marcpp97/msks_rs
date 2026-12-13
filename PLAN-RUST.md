@@ -672,3 +672,7 @@ Diferido: suspend/resume con el agente dentro (con mounts no se suspende; sin mo
 ### F5: red y LLMs (13/12) — parcial
 Hecho: `msks policy preset [llm|packages|github|balanced] [-w ws]` (opt-in: añade reglas allow por host; no cambia ningún valor por defecto) y proveedores `ollama`, `llamacpp`, `lm_studio`, `vllm` en el proxy LLM (loopback del host, sin clave, HTTP). Comprobado: tests unitarios. NO comprobado: contra un ollama/llama.cpp real, ni el efecto de los presets en una VM.
 Pendiente / necesita OK del usuario: una allow-list activa POR DEFECTO (cambia el modelo de seguridad: hoy sin reglas = todo permitido salvo consentimiento), y el modo static/interactive como valor por defecto.
+
+### F6 y F7 (13/12)
+F6: preparado, no medido. `scripts/perf-targets.sh` (lanza `real-image-test.sh` y `real-vm-test.sh`, compara con los objetivos, `MISSING` si falta la medida) y `docs/performance.md` (objetivos, lo que ya existe, diseño de clones instantáneos NO implementado). `real-vm-test.sh` instala `tmux` en el rootfs de real5, así que el paso de sesión de agente ya no se salta.
+F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasiados argumentos); no había código muerto. README: sesiones de agente, host-tool, presets; enlaces a host-tools y performance. NO hecho: revisión línea a línea de `docs/` y `parity.md`.

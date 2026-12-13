@@ -134,7 +134,7 @@ pub fn run(c: EnvCmd, file: Option<&str>) -> Result<()> {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or(cwd);
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
     let name = workspace_name(&env, &dir);
-    let mut forward = |args: &[String]| -> Result<()> {
+    let forward = |args: &[String]| -> Result<()> {
         let st = me(args)?;
         if !st.success() {
             std::process::exit(st.code().unwrap_or(1));

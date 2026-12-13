@@ -36,6 +36,13 @@ Then: `msks ls`, `msks exec <name> -w /tmp ls`, `msks cp ./f <name>:/tmp/`,
 `msks port add <name> -L 8080:localhost:80`, `msks prune -f`,
 `msks logs <name>` (what the guest printed while booting, also after it stopped),
 `msks uninstall` (removes everything `setup` added; asks first; `--dry-run` shows the plan).
+Agent sessions live in tmux inside the VM (the image needs tmux; `dev` has it, without it the agent runs directly): `msks agent <name> -c` continues the last
+conversation, `msks agent ls` lists the sessions, `msks attach <name>` rejoins one
+(`--detach-keys`, default `C-\`). Host tools on demand (guest `git`, `docker`… run
+on the host under rules and an audit log): `msks host-tool allow|deny|ls|log`
+([docs/host-tools.md](docs/host-tools.md)). Opt-in allow-list presets:
+`msks policy preset [llm|packages|github|balanced]`.
+
 Tab completes workspace, image and secret names (bash installed by `setup`;
 `msks completion zsh|fish` for the others). `msks doctor` exits 1 if something needed is missing and
 prints the command that fixes each item (`✓` ok, `⚠` optional, `✗` required).
@@ -50,6 +57,8 @@ does not: [docs/sbx-parity.md](docs/sbx-parity.md).
 - [Networking, egress and secrets](docs/networking-and-secrets.md): isolation, egress modes, TLS interceptor, LLM proxy.
 - [Usage](docs/usage.md): install, client commands, configuration, API, development.
 - [sbx parity](docs/sbx-parity.md): Docker Sandboxes verbs and their msks-rs equivalents.
+- [Host tools](docs/host-tools.md): running host commands from the guest under rules.
+- [Performance](docs/performance.md): targets, how to measure, clone design.
 - [Parity](docs/parity.md): what matches the original, what differs, what is missing.
 - [PLAN-RUST.md](PLAN-RUST.md): phases, decisions, and what is verified or deferred.
 
