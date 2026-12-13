@@ -147,3 +147,27 @@ base). Plan: lector/escritor mínimo de qcow2 v2/v3 con `cluster_bits` cualquier
 Riesgos: un fallo de metadatos corrompe un disco. Mitigación: tests contra
 `qemu-img check/info/convert` real (cuando exista en el host), sobre imágenes
 hechas por qemu (incl. comprimidas) y por nosotros. Fuera de alcance: `check`.
+
+### `ip` → hecho (`msks-net/src/link.rs`)
+
+`tuntap add` (ioctl `TUNSETIFF` + `TUNSETPERSIST`), `addr add`, `link set up` y
+`link del` (rtnetlink a mano, con `libc`) y la interfaz de salida desde
+`/proc/net/route`. `MSKSD_IP_TOOL` queda como desvío opcional (vacío = código
+propio; los tests con herramientas falsas lo usan). Comprobado contra `ip`
+real dentro de `unshare -Urn` (dirección, up, del, doble del). **Sin probar**: el
+`ioctl` de la tun (no hay `/dev/net/tun` aquí) ni que cloud-hypervisor abra el tap.
+
+### `nft` (y `conntrack`) → NO se sustituye (inviable con seguridad)
+
+Los rulesets de msks usan: hooks `nat`/`filter`, `iifname`/`oifname`, `ip saddr/daddr`
+con máscaras, `tcp/udp dport/sport`, `ct state`, `masquerade`, `redirect`,
+`reject with tcp reset`, `queue num`, y **conjuntos con timeout y claves
+concatenadas** (`ipv4_addr . inet_service . inet_service`), con altas y bajas de
+elementos en caliente. En netlink (`nf_tables`) cada regla es una lista de
+expresiones (`payload`, `cmp`, `bitwise`, `lookup`, `ct`, `meta`, `nat`, `reject`,
+`queue`) en registros, y los conjuntos concatenados exigen descriptores de campo y
+relleno a 4 bytes. Calculo ≥1.500 líneas nuevas y el fallo típico no es un error
+sino una regla que no casa: un cortafuegos **abierto sin avisar**. Se puede probar
+en `unshare -Urn`, pero la superficie (y el riesgo de regresión en el modo
+cerrado por defecto) no compensa quitar un paquete que todas las distros traen.
+Recomendación: mantener `nft`; `conntrack` ya es opcional (solo avisa).
