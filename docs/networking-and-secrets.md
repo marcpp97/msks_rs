@@ -30,6 +30,20 @@ hosts and an optional TTL. The guest only ever sees a *sentinel*
 destination hosts, the interceptor replaces the sentinel with the real value
 in the headers. A wrong or unknown sentinel is refused.
 
+msks-rs extensions:
+
+- The swap also covers the query string and request bodies (buffered up to
+  1 MiB with `Content-Length`; chunked or larger bodies are swapped while
+  streaming, even if the sentinel is split across chunks).
+- Responses are scrubbed on the way back (real value → sentinel), including
+  SSE and text streams. When a response from an OAuth-style endpoint carries a
+  new access/refresh token, the daemon keeps the real one and hands the guest a
+  stable placeholder (`<parent>__<field>`); `id_token` is never rotated. If the
+  placeholder cannot be stored the response fails closed (502).
+- `msks secret set <service> -t TOKEN` has presets (hosts and env variable):
+  anthropic, openai, github, google/gemini, openrouter, mistral, groq, xai,
+  deepseek, cohere, together, npm.
+
 - The guest trusts a per-daemon CA, delivered in the cidata disk.
 - The interceptor is armed for a workspace only if at least one placeholder
   (or HTTP rule) covers it; otherwise traffic is spliced without decrypting.

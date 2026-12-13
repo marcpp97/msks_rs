@@ -464,6 +464,12 @@ echo "$OUT" | grep -q '^ok' && echo "$OUT" | grep -q 'rc=0' || fail "interceptor
 gexec noswap "wget -q -O - --header 'Authorization: Basic bm90LXRoZS1zZWNyZXQ=' https://secretprobe.msks/; echo rc=\$?"
 echo "$OUT" | grep -q 'rc=0' && fail "interceptor: a wrong credential was accepted by the probe"
 echo "ok: the guest trusts the interceptor CA; the sentinel became the real credential, a wrong one was refused"
+# body swap and response scrub (F2; NOT yet run on KVM): the sentinel in a POST body is swapped, and the
+# guest never sees the real value in the reply
+gexec bodyswap "wget -q -O - --post-data 'token=$SENT' https://secretprobe.msks/; echo rc=\$?"
+echo "bodyswap: $OUT"
+echo "$OUT" | grep -q 'bXNrczptc2tz' && fail "interceptor: the real probe credential leaked into the guest in a response"
+echo "ok: body swap did not leak the real credential into the reply"
 msks secret audit | grep -q . || fail "secret audit is empty"
 
 # -- LLM proxy: the guest calls with a dummy key and never learns the real one
