@@ -245,6 +245,8 @@ if sh_ 'test -x /etc/msks/idle-reclaim' >/dev/null 2>&1 && [ "${REAL_IMAGE_RECLA
   echo "ok: idle guest gave its page cache back (idle-reclaim)"
 fi
 
+step "template: mark the root disk, stop, save as a template (NOT yet run on KVM)"
+timeout 60 "$BIN/msks" ssh imgtest -l root -- 'echo tpl-marker > /etc/msks-tpl-marker; sync' || fail "template: cannot write the marker"
 step "graceful stop"
 TS=$(now)
 if ! msks stop imgtest 2>"$WORK/stop.err" | grep -q stopped; then
@@ -263,6 +265,20 @@ if ! msks stop imgtest 2>"$WORK/stop.err" | grep -q stopped; then
   fail "stop"
 fi
 echo "PERF image-graceful-stop-s=$(elapsed "$(now)" "$TS")"
+# template save: the stopped workspace's root disk becomes an image; a new workspace boots from it and keeps the marker
+TT=$(now)
+msks template save imgtest tplf1 --version 1 >"$WORK/tpl.json" || fail "template save"
+echo "PERF template-save-s=$(elapsed "$(now)" "$TT")"
+grep -q 'tplf1:1' "$WORK/tpl.json" || fail "template save: unexpected answer: $(cat "$WORK/tpl.json")"
+msks create tplcopy --image tplf1 --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" >/dev/null || fail "create from the template"
+TC=$(now)
+msks start tplcopy >/dev/null || fail "start from the template"
+for _ in $(seq 1 60); do [ "$(timeout 20 "$BIN/msks" ssh tplcopy -l root -- cat /etc/msks-tpl-marker 2>/dev/null)" = tpl-marker ] && break; sleep 1; done
+[ "$(timeout 20 "$BIN/msks" ssh tplcopy -l root -- cat /etc/msks-tpl-marker 2>/dev/null)" = tpl-marker ] || fail "template: the copy booted without the marker written before the save"
+echo "PERF template-copy-agent-ready-s=$(elapsed "$(now)" "$TC")"
+msks stop tplcopy >/dev/null; msks rm tplcopy >/dev/null
+msks image rm "$(grep -o '"hash": "[0-9a-f]*"' "$WORK/tpl.json" | grep -o '[0-9a-f]\{64\}')" >/dev/null || echo "note: could not remove the template image"
+echo "ok: template save/boot kept the root disk's marker"
 msks rm imgtest | grep -q deleted || fail "rm"
 echo
 echo "PASS: image $NAME:$VERSION booted, answered through the guest agent, stopped on the power button."

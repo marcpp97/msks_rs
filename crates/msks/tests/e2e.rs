@@ -2807,3 +2807,43 @@ fn template_save_turns_a_stopped_workspace_into_an_image() {
     assert!(ok, "{err}");
     let _ = run(&["stop", "copy"]);
 }
+
+#[test]
+fn port_publish_and_unpublish_use_the_sbx_syntax() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    plain_workspace(dir, "pub-a", true);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let spec = format!("127.0.0.1:{port}:8080");
+    let (ok, _, err) = run(&["port", "publish", "pub-a", &spec]);
+    assert!(ok, "{err}");
+    let (_, out, _) = run(&["port", "ls", "pub-a"]);
+    assert!(out.contains("8080") && out.contains(&port.to_string()), "{out}");
+    let (ok, _, err) = run(&["port", "unpublish", "pub-a", &spec]);
+    assert!(ok, "{err}");
+    let (_, out, _) = run(&["port", "ls", "pub-a"]);
+    assert!(!out.contains(&port.to_string()), "{out}");
+    let (ok, _, err) = run(&["port", "unpublish", "pub-a", &spec]);
+    assert!(!ok && err.contains("no published port"), "{err}");
+    let (ok, _, err) = run(&["port", "publish", "pub-a", "53/udp"]);
+    assert!(!ok && err.contains("tcp"), "{err}");
+}
+
+#[test]
+fn prune_all_stops_and_removes_running_workspaces() {
+    let d = start();
+    let dir = d.dir.path();
+    let url = format!("unix://{}", dir.join("s.sock").display());
+    let run = |a: &[&str]| msks(&url, None, None, a);
+    let img = make_image(dir, "pr", "1.0");
+    assert!(run(&["image", "import", img.to_str().unwrap()]).0);
+    assert!(run(&["create", "up", "--image", "pr"]).0);
+    assert!(run(&["start", "up"]).0);
+    let (ok, out, err) = run(&["prune", "--all", "--force"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("up"), "{out}");
+    let (_, out, _) = run(&["ls"]);
+    assert!(!out.contains("\"up\""), "{out}");
+}

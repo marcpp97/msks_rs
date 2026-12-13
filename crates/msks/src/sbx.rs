@@ -255,7 +255,7 @@ fn install_part(a: &Agent) -> String {
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     let mut s = install_part(a);
     let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
-    s.push_str(&format!("cd {target} && exec {}", launch(a)));
+    s.push_str(&format!("cd {target} && {}exec {}", crate::mcp::setup_line(a.name), launch(a)));
     for e in extra {
         s.push(' ');
         s.push_str(&quote(e));
@@ -274,7 +274,7 @@ pub fn agent_line(exports: &str) -> String {
     let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} is not installed' >&2; exit 1; }}; exec {l};; ", n = a.name, c = a.command, l = launch(a)));
+        s.push_str(&format!("{n}) command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} is not installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, l = launch(a), m = crate::mcp::setup_line(a.name)));
     }
     s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s
@@ -449,14 +449,14 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 args: ssh_agent_args(agent_line(&exports)),
             })
         }
-        Cmd::Prune { dry_run, force } => {
+        Cmd::Prune { dry_run, force, all } => {
             let rows = call(c, Method::GET, "/api/v1/workspaces", None).await?;
             let stale: Vec<Value> = rows
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|w| matches!(w["status"].as_str(), Some("stopped" | "created")))
+                .filter(|w| all || matches!(w["status"].as_str(), Some("stopped" | "created")))
                 .collect();
             let name = |w: &Value| w["name"].as_str().or(w["id"].as_str()).unwrap_or("?").to_string();
             let names: Vec<String> = stale.iter().map(name).collect();
@@ -479,6 +479,9 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             let mut removed = Vec::new();
             for w in &stale {
                 let id = w["id"].as_str().unwrap_or_default();
+                if !matches!(w["status"].as_str(), Some("stopped" | "created" | "absent")) {
+                    call(c, Method::POST, &format!("/api/v1/workspaces/{id}/stop"), None).await?;
+                }
                 call(c, Method::DELETE, &format!("/api/v1/workspaces/{id}"), None).await?;
                 removed.push(name(w));
             }

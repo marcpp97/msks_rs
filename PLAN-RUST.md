@@ -641,3 +641,7 @@ Objetivo: reemplazo abierto de sbx para ejecutar agentes (claude, codex, gemini,
 - **F7 Limpieza** y README de un paso.
 
 Estado por fase: ver más abajo (se actualiza al cerrar cada una). Pruebas KVM nuevas van a `scripts/` (port, template, host-tool, resume de agente, secrets en respuesta); las lanza el coordinador.
+
+### F1 (paridad con sbx): hecha el 13/12
+
+Matriz en `docs/sbx-parity.md` («Matriz sbx 0.55»). Añadido: `msks port publish/unpublish` (sintaxis sbx), `msks template save` (ruta `POST /api/v1/images/save`; el disco raíz se aplana con `qemu-img convert`; el id de la imagen no es el hash del contenido para no leer un disco disperso entero), `msks settings`, `msks daemon`, `msks diagnose` (alias de `doctor`), `msks prune --all` (= `sbx reset`), `msks env` + `msksenv.yaml` (cada paso es otro verbo de `msks`), `msks mcp` (se registra con el CLI de cada agente al abrirlo). Diferido: `template prune`, `volume`, `kit`, `skills`, `daemon log-level`, `mcp auth`; fuera: nube de Docker. Comprobado: tests unitarios (msks 59, msks-images 10) y e2e `template_save…`, `port_publish…`, `prune_all…` con fake-ch. NO comprobado: nada de esto en KVM; `mcp` contra los CLI reales de claude/codex/gemini; `env` con un guest. Scripts: `real-vm-test.sh` (port publish contra el eco de real5) y `real-image-test.sh` (template save + arranque de la copia con el marcador).

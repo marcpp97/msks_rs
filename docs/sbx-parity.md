@@ -42,6 +42,31 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `login/logout`, `--cloud`, `attach`, `move`, `schedule`, `ttl` | — | fuera: nube de Docker y cuenta |
 | `--page-size` | `kernel-16k` | fuera (Asahi) |
 
+
+## Matriz sbx 0.55 frente a msks (F1, 13/12)
+
+Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desarrollo; el coordinador puede contrastarlo con el binario). Estado: ✔ hecho, ◐ parcial, ✘ fuera (motivo), ⏳ diferido.
+
+| `sbx` | msks | |
+|---|---|---|
+| `run`, `create`, `exec`, `cp`, `ls`, `inspect`, `stop`, `rm`, `prune`, `df` | `run`, `create`, `exec`, `cp`, `ls`, `info`/`inspect`, `stop`, `rm`, `prune`, `df` | ✔ |
+| `reset` (todo) | `msks prune --all [-f]` (para y borra incluso los que corren); `msks reset <ws>` devuelve uno a su imagen | ✔ |
+| `diagnose` | `msks diagnose` = `msks doctor` | ✔ |
+| `port ls/publish/unpublish` | `msks port ls/publish/unpublish`, misma sintaxis `[[IP:]PUERTO:]PUERTO_SANDBOX[/tcp]`; sin puerto de host usa el mismo número; solo tcp | ✔ |
+| `template ls/inspect/rm/load/save` | `msks template ls/info/rm/import/save` (`save`: el disco raíz de un workspace parado, aplanado, pasa a ser una imagen; el home no entra) | ✔ |
+| `template prune` | `msks image rm` a mano | ⏳ |
+| `settings get/ls/set/unset` | `msks settings …` (`~/.config/msks/settings.json`: `agent.image`, `agent.ask`, `agent.user`, `ssh.retries`) | ✔ |
+| `daemon status/start/stop/restart/logs`, `log-level` | `msks daemon …` (systemctl y journalctl; sin `log-level`) | ◐ |
+| `policy …`, `secret set/ls/rm` | `msks policy …`, `msks secret …` | ✔ |
+| `env create/exec/plan/rm/run` + `sbxenv.yaml` | `msks env …` + `msksenv.yaml` (nombre, agente, imagen, cpus, mem_mib, env, ports, setup) | ✔ |
+| `mcp add/ls/rm/status` | `msks mcp add/ls/rm/status`: lista local; al abrir un agente se registra con su CLI (claude `mcp add-json`, codex `mcp add`, gemini `mcp add`); sin `mcp auth` | ◐ (sin probar con los agentes reales) |
+| `tui` | `msks tui` | ✔ |
+| `completion`, `version`, `setup` | `msks completion`, `--version`, `msksd setup` | ✔ |
+| `volume create/inspect/ls/rm` | cada workspace tiene su `home` persistente; `msks home export/import` | ◐ |
+| `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
+| `kit`, `skills` | — | ⏳ |
+| `ssh remove` | `msks ssh` no deja claves ni known_hosts | ✘ |
+
 ## Qué se parece y qué no por dentro
 
 | | `sbx` | msks-rs |

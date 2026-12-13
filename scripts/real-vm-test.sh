@@ -527,6 +527,15 @@ if [ "$SSH_GUEST" = 1 ]; then
   BANNER=$(exec 3<>/dev/tcp/127.0.0.1/7002 && timeout 5 head -n1 <&3) || true
   echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "-L proxy: no banner through the bridge (tcpsvd from busybox-extras): $BANNER"
   echo "ok: -L proxy bridged a daemon-host port to a guest service"
+  # port publish (sbx syntax) is the same bridge: publish, reach the guest echo service, unpublish (NOT yet run on KVM)
+  msks port publish real5 127.0.0.1:7011:7003 >/dev/null || fail "port publish"
+  sleep 1
+  BANNER=$(exec 3<>/dev/tcp/127.0.0.1/7011 && timeout 5 head -n1 <&3) || true
+  echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "port publish: no banner: $BANNER"
+  msks port unpublish real5 127.0.0.1:7011:7003 >/dev/null || fail "port unpublish"
+  sleep 1
+  if (exec 3<>/dev/tcp/127.0.0.1/7011) 2>/dev/null; then fail "port unpublish: 7011 still listens"; fi
+  echo "ok: port publish/unpublish (sbx syntax) bridged and closed a guest port"
 fi
 
 # -- virtiofs share

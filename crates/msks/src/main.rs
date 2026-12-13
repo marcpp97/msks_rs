@@ -13,6 +13,7 @@ mod gui;
 #[cfg(feature = "gui")]
 mod guiterm;
 mod identity;
+mod mcp;
 mod policy;
 mod sbx;
 mod secret;
@@ -272,7 +273,7 @@ enum Cmd {
     Completion {
         shell: clap_complete::Shell,
     },
-    /// Remove every stopped workspace (sbx prune).
+    /// Remove every stopped workspace (sbx prune); `--all` removes running ones too (sbx reset).
     Prune {
         /// List what would be removed.
         #[arg(long)]
@@ -280,6 +281,9 @@ enum Cmd {
         /// Do not ask.
         #[arg(short, long)]
         force: bool,
+        /// Also stop and remove the running ones (sbx reset).
+        #[arg(long)]
+        all: bool,
     },
     /// Run an agent (claude, codex, gemini, opencode, copilot, shell) in its
     /// own workspace with a directory mounted at the same path (sbx run).
@@ -320,6 +324,9 @@ enum Cmd {
     Workspace(WsCmd),
     /// Install the desktop entry and icon for the GUI window (Linux).
     GuiShortcut,
+    /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
+    #[command(subcommand)]
+    Mcp(mcp::McpCmd),
     /// A sandbox described in `msksenv.yaml` (sbx env): plan, create, run, exec, rm.
     Env {
         /// The file (default: `msksenv.yaml` here or in a parent directory).
@@ -1151,6 +1158,11 @@ async fn run(mut cli: Cli) -> Result<()> {
         println!("{}", entry.display());
         return Ok(());
     }
+    if let Cmd::Mcp(_) = &cli.cmd
+        && let Cmd::Mcp(mc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return mcp::run(mc, as_json());
+    }
     if let Cmd::Env { .. } = &cli.cmd
         && let Cmd::Env { file, cmd } = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
@@ -1291,6 +1303,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Settings(_)
         | Cmd::Daemon(_)
         | Cmd::Env { .. }
+        | Cmd::Mcp(_)
         | Cmd::Uninstall { .. }
         | Cmd::Names { .. }
         | Cmd::GuiShortcut
