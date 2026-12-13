@@ -245,6 +245,35 @@ if sh_ 'test -x /etc/msks/idle-reclaim' >/dev/null 2>&1 && [ "${REAL_IMAGE_RECLA
   echo "ok: idle guest gave its page cache back (idle-reclaim)"
 fi
 
+step "share mounted without systemd, owner of the files, login hosts resolve (second workspace)"
+SHARE=$WORK/share; mkdir -p "$SHARE"; echo from-host > "$SHARE/host.txt"
+msks create sharetest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" \
+  --share "$SHARE:/workspace/share:rw" >/dev/null || fail "create with --share"
+msks start sharetest | grep -q running || fail "start sharetest"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+sh2() { timeout 60 "$BIN/msks" ssh sharetest -- "$@"; }
+# The seed mounts the share at the end of boot: give it a moment.
+for _ in $(seq 1 60); do sh2 'mountpoint -q /workspace/share' >/dev/null 2>&1 && break; sleep 0.5; done
+sh2 'mountpoint -q /workspace/share' || { tail -n 20 "$WORK/console.log" >&2 || true; fail "the share is not mounted at /workspace/share (no systemd: seed per-boot mounter)"; }
+[ "$(sh2 'cat /workspace/share/host.txt')" = from-host ] || fail "the share does not show the host file"
+sh2 'echo from-guest > /workspace/share/guest.txt && mkdir /workspace/share/d && sync' || fail "the share is not writable"
+[ "$(cat "$SHARE/guest.txt" 2>/dev/null)" = from-guest ] || fail "a file written in the guest did not reach the host"
+want=$(stat -c %u "$SHARE"); got=$(stat -c %u "$SHARE/guest.txt" "$SHARE/d" | sort -u | tr '\n' ' ')
+echo "share: guest-written files have host uid [$got], the shared directory's owner is $want"
+[ "$got" = "$want " ] || fail "files created in the guest have the wrong owner on the host: [$got] != $want"
+echo "share OK"
+# A closed workspace (static + the balanced preset) must resolve every login host.
+"$BIN/msks" policy preset balanced -w sharetest >/dev/null 2>&1 || fail "policy preset balanced"
+msks egress mode sharetest static >/dev/null || fail "egress mode static"
+sleep 2
+bad=0
+for h in api.anthropic.com platform.claude.com claude.ai console.anthropic.com auth.openai.com chatgpt.com api.openai.com accounts.google.com oauth2.googleapis.com cloudcode-pa.googleapis.com api.individual.githubcopilot.com opencode.ai models.dev github.com; do
+  if sh2 "getent hosts $h >/dev/null 2>&1 || nslookup $h 2>&1 | tail -n +3 | grep -q '^Address'"; then echo "resolves: $h"; else echo "DOES NOT RESOLVE: $h"; bad=1; fi
+done
+sh2 'getent hosts example.org >/dev/null 2>&1 || nslookup example.org 2>&1 | tail -n +3 | grep -q "^Address"' && { echo "example.org resolved in a closed workspace"; bad=1; } || echo "closed: example.org does not resolve (expected)"
+msks stop sharetest >/dev/null; msks rm sharetest >/dev/null
+[ "$bad" = 0 ] || fail "login hosts do not resolve under balanced (or the closed workspace leaks)"
+
 step "template: mark the root disk, stop, save as a template (NOT yet run on KVM)"
 timeout 60 "$BIN/msks" ssh imgtest -l root -- 'echo tpl-marker > /etc/msks-tpl-marker; sync' || fail "template: cannot write the marker"
 step "graceful stop"

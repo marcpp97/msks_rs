@@ -397,6 +397,24 @@ pub fn per_boot_installer() -> String {
         .to_string()
 }
 
+/// Per-boot mounter for guests without systemd (the Alpine images): reads
+/// `/etc/msks/mounts.list` (`tag<TAB>mode<TAB>guest path`) and mounts each
+/// virtiofs share that is not mounted yet.
+pub fn plain_mount_script() -> String {
+    "#!/bin/sh\n\
+     # msks: mount the workspace's host shares (guests without systemd).\n\
+     [ -r /etc/msks/mounts.list ] || exit 0\n\
+     while IFS='\t' read -r tag mode guest; do\n\
+     \x20 [ -n \"$tag\" ] || continue\n\
+     \x20 mountpoint -q \"$guest\" 2>/dev/null && continue\n\
+     \x20 mkdir -p \"$guest\"\n\
+     \x20 o=rw; [ \"$mode\" = ro ] && o=ro\n\
+     \x20 mount -t virtiofs -o \"$o\" \"$tag\" \"$guest\" \\\n\
+     \x20   || echo \"msks: could not mount the share $tag at $guest (virtiofs missing in the kernel?)\" >&2\n\
+     done < /etc/msks/mounts.list\n"
+        .to_string()
+}
+
 /// The seed script's mounts half. The empty set is a real payload:
 /// the prune-only block removes the last mount's units.
 pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
@@ -417,6 +435,10 @@ pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
             )
         })
         .collect();
+    let list: String = mounts
+        .iter()
+        .map(|m| format!("{}\t{}\t{}\n", mount_tag(m), m.mode, m.guest))
+        .collect();
     format!(
         "if command -v systemctl >/dev/null 2>&1; then\n\
          install -d -m 0755 /etc/msks /etc/msks/mount-units {PER_BOOT_DIR}\n\
@@ -434,9 +456,17 @@ pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
          chmod 0755 '{PER_BOOT_INSTALLER}'\n\
          sh '{PER_BOOT_INSTALLER}'\n\
          else\n\
-         echo 'msks: host-share mounts need systemd; this guest mounts none of them' >&2\n\
+         install -d -m 0755 /etc/msks {PER_BOOT_DIR}\n\
+         cat > /etc/msks/mounts.list <<'MSEOF'\n\
+         {list}MSEOF\n\
+         cat > '{PER_BOOT_INSTALLER}' <<'MSEOF'\n\
+         {plain}MSEOF\n\
+         chmod 0755 '{PER_BOOT_INSTALLER}'\n\
+         sh '{PER_BOOT_INSTALLER}'\n\
          fi\n",
-        installer = per_boot_installer()
+        installer = per_boot_installer(),
+        list = list,
+        plain = plain_mount_script()
     )
 }
 
@@ -683,6 +713,12 @@ mod tests {
         assert!(one.contains("install -d -m 0755 '/mnt/a'"));
         assert!(one.contains("What=hs-"));
         assert!(one.contains("${u##*/}"));
+        // No systemd: the list and the plain mounter, not a refusal.
+        assert!(one.contains("cat > /etc/msks/mounts.list <<'MSEOF'\nhs-"));
+        assert!(one.contains("\t/mnt/a\nMSEOF\n"));
+        assert!(one.contains("mount -t virtiofs"));
+        assert!(!one.contains("need systemd"));
+        assert!(empty.contains("cat > /etc/msks/mounts.list <<'MSEOF'\nMSEOF\n"));
     }
 
     #[test]

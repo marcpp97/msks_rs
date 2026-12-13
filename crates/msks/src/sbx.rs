@@ -220,7 +220,22 @@ pub const CLONE_DIR: &str = "$HOME/workspace";
 
 /// Clone the read-only source once; later runs keep the clone and its commits.
 pub fn clone_line() -> String {
-    format!("[ -d {CLONE_DIR}/.git ] || git clone -q {CLONE_SOURCE} {CLONE_DIR} || exit 1; ")
+    format!(
+        "{}[ -d {CLONE_DIR}/.git ] || git clone -q {CLONE_SOURCE} {CLONE_DIR} || exit 1; ",
+        wait_mounted(CLONE_SOURCE)
+    )
+}
+
+/// Shell text that waits (up to 30 s: the seed mounts the shares at the end of
+/// boot, a moment after the agent is up) for `path` to be a mount point, and
+/// otherwise stops with a clear message instead of carrying on without it.
+pub fn wait_mounted(path: &str) -> String {
+    let p = quote(path);
+    format!(
+        "i=0; while ! mountpoint -q {p} 2>/dev/null; do i=$((i+1)); \
+         [ $i -gt 60 ] && {{ echo \"msks: the host directory is not mounted at \"{p}\" in the guest (see: msks logs <workspace>)\" >&2; exit 1; }}; \
+         sleep 0.5; done; "
+    )
 }
 
 const SERVICES: &[&str] = &["anthropic", "openai", "github", "google"];
@@ -315,6 +330,9 @@ const SCRIPT_PATH: &str = "export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HO
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     let mut s = install_part(a);
     let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
+    if dir != CLONE_DIR {
+        s.push_str(&wait_mounted(dir));
+    }
     s.push_str(&format!("cd {target} && {}exec {}", crate::mcp::setup_line(a.name), launch(a)));
     for e in extra {
         s.push(' ');
@@ -493,7 +511,10 @@ mod tests {
         assert!(ok.success(), "the line is not valid shell: {l}");
         // Claude and shell need no Node.
         assert!(!run_line(agent("claude").unwrap(), "/w", &[]).contains("nodejs"));
-        assert_eq!(run_line(agent("claude").unwrap(), "/w", &[]), "cd /w && exec claude --dangerously-skip-permissions");
+        let c = run_line(agent("claude").unwrap(), "/w", &[]);
+        assert!(c.contains("mountpoint -q /w") && c.ends_with("cd /w && exec claude --dangerously-skip-permissions"), "{c}");
+        let ok = std::process::Command::new("sh").args(["-c", &format!("{}true", wait_mounted("/"))]).status().unwrap();
+        assert!(ok.success());
     }
 }
 
