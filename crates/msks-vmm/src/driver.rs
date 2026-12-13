@@ -130,7 +130,8 @@ impl LocalCloudHypervisor {
         let sock = self.sock(id);
         let console = paths::console_socket(&self.settings.state_dir, id);
         let front = paths::console_front(&self.settings.state_dir, id);
-        for p in [&sock, &console, &front] {
+        let vsock = paths::vsock_socket(&self.settings.state_dir, id);
+        for p in [&sock, &console, &front, &vsock] {
             if p.as_os_str().len() > MAX_SOCKET_PATH {
                 return Err(MicrovmError::failed(format!(
                     "socket path too long ({} > {MAX_SOCKET_PATH}): {} — shorten MSKSD_STATE_DIR",
@@ -145,7 +146,7 @@ impl LocalCloudHypervisor {
             )));
         }
         tokio::fs::create_dir_all(&dir).await?;
-        for p in [&sock, &console] {
+        for p in [&sock, &console, &vsock] {
             let _ = std::fs::remove_file(p);
         }
         ensure_artifacts(spec, &self.settings).await?;
@@ -179,7 +180,7 @@ impl LocalCloudHypervisor {
         {
             tracing::warn!("workspace {id}: resume failed ({}); cold booting", f.err);
             crate::snapshot::discard(&crate::snapshot::dir(&self.settings.state_dir, id));
-            for p in [&sock, &console] {
+            for p in [&sock, &console, &vsock] {
                 let _ = std::fs::remove_file(p);
             }
             res = self
@@ -327,6 +328,7 @@ impl LocalCloudHypervisor {
             fs,
             self.settings.nested,
             self.settings.balloon,
+            Some(&paths::vsock_socket(&self.settings.state_dir, &spec.workspace_id)),
         );
         let state = &self.settings.state_dir;
         let snap = crate::snapshot::dir(state, &spec.workspace_id);
@@ -650,6 +652,14 @@ impl LocalCloudHypervisor {
 
     /// Connect to the guest's serial console socket (retrying until the
     /// console wait deadline: the VMM opens it a moment after boot).
+    /// A stream to the guest agent (vsock port `AGENT_PORT`) of a running VM.
+    pub async fn agent(&self, id: &str) -> Result<UnixStream> {
+        let sock = paths::vsock_socket(&self.settings.state_dir, id);
+        crate::agent::connect(&sock, msks_agent_proto::AGENT_PORT)
+            .await
+            .map_err(|e| MicrovmError::failed(format!("{id}: {e}")))
+    }
+
     pub async fn console(&self, id: &str) -> Result<UnixStream> {
         check_id(id)?;
         let front = paths::console_front(&self.settings.state_dir, id);

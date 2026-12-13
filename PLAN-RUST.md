@@ -469,7 +469,7 @@ Diseño:
 - Agente (`crates/msks-guestd`, binario estático musl en las imágenes, lanzado por el init): escucha en el puerto 1024, una conexión = un comando; pty o pipes; corre como root y baja al usuario pedido (`msks`).
 - Demonio: websocket `/workspaces/{id}/exec` (como `console`/`forward`) que abre el vsock y puentea tramas; autorización por uid como el resto.
 - Cliente: `msks shell`/`ssh`, `exec`, `agent`, `run` usan ese canal; `rsync`/`cp`/`home` y los reenvíos se hacen por tramas o `tar` sobre el mismo canal (a diseñar).
-- Compatibilidad: la API del original (`/ssh-key`, imágenes con `sshd`) sigue existiendo y un test la fija, pero el cliente propio no la usa. Imágenes del original (Debian) no llevan agente: para ellas queda ssh o hay que añadirlo (decisión pendiente).
+- Decisión del usuario (13/12): msks_rs no entra a los guests con ssh, ni siquiera en imágenes Debian: el agente va de base en todas las imágenes (las de Alpine y las Debian, que lo reciben por la semilla/imagen). La API del original (`/ssh-key`) sigue existiendo porque un test la fija, pero el cliente propio no la usa.
 
 Estado: (1) `msks-agent-proto` hecho, 3 tests. (2) `msks-guestd` escrito (pty y pipes, usuario, SetTime), probado con un socketpair en el host. Sin hacer: vsock en `vm_config`, cliente del demonio, websocket, cambio del cliente, agente en `images/*` y en el init, GUI. Sin KVM: lo de vsock real solo lo prueba coordinación.
 

@@ -53,6 +53,7 @@ pub fn vm_config(
     fs: &[FsDevice],
     nested: bool,
     balloon: bool,
+    vsock: Option<&Path>,
 ) -> Value {
     let mut payload = json!({"kernel": spec.kernel, "cmdline": spec.cmdline});
     if let Some(initrd) = &spec.initrd {
@@ -82,6 +83,11 @@ pub fn vm_config(
         // Size 0: the guest keeps all its RAM, but pages it frees are
         // reported back to the host (lower RSS for an idle guest).
         vm["balloon"] = json!({"size": 0, "deflate_on_oom": true, "free_page_reporting": true});
+    }
+    if let Some(p) = vsock {
+        // The guest agent's channel. The cid is only meaningful inside this
+        // VM's own socket, so every VM can use the same one.
+        vm["vsock"] = json!({"cid": crate::agent::GUEST_CID, "socket": p});
     }
     if let Some(n) = net {
         vm["net"] = json!([{"tap": n.tap, "mac": n.mac}]);
@@ -122,9 +128,9 @@ mod tests {
 
     #[test]
     fn baseline_payload_shape() {
-        let v = vm_config(&spec(), vec![], None, None, &[], false, false);
+        let v = vm_config(&spec(), vec![], None, None, &[], false, false, None);
         assert!(v.get("balloon").is_none());
-        let b = vm_config(&spec(), vec![], None, None, &[], false, true);
+        let b = vm_config(&spec(), vec![], None, None, &[], false, true, None);
         assert_eq!(b["balloon"]["free_page_reporting"], true);
         assert_eq!(b["balloon"]["size"], 0);
         assert_eq!(v["cpus"], json!({"boot_vcpus": 2, "max_vcpus": 2}));
@@ -157,7 +163,9 @@ mod tests {
             &fs,
             true,
             false,
+            Some(Path::new("/v.sock")),
         );
+        assert_eq!(v["vsock"], json!({"cid": 3, "socket": "/v.sock"}));
         assert_eq!(v["payload"]["initramfs"], "/i");
         assert_eq!(v["cpus"]["nested"], true);
         assert_eq!(v["memory"]["shared"], true);

@@ -22,6 +22,10 @@ pub fn seed_path(state_dir: &Path, id: &str) -> PathBuf {
 pub fn api_socket(state_dir: &Path, id: &str) -> PathBuf {
     vm_dir(state_dir, id).join("api.sock")
 }
+/// cloud-hypervisor's vsock proxy: connect, send `CONNECT <port>\n`.
+pub fn vsock_socket(state_dir: &Path, id: &str) -> PathBuf {
+    vm_dir(state_dir, id).join("vsock.sock")
+}
 pub fn console_socket(state_dir: &Path, id: &str) -> PathBuf {
     vm_dir(state_dir, id).join("console.sock")
 }

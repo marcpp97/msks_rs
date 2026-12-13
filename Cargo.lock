@@ -2949,6 +2949,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "libc",
+ "msks-agent-proto",
  "msks-core",
  "msks-net",
  "serde",
