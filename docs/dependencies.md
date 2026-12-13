@@ -117,3 +117,33 @@ requisitos:
 5. `chrono` o `time`, una sola.
 6. Quitar `openssh-client` (y `sudo`) de la imagen `dev`.
 7. ~~Quitar el atajo `zstd` del host~~ — hecho (13/12).
+
+
+## Notas de diseño de la tanda B (13/12, OK del usuario)
+
+### `qemu-img` → `msks-images/src/qcow2.rs`
+
+Usos reales (comprobado con grep): `info` (formato y tamaño virtual), `create -b`
+(overlay qcow2 sobre la base), `resize` (solo crecer el overlay), `rebase` (al
+importar un overlay), `convert -O raw -S 4k` (`template save`: aplanar overlay +
+base). Plan: lector/escritor mínimo de qcow2 v2/v3 con `cluster_bits` cualquiera.
+- `info`: cabecera + extensión de formato de backing. Cualquier otra cosa que no
+  sea qcow2 se trata como raw (qemu-img distinguiría vmdk, vpc…: no se usan).
+- `create`: cabecera v3, tabla de refcount, un bloque de refcount y L1 a cero
+  (clústeres 0-3). Sin datos propios; es lo que hace qemu-img.
+- `resize` (solo crecer): reescribe el tamaño en la cabecera y `l1_size` si cabe
+  en los clústeres que ya ocupa L1 (un clúster de 64 KiB cubre 4 TiB). Si no
+  cabe, error claro (no se reubica L1: exigiría crecer la tabla de refcount).
+- `rebase`: solo cambia el nombre de backing y su formato (como `-u`). Si el
+  backing viejo sigue en el host y su contenido (sha256) difiere de la base
+  nueva, **se rechaza** en vez de fusionar diferencias como hacía `rebase`
+  seguro: es un cambio de comportamiento, pero evita un disco corrupto.
+- `convert`: lee L1/L2 recursivamente (backing qcow2 o raw), clústeres normales,
+  de ceros y **comprimidos** (deflate y zstd con `flate2`/`ruzstd`, ya en el
+  árbol); escribe raw disperso (salta bloques de 4 KiB a cero).
+- Rechaza (error claro): imágenes cifradas, con snapshots internos, archivo de
+  datos externo o L2 extendido.
+
+Riesgos: un fallo de metadatos corrompe un disco. Mitigación: tests contra
+`qemu-img check/info/convert` real (cuando exista en el host), sobre imágenes
+hechas por qemu (incl. comprimidas) y por nosotros. Fuera de alcance: `check`.
