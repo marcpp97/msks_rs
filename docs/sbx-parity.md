@@ -39,7 +39,7 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
 | `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |
 | `mcp`, `kit`, `env` (experimentales) | — | diferido |
-| `skills` | `msks skills` (rutas locales; sin registro ni git) | hecho, sintaxis sin contrastar |
+| `skills` | `msks skills` (store, git, import, update; entrega por copia) | hecho |
 | `login/logout`, `--cloud`, `attach`, `move`, `schedule`, `ttl` | — | fuera: nube de Docker y cuenta |
 | `--page-size` | `kernel-16k` | fuera (Asahi) |
 
@@ -77,7 +77,8 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `volume create/inspect/ls/rm` | cada workspace tiene su `home` persistente; `msks home export/import` | ◐ |
 | `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
 | `kit` | — | ⏳ |
-| `skills` | `msks skills add/ls/rm <ws> …` (sintaxis propia: la de sbx no está contrastada) | ◐ |
+| `skills add/import/ls/rm/update` | igual (store global en el host; `add` acepta además un directorio local) | igual |
+| `skills` en el sandbox (ro, vivo) | `msks skills load/unload <ws>`: copia, no montaje ro; sin `--skills off/readonly/readwrite` | peor |
 | `ssh remove` | `msks ssh` no deja claves ni known_hosts | ✘ |
 
 ## Qué se parece y qué no por dentro

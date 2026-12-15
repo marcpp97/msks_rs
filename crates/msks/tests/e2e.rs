@@ -1977,8 +1977,9 @@ fn shell_runs_commands_through_the_guest_agent() {
     let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");
-    // `msks skills`: files go over the agent (staged in /tmp, moved into the
-    // agent's skills directory under $HOME), then ls and rm.
+    // `msks skills`: the store on the host, then `load` copies over the agent
+    // (staged in /tmp, then moved into the agent's skills directory under $HOME).
+    let store = dir.join("skillstore/agent-skills");
     std::fs::create_dir_all(dir.join("sk/my-skill")).unwrap();
     std::fs::write(dir.join("sk/my-skill/SKILL.md"), "---\nname: my-skill\ndescription: does things\n---\n").unwrap();
     std::fs::write(dir.join("sk/my-skill/extra.txt"), "E").unwrap();
@@ -1988,6 +1989,7 @@ fn shell_runs_commands_through_the_guest_agent() {
             .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
             .env("MSKSC_PUBKEY_FILE", test_pubkey())
             .env("MSKSC_AGENT_USER", &me)
+            .env("MSKSC_SKILLS_STORE", &store)
             .output()
             .unwrap();
         (
@@ -1996,19 +1998,27 @@ fn shell_runs_commands_through_the_guest_agent() {
             String::from_utf8_lossy(&o.stderr).into_owned(),
         )
     };
-    let (code, _, err) = skills(&["skills", "add", "agentws", "--agent", "nope", dir.join("sk").to_str().unwrap()]);
+    let (code, out, _) = skills(&["skills", "ls"]);
+    assert!(code == 0 && out.contains("No skills found"), "{out}");
+    let (code, out, err) = skills(&["skills", "add", dir.join("sk").to_str().unwrap()]);
+    assert!(code == 0 && out.contains("Added skill my-skill"), "{out}{err}");
+    let (_, out, _) = skills(&["skills", "ls"]);
+    assert!(out.contains("SKILL") && out.contains("my-skill"), "{out}");
+    let (code, _, err) = skills(&["skills", "load", "agentws", "--agent", "nope"]);
     assert_ne!(code, 0);
     assert!(err.contains("no skills directory"), "{err}");
+    let (code, _, err) = skills(&["skills", "load", "agentws", "ghost"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("ghost"), "{err}");
     // The guest here shares this filesystem and the user's real $HOME is not
     // writable, so the final move may fail; the copy over the agent is what
     // this checks (the move, ls and rm have unit tests with a fake $HOME).
-    let _ = skills(&["skills", "add", "agentws", "--agent", "claude", dir.join("sk").to_str().unwrap()]);
+    let _ = skills(&["skills", "load", "agentws", "--agent", "claude"]);
     let staged = std::path::Path::new("/tmp/.msks-skill-stage/my-skill/extra.txt");
     assert_eq!(std::fs::read_to_string(staged).unwrap_or_default(), "E");
     let _ = std::fs::remove_dir_all("/tmp/.msks-skill-stage");
-    let (code, _, err) = skills(&["skills", "add", "agentws", dir.join("nodir").to_str().unwrap()]);
-    assert_ne!(code, 0);
-    assert!(err.contains("nodir"), "{err}");
+    let (code, out, _) = skills(&["skills", "rm", "--force", "my-skill"]);
+    assert!(code == 0 && out.contains("Removed skill my-skill"), "{out}");
     // Persistent session: the first terminal detaches with its key (0x1c, the
     // default), the session (a `cat` on a pty) keeps running and is listed,
     // and a second terminal reattaches, types, and ends it with Ctrl-D.

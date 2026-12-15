@@ -107,7 +107,12 @@ Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code ac
 
 ### Agent skills
 
-`msks skills add <workspace> <path>… [--agent NAME]` copies skills into a running workspace: a path is a directory with a `SKILL.md`, or a directory of such directories (local paths only). The files travel over the guest agent and land in the skills directory of the agent the image names in `/etc/msks/agent` (`--agent` overrides), under the user the agent runs as (`root`; `MSKSC_AGENT_USER=msks` for the other). `msks skills ls <workspace>` lists them with their `description:`; `msks skills rm <workspace> <name>` removes one. Directories: `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`; only the first two are documented by their agents, the rest are not verified. The skills live in the workspace's home volume. The syntax is msks's own: it was not compared with `sbx skills`.
+`msks skills` follows `sbx skills`: one **store on the host** (`~/.local/state/msks/agent-skills`, `MSKSC_SKILLS_STORE` overrides), shared by all workspaces.
+- `add REPOSITORY [-s NAME]… [-f]`: skills from a git repository (`owner/repo` or an https/ssh URL; needs `git` on the host) or from a local directory; every `SKILL.md` directory found (depth ≤ 4) unless `-s`. Replacing asks, or `-f`. The origin is remembered for `update`.
+- `import [--dry-run] [-f] [-v]`: from `~/.agents/skills`, `~/.claude/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, `~/.cursor/skills`, `~/.factory/skills` (first copy wins; dot names and links inside a skill are skipped).
+- `ls` (`-q`, `--json`), `rm SKILL… [-f]`, `update [SKILL…]` (replaces the stored copy, local edits included).
+- `load WORKSPACE [SKILL…] [--agent NAME]` / `unload`: copy skills from the store into a running workspace, over the guest agent, under the user the agent runs as (`root`; `MSKSC_AGENT_USER=msks`). **Difference with sbx:** sbx mounts the store read-only over the agent's directory; msks copies, so run `load` again after an update.
+Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (both as measured in an sbx sandbox), gemini `~/.gemini/skills`, opencode `~/.config/opencode/skills`, copilot `~/.copilot/skills` (the last three not verified). `sbx create --skills off|readonly|readwrite` has no equivalent yet.
 
 ## Which paths the daemon opens (and which the client does)
 

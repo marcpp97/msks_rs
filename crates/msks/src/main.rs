@@ -346,7 +346,7 @@ enum Cmd {
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
-    /// Agent skills (a directory with SKILL.md) in a workspace: add, ls, rm.
+    /// Agent skills (sbx skills): a host store (add, import, ls, rm, update) and load/unload into a workspace.
     #[command(subcommand)]
     Skills(skills::SkillsCmd),
     /// A sandbox described in `msksenv.yaml` (sbx env): plan, create, run, exec, rm.
@@ -1202,6 +1202,12 @@ async fn run(mut cli: Cli) -> Result<()> {
     {
         return mcp::run(mc, as_json());
     }
+    if let Cmd::Skills(sc) = &cli.cmd
+        && !matches!(sc, skills::SkillsCmd::Load { .. } | skills::SkillsCmd::Unload { .. })
+        && let Cmd::Skills(sc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return skills::run_host(sc, as_json());
+    }
     if let Cmd::Env { .. } = &cli.cmd
         && let Cmd::Env { file, cmd } = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
@@ -1389,7 +1395,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             }
             json!({"workspace": ws, "result": verb})
         }
-        Cmd::Skills(sc) => skills::run(&c, sc).await?,
+        Cmd::Skills(sc) => skills::run_client(&c, sc).await?,
         Cmd::Health => call(&c, Method::GET, "/api/v1/health", None).await?,
         Cmd::Create {
             name,
