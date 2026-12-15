@@ -488,6 +488,26 @@ fn user() -> String {
     std::env::var("MSKSC_AGENT_USER").unwrap_or_else(|_| "root".into())
 }
 
+/// The share that puts the host store on an agent's skills directory
+/// (`sbx create --skills off|readonly|readwrite`). `None` for `off`.
+pub fn skills_mount(mode: &str, agent: &str) -> Result<Option<Value>> {
+    let m = match mode {
+        "off" => return Ok(None),
+        "readonly" | "ro" => "ro",
+        "readwrite" | "rw" => "rw",
+        o => bail!("--skills is off, readonly or readwrite, not {o:?}"),
+    };
+    let rel = DIRS
+        .iter()
+        .find(|(n, _)| *n == agent)
+        .map(|(_, d)| *d)
+        .with_context(|| format!("no skills directory known for the agent {agent:?}"))?;
+    let home = if user() == "root" { "/root".to_string() } else { format!("/home/{}", user()) };
+    let store = store_dir()?;
+    std::fs::create_dir_all(&store).with_context(|| format!("cannot create {}", store.display()))?;
+    Ok(Some(json!({"host": store.to_string_lossy(), "guest": format!("{home}/{rel}"), "mode": m})))
+}
+
 async fn sh(c: &Client, ws: &str, script: String) -> Result<i32> {
     let o = Opts {
         user: Some(user()),
@@ -560,6 +580,22 @@ mod tests {
         std::fs::create_dir_all(dir.join(name)).unwrap();
         std::fs::write(dir.join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\n")).unwrap();
         std::fs::write(dir.join(name).join("extra.txt"), desc).unwrap();
+    }
+
+    #[test]
+    fn skills_share_shape() {
+        assert!(skills_mount("off", "claude").unwrap().is_none());
+        assert!(skills_mount("bogus", "claude").is_err());
+        assert!(skills_mount("ro", "nope").is_err());
+        let st = std::env::temp_dir().join(format!("msks-sk-{}", std::process::id()));
+        // SAFETY: tests of this module do not read the variable concurrently.
+        unsafe { std::env::set_var("MSKSC_SKILLS_STORE", &st) };
+        let m = skills_mount("readonly", "opencode").unwrap().unwrap();
+        assert_eq!(m["mode"], "ro");
+        assert_eq!(m["host"], st.to_string_lossy().as_ref());
+        assert!(m["guest"].as_str().unwrap().ends_with("/.config/opencode/skills"));
+        assert_eq!(skills_mount("readwrite", "claude").unwrap().unwrap()["mode"], "rw");
+        let _ = std::fs::remove_dir_all(&st);
     }
 
     #[test]

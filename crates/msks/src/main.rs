@@ -327,6 +327,10 @@ enum Cmd {
         /// /run/sandbox/source and cloned into ~/workspace (sbx --clone).
         #[arg(long)]
         clone: bool,
+        /// Mount the host skills store on the agent's skills directory:
+        /// off (default), readonly or readwrite (sbx run --skills).
+        #[arg(long, default_value = "off")]
+        skills: String,
         /// Start the workspace and print its name without opening a session.
         #[arg(short, long)]
         detach: bool,
@@ -465,6 +469,13 @@ enum Cmd {
         /// A host share, HOST_PATH:GUEST_PATH[:ro|rw]; repeatable.
         #[arg(long = "share")]
         shares: Vec<String>,
+        /// Mount the host skills store on the agent's skills directory:
+        /// off (default), readonly or readwrite (sbx create --skills).
+        #[arg(long, default_value = "off")]
+        skills: String,
+        /// Agent whose skills directory --skills mounts (default: claude).
+        #[arg(long, default_value = "claude")]
+        agent: String,
     },
     /// Share a host path into a workspace (applies at the next start).
     Mount {
@@ -1412,11 +1423,14 @@ async fn run(mut cli: Cli) -> Result<()> {
             ssh_key,
             user,
             shares,
+            skills,
+            agent,
         } => {
             let mut m = serde_json::Map::new();
-            if !shares.is_empty() {
-                let list: Result<Vec<Value>> = shares.iter().map(|s| mount_spec(s)).collect();
-                m.insert("mounts".into(), Value::Array(list?));
+            let mut list: Vec<Value> = shares.iter().map(|s| mount_spec(s)).collect::<Result<_>>()?;
+            list.extend(skills::skills_mount(&skills, &agent)?);
+            if !list.is_empty() {
+                m.insert("mounts".into(), Value::Array(list));
             }
             m.insert("name".into(), name.into());
             if let Some(f) = user_data_file {

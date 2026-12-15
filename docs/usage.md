@@ -112,7 +112,7 @@ Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code ac
 - `import [--dry-run] [-f] [-v]`: from `~/.agents/skills`, `~/.claude/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, `~/.cursor/skills`, `~/.factory/skills` (first copy wins; dot names and links inside a skill are skipped).
 - `ls` (`-q`, `--json`), `rm SKILL… [-f]`, `update [SKILL…]` (replaces the stored copy, local edits included).
 - `load WORKSPACE [SKILL…] [--agent NAME]` / `unload`: copy skills from the store into a running workspace, over the guest agent, under the user the agent runs as (`root`; `MSKSC_AGENT_USER=msks`). **Difference with sbx:** sbx mounts the store read-only over the agent's directory; msks copies, so run `load` again after an update.
-Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (both as measured in an sbx sandbox), opencode `~/.config/opencode/skills`, copilot `~/.copilot/skills` (all four measured in sbx), gemini `~/.gemini/skills` (sbx has no gemini; not verified). `sbx create --skills off|readonly|readwrite` has no equivalent yet.
+Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (both as measured in an sbx sandbox), opencode `~/.config/opencode/skills`, copilot `~/.copilot/skills` (all four measured in sbx), gemini `~/.gemini/skills` (sbx has no gemini; not verified). `msks create|run --skills off|readonly|readwrite` mounts the host store (virtiofs) on that directory of the workspace instead (default off; `create --agent` picks the agent, claude by default); with `readonly`, `skills load` cannot write there.
 
 ## Which paths the daemon opens (and which the client does)
 

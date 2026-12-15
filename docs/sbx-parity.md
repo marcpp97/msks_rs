@@ -78,7 +78,7 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
 | `kit` | — | ⏳ |
 | `skills add/import/ls/rm/update` | igual (store global en el host; `add` acepta además un directorio local) | igual |
-| `skills` en el sandbox (ro, vivo) | `msks skills load/unload <ws>`: copia, no montaje ro; sin `--skills off/readonly/readwrite` | peor |
+| `skills` en el sandbox (ro, vivo) | `create|run --skills off|readonly|readwrite`: share virtiofs del store sobre el directorio del agente (por defecto off); `skills load/unload` copian | igual (sin probar en VM) |
 | `ssh remove` | `msks ssh` no deja claves ni known_hosts | ✘ |
 
 ## Qué se parece y qué no por dentro
