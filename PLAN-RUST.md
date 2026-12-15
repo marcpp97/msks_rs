@@ -690,3 +690,9 @@ F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasia
 - Comprobado: 15 tests de render, teclas y ratón sin terminal; una prueba con pty real (dibuja, abre el asistente, Esc, `^c`, restaura el terminal) sin demonio.
 - No comprobado: contra un demonio vivo con VMs, `Enter` → agente y vuelta, allow/block reales, redimensionar, terminales distintos. El diseño sale de la descripción del usuario (la captura no llegó).
 - Eliminados: `gui.rs`, `guiterm.rs`, `term.rs`, feature `gui`, `iced`, `alacritty_terminal`, `ratatui`, `crossterm`, `gui-shortcut`.
+
+### Tanda de shares sin systemd y login de agentes (12/2026; 43951cf, 9b00ff5)
+- Hecho: shares de virtiofs en las imágenes Alpine sin systemd (`/etc/msks/mounts.list` + mounter por arranque `50-msks-mounts`; con systemd siguen las unidades `.mount`). `msks run`/`--clone` esperan el montaje (`wait_mounted`, 30 s) y dicen claro si falta. Preset `agents` dentro de `balanced`. `refuse` de host-tools cierra drenando la entrada. `real-image-test.sh` prueba share montado/escribible y resolución de hosts de login; instala virtiofsd de trixie.
+- Comprobado: tests de `msks-core`, `msks` (sbx, policy) y `msksd` (host_tools); bloque del seed ejecutado en Alpine (Docker) hasta `mount -t virtiofs`.
+- NO comprobado: el montaje real en una VM Alpine, el dueño de los ficheros en el host, que la lista `agents` sea completa (solo Claude confirmado), que la carrera de `refuse` fuera la causa del fallo intermitente.
+- Nota: en F4, «tmux» está obsoleto; las sesiones van por `msks-guestd` (`sessions.rs`), sin tmux.

@@ -76,8 +76,11 @@ answers `429`. Embeddings on an Anthropic upstream answer `400`.
 ## Closed network by default
 
 A new workspace is **closed**: mode `static`, and its allow-list is the
-`balanced` preset (LLM APIs, package registries, GitHub, container
-registries; `msks policy preset` lists the hosts). Nothing else resolves or
+`balanced` preset (LLM APIs, agent login hosts, package registries, GitHub,
+container registries; `msks policy preset` lists the hosts). The `agents`
+preset holds the sign-in hosts of claude, codex, gemini, copilot and opencode;
+it was written from memory and is verified only for Claude (the others may
+need a host added with `msks egress allow`). Nothing else resolves or
 connects. The daemon sets this only when the create request names neither an
 `egress_mode` nor an `egress_allowlist`; existing workspaces keep what they
 have. `MSKSD_EGRESS_DEFAULT=open` (daemon environment) restores the original's
