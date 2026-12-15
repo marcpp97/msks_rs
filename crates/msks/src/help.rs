@@ -46,6 +46,8 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("daemon", "Control the msksd service"),
             ("df", "Disk usage and pressure"),
             ("volume", "Named volumes shared into workspaces"),
+            ("login", "Log in once for all workspaces; the token stays on the host"),
+            ("logout", "Forget the stored login"),
             ("kit", "Reusable workspace recipes (packages, env, network, volumes)"),
             ("ttl", "Stop or remove a workspace after a time"),
             ("schedule", "Commands run inside a workspace on a timer"),

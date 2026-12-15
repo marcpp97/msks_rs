@@ -156,6 +156,12 @@ A kit is a YAML recipe in `~/.config/msks/kits/<name>.yaml` (`MSKSC_KITS_DIR`): 
 
 `msks kit add FILE|DIR [-f]`, `kit ls`, `kit inspect NAME`, `kit rm NAME…`. `msks create|run --kit NAME` (repeatable) applies the kit when the workspace is **created**: later kits win for single values, lists add up, flags on the command line beat the kit. A kit with `packages`, `setup` or `env` makes `create` boot the workspace once, run that script (marked done in the guest) and stop it again. `kit add` and `create` print the hosts a kit opens; the network stays closed otherwise.
 
+## Login once (Claude)
+
+`msks login` runs `claude setup-token` in a throwaway workspace, opens the link in the host browser (`xdg-open`; `--no-browser` only prints it), asks for the code on the same terminal and stores the token on the host (`~/.config/msks/login/claude.json`, 0600; `MSKSC_LOGIN_DIR` moves it). `msks login --token -` stores one you already have; `--status` shows it; `msks logout` forgets it. `CLAUDE_CODE_OAUTH_TOKEN` in the host environment wins.
+
+`msks run claude` and `msks agent` mint a placeholder for the token (destination `api.anthropic.com`), so the VM never holds the real one, and seed `~/.claude.json` in the guest (onboarding done, directory trusted, bypass notice accepted, theme and a few cosmetic settings copied from the host's file; never the account or projects). Needs `jq` in the image (the `dev` image has it).
+
 ## Which paths the daemon opens (and which the client does)
 
 The daemon runs as its own account (`msksd`), which usually cannot enter your home

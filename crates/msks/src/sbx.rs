@@ -265,9 +265,14 @@ async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
         .unwrap_or_else(|| json!({}));
     let mut out = String::new();
     let mut dirty = false;
-    for svc in SERVICES {
+    for svc in SERVICES.iter().chain(&["claude-oauth"]) {
         let (dests, var) = crate::secret::preset(svc)?;
-        let Some(val) = std::env::var(var).ok().filter(|v| !v.trim().is_empty()) else {
+        let val = if *svc == "claude-oauth" {
+            crate::login::claude_token()
+        } else {
+            std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+        };
+        let Some(val) = val else {
             continue;
         };
         let key = format!("{ws_id}/{svc}");
@@ -340,12 +345,21 @@ pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     if dir != CLONE_DIR {
         s.push_str(&wait_mounted(dir));
     }
-    s.push_str(&format!("cd {target} && {}exec {}", crate::mcp::setup_line(a.name), launch(a)));
+    s.push_str(&format!("{}cd {target} && {}exec {}", seed_for(a, &target), crate::mcp::setup_line(a.name), launch(a)));
     for e in extra {
         s.push(' ');
         s.push_str(&quote(e));
     }
     s
+}
+
+/// Claude: skip onboarding, trust and bypass questions (see `login::seed_line`).
+fn seed_for(a: &Agent, dir_sh: &str) -> String {
+    if a.name == "claude" {
+        crate::login::seed_line(dir_sh, &crate::login::host_settings())
+    } else {
+        String::new()
+    }
 }
 
 /// File in the image that names its agent (the `dev` image writes `claude`).
@@ -359,7 +373,7 @@ pub fn agent_line(exports: &str, cont: bool) -> String {
     let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
+        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {s}{m}exec {l};; ", s = seed_for(a, "\"$HOME\""), n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
     }
     s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s

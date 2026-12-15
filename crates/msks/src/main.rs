@@ -20,6 +20,7 @@ mod session;
 mod settings;
 mod skills;
 mod kit;
+mod login;
 mod timers;
 mod volume;
 mod sshsessions;
@@ -365,6 +366,13 @@ enum Cmd {
     /// Reusable workspace recipes (sbx kit): add, ls, inspect, rm; apply with create|run --kit.
     #[command(subcommand)]
     Kit(kit::KitCmd),
+    /// Log in once for all workspaces; the token stays on the host.
+    Login(login::LoginArgs),
+    /// Forget the stored login.
+    Logout {
+        /// Agent to forget the login of.
+        agent: Option<String>,
+    },
     /// Stop or remove a workspace after a time (ttl set|ls|rm).
     #[command(subcommand)]
     Ttl(timers::TtlCmd),
@@ -1203,6 +1211,9 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Secret(sc) = cli.cmd {
         return secret::run(&c, sc).await;
     }
+    if let Cmd::Login(a) = cli.cmd {
+        return login::run_login(&c, a).await;
+    }
     if let Cmd::Egress(ec) = cli.cmd {
         return egress::run(&c, ec).await;
     }
@@ -1251,6 +1262,9 @@ async fn run(mut cli: Cli) -> Result<()> {
         && let Cmd::Skills(sc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
         return skills::run_host(sc, as_json());
+    }
+    if let Cmd::Logout { .. } = &cli.cmd {
+        return login::run_logout();
     }
     if let Cmd::Kit(_) = &cli.cmd
         && let Cmd::Kit(kc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
@@ -1416,6 +1430,8 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Ttl(_)
         | Cmd::Schedule(_)
         | Cmd::Secret(_)
+        | Cmd::Login(_)
+        | Cmd::Logout { .. }
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }
         | Cmd::Ssh { .. }
