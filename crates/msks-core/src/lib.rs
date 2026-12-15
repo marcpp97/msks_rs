@@ -8,6 +8,7 @@ pub mod config;
 pub mod egress;
 pub mod error;
 pub mod mounts;
+pub mod sched;
 pub mod settings;
 pub mod spec;
 

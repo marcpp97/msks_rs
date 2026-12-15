@@ -396,6 +396,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL").ok();
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(crate::sched::SCHEMA)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             audit_key: Arc::new(Mutex::new(None)),
@@ -703,6 +704,8 @@ impl Store {
             [id],
         )?;
         db.execute("DELETE FROM egress_consent WHERE workspace_id = ?1", [id])?;
+        db.execute("DELETE FROM workspace_ttl WHERE workspace_id = ?1", [id])?;
+        db.execute("DELETE FROM workspace_schedules WHERE workspace_id = ?1", [id])?;
         Ok(db.execute("DELETE FROM workspaces WHERE id = ?1", [id])? > 0)
     }
 
