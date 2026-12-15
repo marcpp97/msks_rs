@@ -320,6 +320,18 @@ for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null
 msks schedule add sharetest --every 1h -- 'echo sched-ok' >/dev/null || fail "schedule add"
 msks schedule run sharetest 1 | grep -q sched-ok || fail "schedule run did not return the command's output"
 echo "ok: schedule run"
+# Kit: setup line and env applied at create (boots once, runs the guest script as root, stops).
+export MSKSC_KITS_DIR=$WORK/kits; mkdir -p "$MSKSC_KITS_DIR"
+printf 'name: smoke\nsetup: ["echo kit-ok > /etc/kit-marker"]\nenv: {KIT_VAR: hello}\nallow: [example.org]\n' > "$WORK/smoke-kit.yaml"
+msks kit add "$WORK/smoke-kit.yaml" >/dev/null || fail "kit add"
+msks create kittest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" --kit smoke >/dev/null || fail "create --kit"
+msks start kittest | grep -q running || fail "start kittest"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+[ "$(timeout 30 "$BIN/msks" ssh kittest -- 'cat /etc/kit-marker')" = kit-ok ] || fail "the kit's setup did not run in the guest"
+[ "$(timeout 30 "$BIN/msks" ssh kittest -- 'echo $KIT_VAR')" = hello ] || fail "the kit's env is not in login shells"
+msks egress show kittest | grep -q example.org || fail "the kit's host is not in the allow-list"
+msks stop kittest >/dev/null; msks rm kittest >/dev/null
+echo "ok: kit applied (setup, env, allow-list)"
 # A closed workspace (static + the balanced preset) must resolve every login host.
 "$BIN/msks" policy preset balanced -w sharetest >/dev/null 2>&1 || fail "policy preset balanced"
 msks egress mode sharetest static >/dev/null || fail "egress mode static"

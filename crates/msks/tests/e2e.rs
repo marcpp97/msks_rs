@@ -3139,3 +3139,53 @@ fn ttl_and_schedule_run_in_the_daemon_loop() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// `msks kit`: add a kit, create from it; the kit's hosts, TTL and size land
+/// on the workspace, and flags on the command line beat the kit.
+#[test]
+fn kit_applies_at_create() {
+    let d = start_env(&[]);
+    let dir = d.dir.path();
+    let (k, r) = base_files(dir);
+    let kits = dir.join("kits");
+    std::fs::create_dir_all(&kits).unwrap();
+    let file = dir.join("mini.yaml");
+    std::fs::write(
+        &file,
+        "name: mini\ndescription: test kit\ncpus: 3\nmem_mib: 512\nallow: [example.org]\npresets: [github]\nttl: 2h\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .env("MSKSC_KITS_DIR", &kits)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, out, err) = run(&["kit", "add", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("example.org") && out.contains("github.com"), "{out}");
+    let (_, out, _) = run(&["kit", "ls"]);
+    assert!(out.contains("mini") && out.contains("test kit"), "{out}");
+    let (code, _, err) = run(&["create", "nokit", "--kit", "ghost", "--kernel", &k, "--rootfs", &r]);
+    assert_ne!(code, 0);
+    assert!(err.contains("no kit ghost"), "{err}");
+    let (code, out, err) = run(&["--json", "create", "kitted", "--kit", "mini", "--cpus", "2", "--kernel", &k, "--rootfs", &r]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((v["cpus"].as_i64(), v["mem_mib"].as_i64()), (Some(2), Some(512)), "{v}");
+    let (_, e) = api(dir, "GET", "/api/v1/workspaces/kitted/egress", None);
+    let list: Vec<&str> = e["allow_list"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+    assert!(list.contains(&"example.org") && list.contains(&"github.com"), "{e}");
+    let (_, t) = api(dir, "GET", "/api/v1/workspaces/kitted/ttl", None);
+    assert!(t["remaining_secs"].as_i64().unwrap() > 7000, "{t}");
+    let (code, _, _) = run(&["kit", "rm", "mini"]);
+    assert_eq!(code, 0);
+}

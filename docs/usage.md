@@ -124,6 +124,12 @@ Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (b
 - `msks schedule add WS (--every 30m | --at 03:00) [-u USER] -- COMMAND…`: the daemon runs the line (`sh -lc`) inside the workspace over the guest agent, every interval (at least 1 minute) or daily at a local time. A workspace that is not running skips that run. `schedule ls [WS]` shows the last status, `schedule run WS ID` runs one now and prints its output, `schedule rm WS ID` removes it. The daemon checks every 15 s (`MSKSD_LIFECYCLE_TICK_MS`) and keeps the last 2000 bytes of output.
 - Both live in the daemon's database (two own tables) and go with the workspace when it is removed.
 
+## Kits
+
+A kit is a YAML recipe in `~/.config/msks/kits/<name>.yaml` (`MSKSC_KITS_DIR`): `name`, `description`, `image`, `cpus`, `mem_mib`, `packages` (installed once as root with apk, apt-get or dnf), `setup` (shell lines, once, as root), `env` (exported in login shells through `/etc/profile.d/msks-kit.sh`), `allow` (hosts added to the egress allow-list), `presets` (egress presets added too), `volumes` (`NAME:/guest/path[:ro|rw]`), `skills` (off, readonly, readwrite) and `ttl`. Unknown keys are refused.
+
+`msks kit add FILE|DIR [-f]`, `kit ls`, `kit inspect NAME`, `kit rm NAME…`. `msks create|run --kit NAME` (repeatable) applies the kit when the workspace is **created**: later kits win for single values, lists add up, flags on the command line beat the kit. A kit with `packages`, `setup` or `env` makes `create` boot the workspace once, run that script (marked done in the guest) and stop it again. `kit add` and `create` print the hosts a kit opens; the network stays closed otherwise.
+
 ## Which paths the daemon opens (and which the client does)
 
 The daemon runs as its own account (`msksd`), which usually cannot enter your home

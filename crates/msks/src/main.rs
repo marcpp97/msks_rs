@@ -19,6 +19,7 @@ mod secret;
 mod session;
 mod settings;
 mod skills;
+mod kit;
 mod timers;
 mod volume;
 mod sshsessions;
@@ -339,6 +340,9 @@ enum Cmd {
         /// Stop the workspace after this long (e.g. 8h); see `msks ttl`.
         #[arg(long)]
         ttl: Option<String>,
+        /// Apply a kit (see `msks kit`) when the workspace is created; repeatable.
+        #[arg(long = "kit")]
+        kits: Vec<String>,
         /// Start the workspace and print its name without opening a session.
         #[arg(short, long)]
         detach: bool,
@@ -358,6 +362,9 @@ enum Cmd {
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
+    /// Reusable workspace recipes (sbx kit): add, ls, inspect, rm; apply with create|run --kit.
+    #[command(subcommand)]
+    Kit(kit::KitCmd),
     /// Stop or remove a workspace after a time (ttl set|ls|rm).
     #[command(subcommand)]
     Ttl(timers::TtlCmd),
@@ -492,6 +499,9 @@ enum Cmd {
         /// Stop the workspace after this long (e.g. 8h); see `msks ttl`.
         #[arg(long)]
         ttl: Option<String>,
+        /// Apply a kit (see `msks kit`); repeatable. Flags here beat the kit.
+        #[arg(long = "kit")]
+        kits: Vec<String>,
         /// Mount the host skills store on the agent's skills directory:
         /// off (default), readonly or readwrite (sbx create --skills).
         #[arg(long, default_value = "off")]
@@ -1242,6 +1252,11 @@ async fn run(mut cli: Cli) -> Result<()> {
     {
         return skills::run_host(sc, as_json());
     }
+    if let Cmd::Kit(_) = &cli.cmd
+        && let Cmd::Kit(kc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return kit::run_host(kc, as_json());
+    }
     if let Cmd::Volume(_) = &cli.cmd
         && let Cmd::Volume(vc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
@@ -1397,6 +1412,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Prune { .. }
         | Cmd::Completion { .. }
         | Cmd::Volume(_)
+        | Cmd::Kit(_)
         | Cmd::Ttl(_)
         | Cmd::Schedule(_)
         | Cmd::Secret(_)
@@ -1459,11 +1475,24 @@ async fn run(mut cli: Cli) -> Result<()> {
             ssh_key,
             user,
             shares,
-            volumes,
+            mut volumes,
             ttl,
+            kits,
             skills,
             agent,
         } => {
+            let kit = if kits.is_empty() { None } else { Some(kit::load_all(&kits)?) };
+            let (mut image, mut cpus, mut mem_mib, mut ttl, mut skills) = (image, cpus, mem_mib, ttl, skills);
+            if let Some(k) = &kit {
+                image = image.or(k.image.clone());
+                cpus = cpus.or(k.cpus);
+                mem_mib = mem_mib.or(k.mem_mib);
+                ttl = ttl.or(k.ttl.clone());
+                if skills == "off" {
+                    skills = k.skills.clone().unwrap_or(skills);
+                }
+                volumes.extend(k.volumes.iter().filter(|v| !volumes.contains(v)).cloned().collect::<Vec<_>>());
+            }
             let ttl_secs = match &ttl {
                 Some(t) => Some(msks_core::sched::parse_duration(t).map_err(anyhow::Error::msg)?.max(1)),
                 None => None,
@@ -1533,6 +1562,22 @@ async fn run(mut cli: Cli) -> Result<()> {
             if let Some(secs) = ttl_secs {
                 let id = v["id"].as_str().unwrap_or_default();
                 call(&c, Method::PUT, &ws(id, "/ttl"), Some(json!({"seconds": secs, "action": "stop"}))).await?;
+            }
+            if let Some(k) = &kit {
+                let id = v["id"].as_str().unwrap_or_default().to_string();
+                let hosts = kit::hosts(k);
+                if !hosts.is_empty() {
+                    egress::allow_hosts(&c, &id, &hosts).await?;
+                    eprintln!("msks: kit {} allows network access to {}", k.name, hosts.join(", "));
+                }
+                if kit::guest_script(k).is_some() {
+                    // The guest script needs a running guest: boot, apply, stop again.
+                    eprintln!("msks: applying kit {} in the guest...", k.name);
+                    call(&c, Method::POST, &ws(&id, "/start"), None).await?;
+                    let r = kit::apply_in_guest(&c, &id, k).await;
+                    call(&c, Method::POST, &ws(&id, "/stop"), None).await?;
+                    r?;
+                }
             }
             if !cli.json
                 && v["egress_mode"] == "static"
