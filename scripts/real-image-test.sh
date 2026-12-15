@@ -335,6 +335,27 @@ for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest -- true >/dev/null 2
 msks egress show kittest | grep -q example.org || fail "the kit's host is not in the allow-list"
 msks stop kittest >/dev/null; msks rm kittest >/dev/null
 echo "ok: kit applied (setup, env, allow-list)"
+# Kit with packages (apk through the closed network: the kit's own preset opens the mirror).
+printf 'name: pkgs\npackages: [tree]\npresets: [packages]\n' > "$WORK/pkgs-kit.yaml"
+msks kit add "$WORK/pkgs-kit.yaml" >/dev/null || fail "kit add pkgs"
+msks create kittest2 --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" --kit pkgs >/dev/null || { "$BIN/msks" create kittest2 --kit pkgs >&2 || true; fail "create --kit with packages (apk add tree failed in the guest?)"; }
+msks start kittest2 | grep -q running || fail "start kittest2"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest2 -l root -- true >/dev/null 2>&1 && break; sleep 0.2; done
+timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'command -v tree' >/dev/null || fail "the kit's package (tree) is not installed"
+echo "ok: kit packages installed"
+# skills load / unload over the agent (store from MSKSC_SKILLS_STORE; this workspace has no ro mount).
+"$BIN/msks" skills load kittest2 demo >/dev/null || fail "skills load"
+timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'test -f /root/.claude/skills/demo/SKILL.md' || { timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'cat /etc/msks/agent; ls -la /root/.claude/skills' >&2 || true; fail "skills load did not put demo/SKILL.md where the agent reads it"; }
+"$BIN/msks" skills unload kittest2 demo >/dev/null || fail "skills unload"
+if timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'test -e /root/.claude/skills/demo'; then fail "skills unload left demo behind"; fi
+echo "ok: skills load/unload"
+# A schedule runs by itself (every 1m: the CLI's floor; the daemon checks every 15 s).
+msks schedule add kittest2 --every 1m -- 'date +%s >> /tmp/sched-ticks' >/dev/null || fail "schedule add --every"
+for _ in $(seq 1 160); do msks schedule ls kittest2 | grep -Eq '"last_status": *"ok"' && break; sleep 1; done
+msks schedule ls kittest2 | grep -Eq '"last_status": *"ok"' || { msks schedule ls kittest2 >&2 || true; fail "the schedule never ran by itself (last_status is not ok)"; }
+[ "$(timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'wc -l < /tmp/sched-ticks')" -ge 1 ] || fail "the scheduled command left no trace in the guest"
+echo "ok: schedule ran on its own"
+msks stop kittest2 >/dev/null; msks rm kittest2 >/dev/null
 # A closed workspace (static + the balanced preset) must resolve every login host.
 "$BIN/msks" policy preset balanced -w sharetest >/dev/null 2>&1 || fail "policy preset balanced"
 msks egress mode sharetest static >/dev/null || fail "egress mode static"
