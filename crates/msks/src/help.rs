@@ -45,6 +45,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("daemon", "Control the msksd service"),
             ("df", "Disk usage and pressure"),
+            ("volume", "Named volumes shared into workspaces"),
             ("diagnose", "Check this host for what msksd needs"),
             ("policy", "HTTP allow/deny rules and decision log"),
             ("egress", "Network egress: modes, allow lists, decisions"),

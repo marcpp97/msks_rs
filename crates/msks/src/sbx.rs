@@ -652,7 +652,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             }
             finish(&json!({"removed": removed}));
         }
-        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, clone, skills, detach, agent_args } => {
+        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, clone, skills, volumes, detach, agent_args } => {
             let ag = agent(&a)?;
             let dir = std::fs::canonicalize(path.as_deref().unwrap_or("."))?
                 .to_string_lossy()
@@ -674,6 +674,9 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                     "--share".into(),
                     if clone { format!("{dir}:{CLONE_SOURCE}:ro") } else { format!("{dir}:{gdir}:rw") },
                 ];
+                for v in &volumes {
+                    args.extend(["--volume".to_string(), v.clone()]);
+                }
                 if skills != "off" {
                     args.extend(["--skills".to_string(), skills.clone(), "--agent".into(), ag.name.to_string()]);
                 }

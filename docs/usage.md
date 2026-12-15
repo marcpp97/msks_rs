@@ -114,6 +114,10 @@ Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code ac
 - `load WORKSPACE [SKILL…] [--agent NAME]` / `unload`: copy skills from the store into a running workspace, over the guest agent, under the user the agent runs as (`root`; `MSKSC_AGENT_USER=msks`). **Difference with sbx:** sbx mounts the store read-only over the agent's directory; msks copies, so run `load` again after an update.
 Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (both as measured in an sbx sandbox), opencode `~/.config/opencode/skills`, copilot `~/.copilot/skills` (all four measured in sbx), gemini `~/.gemini/skills` (sbx has no gemini; not verified). `msks create|run --skills off|readonly|readwrite` mounts the host store (virtiofs) on that directory of the workspace instead (default off; `create --agent` picks the agent, claude by default); with `readonly`, `skills load` cannot write there.
 
+## Named volumes
+
+`msks volume create|ls|inspect|rm` manage directories in `~/.local/state/msks/volumes/<name>` (`MSKSC_VOLUMES_DIR`). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
+
 ## Which paths the daemon opens (and which the client does)
 
 The daemon runs as its own account (`msksd`), which usually cannot enter your home

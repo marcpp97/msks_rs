@@ -74,7 +74,7 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `mcp add/ls/rm/status` | `msks mcp add/ls/rm/status`: lista local; al abrir un agente se registra con su CLI (claude `mcp add-json`, codex `mcp add`, gemini `mcp add`); sin `mcp auth` | ◐ (sin probar con los agentes reales) |
 | `tui` | `msks tui` | ✔ |
 | `completion`, `version`, `setup` | `msks completion`, `--version`, `msksd setup` | ✔ |
-| `volume create/inspect/ls/rm` | cada workspace tiene su `home` persistente; `msks home export/import` | ◐ |
+| `volume create/inspect/ls/rm` | `msks volume create/inspect/ls/rm` + `create|run --volume NAME:/guest[:ro|rw]`: directorio del host (`~/.local/state/msks/volumes/<nombre>`) por virtiofs; sin cuota; el `home` de cada workspace sigue siendo aparte | ◐ (lógica probada; el montaje real, no) |
 | `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
 | `kit` | — | ⏳ |
 | `skills add/import/ls/rm/update` | igual (store global en el host; `add` acepta además un directorio local) | igual |
@@ -123,7 +123,7 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 | version | `msks --version` / `-V` (no hay verbo `version`) | igual (otra forma) |
 | setup | `msksd setup` (no `msks setup`) | peor (otro binario, necesita root) |
 | move | `msks workspace export/import` entre instalaciones | peor (otro verbo) |
-| volume | `msks home/root export/import`; sin volúmenes con nombre | falta |
+| volume | `msks volume` (directorio compartido, sin cuota) | igual salvo cuota (sin probar en VM) |
 | ttl, schedule, kit, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`

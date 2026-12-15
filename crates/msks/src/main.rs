@@ -19,6 +19,7 @@ mod secret;
 mod session;
 mod settings;
 mod skills;
+mod volume;
 mod sshsessions;
 mod tabular;
 mod tui;
@@ -331,6 +332,9 @@ enum Cmd {
         /// off (default), readonly or readwrite (sbx run --skills).
         #[arg(long, default_value = "off")]
         skills: String,
+        /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
+        #[arg(long = "volume")]
+        volumes: Vec<String>,
         /// Start the workspace and print its name without opening a session.
         #[arg(short, long)]
         detach: bool,
@@ -350,6 +354,9 @@ enum Cmd {
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
+    /// Named volumes shared into workspaces (sbx volume): create, ls, inspect, rm.
+    #[command(subcommand)]
+    Volume(volume::VolumeCmd),
     /// Agent skills (sbx skills): a host store (add, import, ls, rm, update) and load/unload into a workspace.
     #[command(subcommand)]
     Skills(skills::SkillsCmd),
@@ -469,6 +476,9 @@ enum Cmd {
         /// A host share, HOST_PATH:GUEST_PATH[:ro|rw]; repeatable.
         #[arg(long = "share")]
         shares: Vec<String>,
+        /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
+        #[arg(long = "volume")]
+        volumes: Vec<String>,
         /// Mount the host skills store on the agent's skills directory:
         /// off (default), readonly or readwrite (sbx create --skills).
         #[arg(long, default_value = "off")]
@@ -889,7 +899,7 @@ fn expand_home(p: &str) -> String {
 }
 
 /// `HOST_PATH:GUEST_PATH[:ro|rw]` as a mounts entry.
-fn mount_spec(spec: &str) -> Result<Value> {
+pub(crate) fn mount_spec(spec: &str) -> Result<Value> {
     let parts: Vec<&str> = spec.split(':').collect();
     let (host, guest, mode) = match parts.as_slice() {
         [h, g] => (*h, *g, None),
@@ -1219,6 +1229,11 @@ async fn run(mut cli: Cli) -> Result<()> {
     {
         return skills::run_host(sc, as_json());
     }
+    if let Cmd::Volume(_) = &cli.cmd
+        && let Cmd::Volume(vc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return volume::run(vc, as_json()).await;
+    }
     if let Cmd::Env { .. } = &cli.cmd
         && let Cmd::Env { file, cmd } = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
@@ -1363,6 +1378,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Run { .. }
         | Cmd::Prune { .. }
         | Cmd::Completion { .. }
+        | Cmd::Volume(_)
         | Cmd::Secret(_)
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }
@@ -1423,11 +1439,15 @@ async fn run(mut cli: Cli) -> Result<()> {
             ssh_key,
             user,
             shares,
+            volumes,
             skills,
             agent,
         } => {
             let mut m = serde_json::Map::new();
             let mut list: Vec<Value> = shares.iter().map(|s| mount_spec(s)).collect::<Result<_>>()?;
+            for v in &volumes {
+                list.push(mount_spec(&volume::share_text(v)?)?);
+            }
             list.extend(skills::skills_mount(&skills, &agent)?);
             if !list.is_empty() {
                 m.insert("mounts".into(), Value::Array(list));
