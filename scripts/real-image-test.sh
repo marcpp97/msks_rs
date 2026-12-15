@@ -304,10 +304,13 @@ echo "ok: both shares survive a restart (including the one under /home)"
 sh2 'echo vol-guest > /mnt/vol1/g.txt && sync' || fail "the named volume is not writable"
 [ "$(cat "$MSKSC_VOLUMES_DIR/vol1/g.txt" 2>/dev/null)" = vol-guest ] || fail "a file written to the volume did not reach the host"
 echo "ok: named volume mounted and writable"
-# Skills store mounted read-only on the agent's directory (claude, user root): visible, not writable.
-for _ in $(seq 1 30); do sh2 'mountpoint -q /root/.claude/skills' >/dev/null 2>&1 && break; sleep 0.5; done
-sh2 'test -f /root/.claude/skills/demo/SKILL.md' || fail "the skills store is not visible at /root/.claude/skills"
-if sh2 'touch /root/.claude/skills/x 2>/dev/null'; then fail "the skills mount is writable (expected read-only)"; fi
+# Skills store mounted read-only on the agent's directory (claude, user root). /root is 0700,
+# so these checks must run as root, not as the default user msks.
+shr() { timeout 60 "$BIN/msks" ssh sharetest -l root -- "$@"; }
+for _ in $(seq 1 30); do shr 'mountpoint -q /root/.claude/skills' >/dev/null 2>&1 && break; sleep 0.5; done
+shr 'mountpoint -q /root/.claude/skills' || { shr 'cat /etc/msks/mounts.list; mount | grep -E "virtiofs|skills"; ls -la /root /root/.claude 2>&1' >&2 || true; fail "the skills store is not mounted at /root/.claude/skills"; }
+shr 'test -f /root/.claude/skills/demo/SKILL.md' || { shr 'ls -la /root/.claude/skills' >&2 || true; fail "the skills store is mounted but demo/SKILL.md is not visible"; }
+if shr 'touch /root/.claude/skills/x 2>/dev/null'; then fail "the skills mount is writable (expected read-only)"; fi
 echo "ok: skills store mounted read-only"
 # TTL: the daemon stops the workspace when it expires (its loop checks every 15 s).
 msks ttl set sharetest 2s >/dev/null || fail "ttl set"
