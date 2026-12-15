@@ -686,9 +686,9 @@ fn host_mounts_lifecycle() {
     let nested = format!("{}:/mnt/data/sub", root.join("more").display());
     let (ok, _, err) = run(&["mount", "w1", &nested]);
     assert!(!ok && err.contains("shadows"), "{err}");
-    let home = format!("{}:/home/x", root.join("more").display());
+    let home = format!("{}:/home/msks", root.join("more").display());
     let (ok, _, err) = run(&["mount", "w1", &home]);
-    assert!(!ok && err.contains("/home"), "{err}");
+    assert!(!ok && err.contains("/home/msks"), "{err}");
 
     let more = format!("{}:/mnt/more", root.join("more").display());
     let (ok, out, err) = run(&["mount", "w1", &more]);

@@ -13,7 +13,9 @@ pub const MODE_RW: &str = "rw";
 pub const HOST_TAG_PREFIX: &str = "hs-";
 const HOST_TAG_HEX: usize = 8;
 const FORBIDDEN_GUEST_ROOTS: [&str; 4] = ["/proc", "/sys", "/dev", "/run"];
-const HOME_GUEST_ROOT: &str = "/home";
+/// Exact guest paths a mount may not take: `/home` (the home volume) and the
+/// default user's `$HOME` (made by the seed). Anything below them is fine.
+pub const HOME_GUEST_EXACT: [&str; 2] = ["/home", "/home/msks"];
 const UNIT_NAME_MAX: usize = 255;
 pub const PER_BOOT_DIR: &str = "/var/lib/cloud/scripts/per-boot";
 pub const PER_BOOT_INSTALLER: &str = "/var/lib/cloud/scripts/per-boot/50-msks-mounts";
@@ -257,14 +259,15 @@ fn check_guest_path(m: &MountSpec) -> Res<()> {
             "guest path {g:?} escapes to a unit name longer than {UNIT_NAME_MAX} bytes"
         ));
     }
-    let mut roots: Vec<(String, String)> = FORBIDDEN_GUEST_ROOTS
+    let roots: Vec<(String, String)> = FORBIDDEN_GUEST_ROOTS
         .iter()
         .map(|r| (r.to_string(), format!("at or under {r}")))
         .collect();
-    roots.push((
-        HOME_GUEST_ROOT.into(),
-        format!("at or under {HOME_GUEST_ROOT}; /home is the home volume"),
-    ));
+    if let Some(h) = HOME_GUEST_EXACT.iter().find(|h| parts == components(h)) {
+        return Err(format!(
+            "guest path {g:?} is {h}, which the guest reserves (the home volume / the user's home); mount a directory below it"
+        ));
+    }
     for (root, why) in roots {
         let base = components(&root);
         if parts.len() >= base.len() && parts[..base.len()] == base[..] {
@@ -652,10 +655,13 @@ mod tests {
 
     #[test]
     fn guest_rules() {
-        for bad in ["rel", "/", "/proc/x", "/home", "/home/a", "/run", "/a/../b"] {
+        for bad in ["rel", "/", "/proc/x", "/home", "/home/msks", "/run", "/a/../b"] {
             assert!(validate_mounts(&[m("/srv/a", bad, "rw")]).is_err(), "{bad}");
         }
         assert!(validate_mounts(&[m("/srv/a", "/proc2", "rw")]).is_ok());
+        for ok in ["/home/marc/proj", "/home/a", "/home/msks/proj", "/homework"] {
+            assert!(validate_mounts(&[m("/srv/a", ok, "rw")]).is_ok(), "{ok}");
+        }
         assert!(validate_mounts(&[m("/srv/a", "/mnt/p\u{e9}", "rw")]).is_err());
     }
 

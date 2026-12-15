@@ -173,10 +173,15 @@ pub fn sandbox_name(agent: &str, dir: &str) -> String {
 }
 
 /// Guest roots a mount may not sit at or under (the daemon refuses them).
-const RESERVED_GUEST: [&str; 5] = ["/home", "/proc", "/sys", "/dev", "/run"];
+const RESERVED_GUEST: [&str; 4] = ["/proc", "/sys", "/dev", "/run"];
 
-/// The reserved root `guest` sits at or under, if any.
+/// The reserved path `guest` is or sits under, if any. `/home` and the default
+/// user's home are reserved only as exact paths: anything below them is fine.
 pub fn reserved_guest_root(guest: &str) -> Option<&'static str> {
+    let g = guest.trim_end_matches('/');
+    if let Some(h) = msks_core::mounts::HOME_GUEST_EXACT.iter().copied().find(|h| g == *h) {
+        return Some(h);
+    }
     RESERVED_GUEST
         .iter()
         .copied()
@@ -194,20 +199,22 @@ pub fn alternate_guest_path(host: &str) -> String {
     format!("/workspace/{}", if clean.is_empty() { "work" } else { clean })
 }
 
-/// Where `msks run` mounts `dir` in the guest: the same path, or
-/// `/workspace/<name>` when that path is reserved (with the reason to print).
+/// Where `msks run` mounts `dir` in the guest: the same path (also under
+/// `/home`, like sbx), or `/workspace/<name>` when that path is reserved. The
+/// note is printed after the directory; it also warns about a whole home.
 pub fn guest_dir_for(dir: &str) -> (String, Option<String>) {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let whole_home = !home.is_empty() && dir.trim_end_matches('/') == home.trim_end_matches('/');
+    let warn = "WARNING: this is your whole home directory (ssh keys, tokens...): \
+                run from a project directory to share less";
     match reserved_guest_root(dir) {
-        None => (dir.to_string(), None),
+        None => (dir.to_string(), whole_home.then(|| format!("mounted at the same path; {warn}"))),
         Some(r) => {
             let alt = alternate_guest_path(dir);
             let mut note = format!("mounted at {alt} because {r} is reserved in the guest");
-            let home = std::env::var("HOME").unwrap_or_default();
-            if !home.is_empty() && dir.trim_end_matches('/') == home.trim_end_matches('/') {
-                note.push_str(
-                    "; WARNING: this is your whole home directory (ssh keys, tokens...): \
-                     run from a project directory to share less",
-                );
+            if whole_home {
+                note.push_str("; ");
+                note.push_str(warn);
             }
             (alt, Some(note))
         }
@@ -435,13 +442,18 @@ mod tests {
     #[test]
     fn reserved_guest_paths_get_an_alternate() {
         assert_eq!(guest_dir_for("/srv/proj"), ("/srv/proj".to_string(), None));
-        let (g, n) = guest_dir_for("/home/marc/my proj");
-        assert_eq!(g, "/workspace/my-proj");
-        assert!(n.unwrap().contains("because /home is reserved"));
-        assert_eq!(guest_dir_for("/home/marc").0, "/workspace/marc");
+        // Under /home the path is kept (the guest mounts it after the home volume).
+        assert_eq!(guest_dir_for("/home/marc/my proj"), ("/home/marc/my proj".to_string(), None));
+        assert_eq!(guest_dir_for("/home/marc").0, "/home/marc");
+        // The guest user's own home and /home itself are taken.
+        let (g, n) = guest_dir_for("/home/msks");
+        assert_eq!(g, "/workspace/msks");
+        assert!(n.unwrap().contains("because /home/msks is reserved"));
+        assert_eq!(guest_dir_for("/home").0, "/workspace/home");
         assert_eq!(guest_dir_for("/run/x").0, "/workspace/x");
         assert_eq!(guest_dir_for("/homework/a").1, None);
         assert_eq!(reserved_guest_root("/home"), Some("/home"));
+        assert_eq!(reserved_guest_root("/home/marc"), None);
         assert_eq!(alternate_guest_path("/"), "/workspace/work");
     }
 

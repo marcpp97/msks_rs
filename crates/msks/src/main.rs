@@ -883,9 +883,9 @@ fn mount_spec(spec: &str) -> Result<Value> {
     };
     if let Some(r) = sbx::reserved_guest_root(guest) {
         anyhow::bail!(
-            "guest path {guest:?} sits at or under {r}, which the guest reserves{}; use another path, e.g. {}:{}",
-            if r == "/home" {
-                " (/home is the home volume)"
+            "guest path {guest:?} is or sits under {r}, which the guest reserves{}; use another path, e.g. {}:{}",
+            if r.starts_with("/home") {
+                " (the home volume / the user's home; a directory below it is fine)"
             } else {
                 ""
             },

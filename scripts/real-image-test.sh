@@ -263,8 +263,9 @@ fi
 step "share mounted without systemd, owner of the files, login hosts resolve (second workspace)"
 if [ "$VFS_OK" != 1 ]; then echo "SKIPPED (NOT TESTED): no virtiofsd >= 1.13 in this container"; else
 SHARE=$WORK/share; mkdir -p "$SHARE"; echo from-host > "$SHARE/host.txt"
+HSHARE=$WORK/hshare; mkdir -p "$HSHARE"; echo from-host-home > "$HSHARE/host.txt"
 msks create sharetest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" \
-  --share "$SHARE:/workspace/share:rw" >/dev/null || fail "create with --share"
+  --share "$SHARE:/workspace/share:rw" --share "$HSHARE:/home/work/share:rw" >/dev/null || fail "create with --share (also one under /home)"
 msks start sharetest | grep -q running || fail "start sharetest"
 for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
 sh2() { timeout 60 "$BIN/msks" ssh sharetest -- "$@"; }
@@ -278,6 +279,21 @@ want=$(stat -c %u "$SHARE"); got=$(stat -c %u "$SHARE/guest.txt" "$SHARE/d" | so
 echo "share: guest-written files have host uid [$got], the shared directory's owner is $want"
 [ "$got" = "$want " ] || fail "files created in the guest have the wrong owner on the host: [$got] != $want"
 echo "share OK"
+# A share under /home (same path rule as sbx) must mount after the msks-home volume,
+# and must still be there after the workspace restarts.
+home_share_ok() { [ "$(sh2 'cat /home/work/share/host.txt')" = from-host-home ] && sh2 'mountpoint -q /home/work/share && mountpoint -q /home'; }
+for _ in $(seq 1 60); do home_share_ok >/dev/null 2>&1 && break; sleep 0.5; done
+home_share_ok || { tail -n 20 "$WORK/console.log" >&2 || true; fail "the share under /home is not mounted (or /home is not the msks-home volume)"; }
+sh2 'echo home-guest > /home/work/share/g.txt && sync' || fail "the share under /home is not writable"
+[ "$(cat "$HSHARE/g.txt" 2>/dev/null)" = home-guest ] || fail "a file written under /home did not reach the host"
+echo "ok: share under /home mounted over the home volume"
+msks stop sharetest >/dev/null || fail "stop sharetest"
+msks start sharetest | grep -q running || fail "restart sharetest"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 60); do home_share_ok >/dev/null 2>&1 && break; sleep 0.5; done
+home_share_ok || fail "after a restart the share under /home is gone"
+[ "$(sh2 'cat /workspace/share/host.txt')" = from-host ] || fail "after a restart the other share is gone"
+echo "ok: both shares survive a restart (including the one under /home)"
 # A closed workspace (static + the balanced preset) must resolve every login host.
 "$BIN/msks" policy preset balanced -w sharetest >/dev/null 2>&1 || fail "policy preset balanced"
 msks egress mode sharetest static >/dev/null || fail "egress mode static"

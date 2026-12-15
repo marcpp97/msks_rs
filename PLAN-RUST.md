@@ -696,3 +696,10 @@ F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasia
 - Comprobado: tests de `msks-core`, `msks` (sbx, policy) y `msksd` (host_tools); bloque del seed ejecutado en Alpine (Docker) hasta `mount -t virtiofs`.
 - NO comprobado: el montaje real en una VM Alpine, el dueño de los ficheros en el host, que la lista `agents` sea completa (solo Claude confirmado), que la carrera de `refuse` fuera la causa del fallo intermitente.
 - Nota: en F4, «tmux» está obsoleto; las sesiones van por `msks-guestd` (`sessions.rs`), sin tmux.
+
+### Shares bajo /home con la misma ruta que el host (OK del usuario; medido en sbx real por coordinación)
+- sbx monta el workspace por virtiofs en la misma ruta, también bajo `/home`; su `/home` es parte del overlay de la raíz (sin volumen aparte).
+- Hecho: se permite montar bajo `/home`; siguen prohibidos `/home` exacto y `/home/msks` (el `$HOME` del usuario del guest). `msks run` ya no desvía a `/workspace/<dir>` bajo `/home` (sí para `/proc`, `/sys`, `/dev`, `/run`, `/home` y `/home/msks`). Aviso de «whole home» se mantiene.
+- Orden: Alpine monta `msks-home` en `rc.sysinit` antes del seed y de los per-boot (el mounter va después). Systemd: la unidad lleva `RequiresMountsFor=<padre>`, que arrastra `/home`.
+- Comprobado: tests de `msks-core` (30), `msks` bin (75), `msksd` bin (89) y el e2e `host_mounts_lifecycle`. `real-image-test.sh` (paso del share): segundo share en `/home/work/share`, montado sobre el volumen, escribible, y ambos shares siguen tras parar/arrancar el workspace. `bash -n` OK.
+- NO comprobado: nada de esto en VM real; ni la imagen NixOS (no hay script para ella; la unidad systemd solo se prueba como texto).
