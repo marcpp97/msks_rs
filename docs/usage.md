@@ -118,6 +118,12 @@ Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (b
 
 `msks volume create|ls|inspect|rm` manage directories in `~/.local/state/msks/volumes/<name>` (`MSKSC_VOLUMES_DIR`). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
 
+## TTL and scheduled commands
+
+- `msks ttl set WS 8h [--rm]`: after the time the daemon stops the workspace (`--rm`: removes it and its disks). `msks ttl ls`, `msks ttl rm WS`; `msks create|run --ttl 8h` sets it at creation. The clock starts when you set it, not at the last use.
+- `msks schedule add WS (--every 30m | --at 03:00) [-u USER] -- COMMAND…`: the daemon runs the line (`sh -lc`) inside the workspace over the guest agent, every interval (at least 1 minute) or daily at a local time. A workspace that is not running skips that run. `schedule ls [WS]` shows the last status, `schedule run WS ID` runs one now and prints its output, `schedule rm WS ID` removes it. The daemon checks every 15 s (`MSKSD_LIFECYCLE_TICK_MS`) and keeps the last 2000 bytes of output.
+- Both live in the daemon's database (two own tables) and go with the workspace when it is removed.
+
 ## Which paths the daemon opens (and which the client does)
 
 The daemon runs as its own account (`msksd`), which usually cannot enter your home

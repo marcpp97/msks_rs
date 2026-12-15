@@ -3050,3 +3050,92 @@ fn parity_host_tool_call_over_the_workspace_socket() {
     assert_eq!(code, 126);
     let _ = run(&["stop", "ht"]);
 }
+
+/// TTL and schedules: the daemon's loop (50 ms ticks here) stops a workspace
+/// whose TTL ran out and runs scheduled commands through the guest agent.
+#[test]
+fn ttl_and_schedule_run_in_the_daemon_loop() {
+    let d = start_env(&[("MSKSD_LIFECYCLE_TICK_MS", "100".into())]);
+    let dir = d.dir.path();
+    let me = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let id = plain_workspace(dir, "timed", true);
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, _, err) = run(&["start", "timed"]);
+    assert_eq!(code, 0, "{err}");
+    // Bad inputs are refused before anything is stored.
+    let (code, _, err) = run(&["schedule", "add", "timed", "--every", "10s", "--", "true"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("out of range"), "{err}");
+    let (code, _, _) = run(&["ttl", "set", "timed", "soon"]);
+    assert_ne!(code, 0);
+    // Run-now: the command's output and exit status come back and are kept.
+    let mark = dir.join("ran.txt");
+    let line = format!("echo tick >> {}; echo out-$HOME", mark.display());
+    let _ = &me;
+    let (code, out, err) = run(&["schedule", "add", "timed", "--every", "1h", "-u", &me, "--", &line]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Scheduled #1") && out.contains("every 1h"), "{out}");
+    let (code, out, err) = run(&["schedule", "run", "timed", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("out-") && out.contains("-- ok"), "{out}");
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), "tick\n");
+    let (_, out, _) = run(&["schedule", "ls"]);
+    assert!(out.contains("timed") && out.contains("every 1h") && out.contains("ok"), "{out}");
+    let (code, out, _) = run(&["--json", "schedule", "ls", "timed"]);
+    assert_eq!(code, 0);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()[0]["last_status"], "ok");
+    // A schedule due now runs by itself (fast path through the API: 1 s).
+    let body = format!(r#"{{"command":"echo auto >> {}","every_secs":1,"user":"{me}"}}"#, mark.display());
+    let (c, v) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/schedules"), Some(&body));
+    assert_eq!(c, 200, "{v}");
+    let t = Instant::now();
+    while !std::fs::read_to_string(&mark).unwrap_or_default().contains("auto") {
+        assert!(t.elapsed() < Duration::from_secs(10), "the timer never ran the command");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (code, _, _) = run(&["schedule", "rm", "timed", "2"]);
+    assert_eq!(code, 0);
+    // TTL: stops the workspace once it is up.
+    let (c, v) = api(dir, "PUT", &format!("/api/v1/workspaces/{id}/ttl"), Some(r#"{"seconds":1}"#));
+    assert_eq!(c, 200, "{v}");
+    let (_, out, _) = run(&["ttl", "ls"]);
+    assert!(out.contains("timed") && out.contains("stop"), "{out}");
+    let t = Instant::now();
+    loop {
+        let (_, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}"), None);
+        if v["status"] == "stopped" {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "TTL never stopped it: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (_, out, _) = run(&["ttl", "ls"]);
+    assert!(out.contains("No workspace has a TTL"), "{out}");
+    // Removing: TTL with action rm deletes the row.
+    let (c, _) = api(dir, "PUT", &format!("/api/v1/workspaces/{id}/ttl"), Some(r#"{"seconds":1,"action":"rm"}"#));
+    assert_eq!(c, 200);
+    let t = Instant::now();
+    loop {
+        let (c, _) = api(dir, "GET", &format!("/api/v1/workspaces/{id}"), None);
+        if c == 404 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "TTL rm never removed it");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

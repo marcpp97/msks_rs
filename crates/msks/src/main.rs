@@ -19,6 +19,7 @@ mod secret;
 mod session;
 mod settings;
 mod skills;
+mod timers;
 mod volume;
 mod sshsessions;
 mod tabular;
@@ -335,6 +336,9 @@ enum Cmd {
         /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
         #[arg(long = "volume")]
         volumes: Vec<String>,
+        /// Stop the workspace after this long (e.g. 8h); see `msks ttl`.
+        #[arg(long)]
+        ttl: Option<String>,
         /// Start the workspace and print its name without opening a session.
         #[arg(short, long)]
         detach: bool,
@@ -354,6 +358,12 @@ enum Cmd {
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
+    /// Stop or remove a workspace after a time (ttl set|ls|rm).
+    #[command(subcommand)]
+    Ttl(timers::TtlCmd),
+    /// Commands the daemon runs inside a workspace on a timer (schedule add|ls|rm|run).
+    #[command(subcommand)]
+    Schedule(timers::ScheduleCmd),
     /// Named volumes shared into workspaces (sbx volume): create, ls, inspect, rm.
     #[command(subcommand)]
     Volume(volume::VolumeCmd),
@@ -479,6 +489,9 @@ enum Cmd {
         /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
         #[arg(long = "volume")]
         volumes: Vec<String>,
+        /// Stop the workspace after this long (e.g. 8h); see `msks ttl`.
+        #[arg(long)]
+        ttl: Option<String>,
         /// Mount the host skills store on the agent's skills directory:
         /// off (default), readonly or readwrite (sbx create --skills).
         #[arg(long, default_value = "off")]
@@ -681,7 +694,7 @@ fn log_news<'a>(seen: &str, now: &'a str) -> &'a str {
     }
 }
 
-async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<Value> {
+pub(crate) async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<Value> {
     let path = &match OWNER.get() {
         Some(o) => {
             let sep = if path.contains('?') { '&' } else { '?' };
@@ -1356,6 +1369,11 @@ async fn run(mut cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
+    match std::mem::replace(&mut cli.cmd, Cmd::Health) {
+        Cmd::Ttl(t) => return timers::run_ttl(&c, t, as_json()).await,
+        Cmd::Schedule(t) => return timers::run_schedule(&c, t, as_json()).await,
+        other => cli.cmd = other,
+    }
     if let Cmd::Console { workspace } = &cli.cmd {
         return forward::console(c, ws(workspace, "/console")).await;
     }
@@ -1379,6 +1397,8 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Prune { .. }
         | Cmd::Completion { .. }
         | Cmd::Volume(_)
+        | Cmd::Ttl(_)
+        | Cmd::Schedule(_)
         | Cmd::Secret(_)
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }
@@ -1440,9 +1460,14 @@ async fn run(mut cli: Cli) -> Result<()> {
             user,
             shares,
             volumes,
+            ttl,
             skills,
             agent,
         } => {
+            let ttl_secs = match &ttl {
+                Some(t) => Some(msks_core::sched::parse_duration(t).map_err(anyhow::Error::msg)?.max(1)),
+                None => None,
+            };
             let mut m = serde_json::Map::new();
             let mut list: Vec<Value> = shares.iter().map(|s| mount_spec(s)).collect::<Result<_>>()?;
             for v in &volumes {
@@ -1505,6 +1530,10 @@ async fn run(mut cli: Cli) -> Result<()> {
                 Some(Value::Object(m)),
             )
             .await?;
+            if let Some(secs) = ttl_secs {
+                let id = v["id"].as_str().unwrap_or_default();
+                call(&c, Method::PUT, &ws(id, "/ttl"), Some(json!({"seconds": secs, "action": "stop"}))).await?;
+            }
             if !cli.json
                 && v["egress_mode"] == "static"
                 && std::io::IsTerminal::is_terminal(&std::io::stderr())

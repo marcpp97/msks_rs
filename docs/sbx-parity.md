@@ -69,13 +69,14 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | Agentes `cursor`, `kiro`, `droid`, `devin` en `run`/`agent` | instalador del proveedor (`curl … \| sh`) bajo demanda, como Node para codex; URLs sin verificar contra los instaladores reales | ◐ (F1b) |
 | Agente `docker-agent` | — | ⏳ (binario de Docker, sin canal de instalación abierto verificado) |
 | Herramientas del host bajo demanda (no existe en `sbx`) | `msks host-tool allow/deny/ls/rm/log/shim` (ver `docs/host-tools.md`) | ✔ (F3, extensión) |
-| `ttl`, `move`, `schedule`, `volume`, `login`, `setup ssh` | — | ✘ nube de Docker o sin ssh: no aplica |
+| `move`, `login`, `setup ssh` | — | ✘ nube de Docker o sin ssh: no aplica |
 | `env create/exec/plan/rm/run` + `sbxenv.yaml` | `msks env …` + `msksenv.yaml` (nombre, agente, imagen, cpus, mem_mib, env, ports, setup) | ✔ |
 | `mcp add/ls/rm/status` | `msks mcp add/ls/rm/status`: lista local; al abrir un agente se registra con su CLI (claude `mcp add-json`, codex `mcp add`, gemini `mcp add`); sin `mcp auth` | ◐ (sin probar con los agentes reales) |
 | `tui` | `msks tui` | ✔ |
 | `completion`, `version`, `setup` | `msks completion`, `--version`, `msksd setup` | ✔ |
 | `volume create/inspect/ls/rm` | `msks volume create/inspect/ls/rm` + `create|run --volume NAME:/guest[:ro|rw]`: directorio del host (`~/.local/state/msks/volumes/<nombre>`) por virtiofs; sin cuota; el `home` de cada workspace sigue siendo aparte | ◐ (lógica probada; el montaje real, no) |
-| `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
+| `attach`, `login`, `logout`, `move`, `--cloud` | — | ✘ nube de Docker |
+| `ttl`, `schedule` | `msks ttl set/ls/rm`, `create|run --ttl`; `msks schedule add/ls/rm/run` (el demonio ejecuta por el agente del guest) | hecho (probado con fake-ch; sin VM real) |
 | `kit` | — | ⏳ |
 | `skills add/import/ls/rm/update` | igual (store global en el host; `add` acepta además un directorio local) | igual |
 | `skills` en el sandbox (ro, vivo) | `create|run --skills off|readonly|readwrite`: share virtiofs del store sobre el directorio del agente (por defecto off); `skills load/unload` copian | igual (sin probar en VM) |
@@ -124,7 +125,8 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 | setup | `msksd setup` (no `msks setup`) | peor (otro binario, necesita root) |
 | move | `msks workspace export/import` entre instalaciones | peor (otro verbo) |
 | volume | `msks volume` (directorio compartido, sin cuota) | igual salvo cuota (sin probar en VM) |
-| ttl, schedule, kit, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
+| kit | pendiente | falta |
+| login, logout, `--cloud` | — | falta (nube de Docker) |
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
 tienen descripción; `gui-shortcut` y la GUI se han eliminado.
