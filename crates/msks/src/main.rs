@@ -18,6 +18,7 @@ mod sbx;
 mod secret;
 mod session;
 mod settings;
+mod skills;
 mod sshsessions;
 mod tabular;
 mod tui;
@@ -345,6 +346,9 @@ enum Cmd {
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
+    /// Agent skills (a directory with SKILL.md) in a workspace: add, ls, rm.
+    #[command(subcommand)]
+    Skills(skills::SkillsCmd),
     /// A sandbox described in `msksenv.yaml` (sbx env): plan, create, run, exec, rm.
     Env {
         /// The file (default: `msksenv.yaml` here or in a parent directory).
@@ -1385,6 +1389,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             }
             json!({"workspace": ws, "result": verb})
         }
+        Cmd::Skills(sc) => skills::run(&c, sc).await?,
         Cmd::Health => call(&c, Method::GET, "/api/v1/health", None).await?,
         Cmd::Create {
             name,

@@ -65,6 +65,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Experimental",
         &[
             ("mcp", "MCP servers for the agents"),
+            ("skills", "Agent skills (SKILL.md) in a workspace"),
             ("env", "A sandbox described in msksenv.yaml"),
             ("tui", "Terminal UI (also: run msks with no arguments)"),
         ],

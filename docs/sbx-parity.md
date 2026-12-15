@@ -38,7 +38,8 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `completion` | `msks completion bash\|zsh\|fish` | hecho |
 | `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
 | `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |
-| `mcp`, `skills`, `kit`, `env` (experimentales) | — | diferido |
+| `mcp`, `kit`, `env` (experimentales) | — | diferido |
+| `skills` | `msks skills` (rutas locales; sin registro ni git) | hecho, sintaxis sin contrastar |
 | `login/logout`, `--cloud`, `attach`, `move`, `schedule`, `ttl` | — | fuera: nube de Docker y cuenta |
 | `--page-size` | `kernel-16k` | fuera (Asahi) |
 
@@ -75,7 +76,8 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `completion`, `version`, `setup` | `msks completion`, `--version`, `msksd setup` | ✔ |
 | `volume create/inspect/ls/rm` | cada workspace tiene su `home` persistente; `msks home export/import` | ◐ |
 | `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
-| `kit`, `skills` | — | ⏳ |
+| `kit` | — | ⏳ |
+| `skills` | `msks skills add/ls/rm <ws> …` (sintaxis propia: la de sbx no está contrastada) | ◐ |
 | `ssh remove` | `msks ssh` no deja claves ni known_hosts | ✘ |
 
 ## Qué se parece y qué no por dentro
@@ -121,7 +123,7 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 | setup | `msksd setup` (no `msks setup`) | peor (otro binario, necesita root) |
 | move | `msks workspace export/import` entre instalaciones | peor (otro verbo) |
 | volume | `msks home/root export/import`; sin volúmenes con nombre | falta |
-| ttl, schedule, kit, skills, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
+| ttl, schedule, kit, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
 tienen descripción; `gui-shortcut` y la GUI se han eliminado.

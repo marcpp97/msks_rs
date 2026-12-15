@@ -1977,6 +1977,38 @@ fn shell_runs_commands_through_the_guest_agent() {
     let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");
+    // `msks skills`: files go over the agent (staged in /tmp, moved into the
+    // agent's skills directory under $HOME), then ls and rm.
+    std::fs::create_dir_all(dir.join("sk/my-skill")).unwrap();
+    std::fs::write(dir.join("sk/my-skill/SKILL.md"), "---\nname: my-skill\ndescription: does things\n---\n").unwrap();
+    std::fs::write(dir.join("sk/my-skill/extra.txt"), "E").unwrap();
+    let skills = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .env("MSKSC_AGENT_USER", &me)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, _, err) = skills(&["skills", "add", "agentws", "--agent", "nope", dir.join("sk").to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(err.contains("no skills directory"), "{err}");
+    // The guest here shares this filesystem and the user's real $HOME is not
+    // writable, so the final move may fail; the copy over the agent is what
+    // this checks (the move, ls and rm have unit tests with a fake $HOME).
+    let _ = skills(&["skills", "add", "agentws", "--agent", "claude", dir.join("sk").to_str().unwrap()]);
+    let staged = std::path::Path::new("/tmp/.msks-skill-stage/my-skill/extra.txt");
+    assert_eq!(std::fs::read_to_string(staged).unwrap_or_default(), "E");
+    let _ = std::fs::remove_dir_all("/tmp/.msks-skill-stage");
+    let (code, _, err) = skills(&["skills", "add", "agentws", dir.join("nodir").to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(err.contains("nodir"), "{err}");
     // Persistent session: the first terminal detaches with its key (0x1c, the
     // default), the session (a `cat` on a pty) keeps running and is listed,
     // and a second terminal reattaches, types, and ends it with Ctrl-D.

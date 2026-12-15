@@ -158,7 +158,7 @@ fn nonempty(p: &str) -> Result<()> {
     Ok(())
 }
 
-async fn put(c: &Client, user: Option<&str>, ws: &str, src: &str, dst: &str) -> Result<()> {
+pub async fn put(c: &Client, user: Option<&str>, ws: &str, src: &str, dst: &str) -> Result<()> {
     nonempty(dst)?;
     let contents = src.ends_with('/') && src.len() > 1;
     let local: PathBuf = if contents { src.trim_end_matches('/').into() } else { src.into() };

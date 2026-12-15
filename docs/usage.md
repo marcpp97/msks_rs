@@ -105,6 +105,10 @@ Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code ac
 - The `/ssh-key` endpoint and the key given to `create` remain for API
   compatibility; the client does not use them to enter a workspace.
 
+### Agent skills
+
+`msks skills add <workspace> <path>… [--agent NAME]` copies skills into a running workspace: a path is a directory with a `SKILL.md`, or a directory of such directories (local paths only). The files travel over the guest agent and land in the skills directory of the agent the image names in `/etc/msks/agent` (`--agent` overrides), under the user the agent runs as (`root`; `MSKSC_AGENT_USER=msks` for the other). `msks skills ls <workspace>` lists them with their `description:`; `msks skills rm <workspace> <name>` removes one. Directories: `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`; only the first two are documented by their agents, the rest are not verified. The skills live in the workspace's home volume. The syntax is msks's own: it was not compared with `sbx skills`.
+
 ## Which paths the daemon opens (and which the client does)
 
 The daemon runs as its own account (`msksd`), which usually cannot enter your home
