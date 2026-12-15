@@ -60,6 +60,32 @@ msks tui                        # terminal UI
 msks                            # full-screen view (TUI); same as `msks tui`
 ```
 
+### The full-screen view
+
+`msks` with no arguments (a terminal; piped it prints the help). Left: one
+card per sandbox with state, CPU/RAM/disk gauges (green below 60 %, yellow
+below 85 %, red above) and coloured buttons (stop yellow, start green,
+exec blue, remove red). Right: a panel with tabs, `1`–`6` or `←/→`:
+
+| Tab | What it shows |
+|---|---|
+| Resources (`1`) | CPU, RAM and disk charts over the last 5/15/30/60 min (`w` changes the window), with now/avg/peak. The daemon samples every 5 s and keeps an hour, so the charts are there when you open the view. |
+| Processes (`2`) | Top processes inside the guest (CPU %, RSS), `s` sorts by CPU or memory, `r` refreshes. Read over the guest agent. |
+| Disk (`3`) | What the workspace takes on your disk (root overlay, home volume, shared base image, snapshot), the guest's filesystems and its largest directories (`du`, two levels); `r` rescans. |
+| Net Log, Net Rules, Folders (`4`–`6`) | As before. |
+
+`o` opens the host overview: CPU, RAM and disk of the machine against what
+the sandboxes use, host charts, and every sandbox ranked by CPU, RAM or disk
+(`Tab` or `c`/`m`/`d` change the order, `Enter` opens one). The mouse works on
+cards, buttons and tabs. `NO_COLOR` turns colours off (buttons turn to
+reverse video); the 256-colour palette falls back to 16 colours when `TERM`
+does not say 256 or truecolor. Needs 40×10; cards get a bar per metric from
+32 rows.
+
+Daemon side (not part of the original API): `GET /api/v1/stats/history[?id=]`
+(host and per-workspace samples, `MSKSD_STATS_TICK_MS`),
+`GET /api/v1/workspaces/{id}/usage/procs` and `…/usage/disk`.
+
 Run `msks --help` and `msks <command> --help` for every flag.
 
 ### Output: tables, or JSON with `--json`

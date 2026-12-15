@@ -3054,6 +3054,41 @@ fn parity_host_tool_call_over_the_workspace_socket() {
 /// TTL and schedules: the daemon's loop (50 ms ticks here) stops a workspace
 /// whose TTL ran out and runs scheduled commands through the guest agent.
 #[test]
+fn history_and_usage_endpoints() {
+    let d = start_env(&[("MSKSD_STATS_TICK_MS", "100".into())]);
+    let dir = d.dir.path();
+    let id = plain_workspace(dir, "charted", true);
+    // stopped: no guest to read, and no samples
+    let (st, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}/usage/procs"), None);
+    assert_eq!(st, 409, "{v}");
+    let (st, v) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/start"), None);
+    assert!(st < 300, "{v}");
+    let mut n = 0;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (_, v) = api(dir, "GET", &format!("/api/v1/stats/history?id={id}"), None);
+        n = v["workspaces"][&id].as_array().map_or(0, |a| a.len());
+        if n >= 3 {
+            let s = &v["workspaces"][&id][0];
+            assert!(s[1].as_f64().unwrap() > 0.0, "rss: {v}");
+            assert!(v["host"]["mem_total"].as_u64().unwrap() > 0, "{v}");
+            assert!(v["host"]["samples"].as_array().unwrap().len() >= 3, "{v}");
+            break;
+        }
+    }
+    assert!(n >= 3, "only {n} samples");
+    // the host-side disk breakdown is there whether or not the guest answers
+    let (st, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}/usage/disk"), None);
+    assert_eq!(st, 200, "{v}");
+    assert!(v["host"]["root"]["max_bytes"].as_u64().unwrap() > 0, "{v}");
+    assert!(v["host"]["image"]["shared"].as_bool().unwrap(), "{v}");
+    assert!(v["guest"].is_object() || v["guest_error"].is_string(), "{v}");
+    // a name filter that matches nothing leaves the workspaces out
+    let (_, v) = api(dir, "GET", "/api/v1/stats/history?id=nope", None);
+    assert!(v["workspaces"].as_object().unwrap().is_empty(), "{v}");
+}
+
+#[test]
 fn ttl_and_schedule_run_in_the_daemon_loop() {
     let d = start_env(&[("MSKSD_LIFECYCLE_TICK_MS", "100".into())]);
     let dir = d.dir.path();

@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
+#[derive(Clone)]
 pub struct Client {
     target: Target,
     token: Option<String>,
@@ -23,6 +24,7 @@ pub struct Client {
     auto_socket: bool,
 }
 
+#[derive(Clone)]
 enum Target {
     Unix(PathBuf),
     Tcp { tls: bool, host: String, port: u16 },

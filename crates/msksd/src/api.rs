@@ -214,6 +214,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .merge(crate::images_api::routes())
         .merge(crate::stats::routes())
+        .merge(crate::usage::routes())
         .merge(crate::lifecycle::routes())
         .with_state(state)
 }

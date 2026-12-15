@@ -58,6 +58,10 @@ pub fn parse_workspaces(v: &Value) -> Vec<Ws> {
                             })
                             .unwrap_or_default(),
                         mounts,
+                        cpus: w["cpus"].as_u64().unwrap_or(1),
+                        mem_mib: w["mem_mib"].as_u64().unwrap_or(0),
+                        root_mib: w["root_mib"].as_u64().unwrap_or(0),
+                        home_mib: w["home_mib"].as_u64().unwrap_or(0),
                     }
                 })
                 .collect()
@@ -107,6 +111,83 @@ pub fn aggregate(v: &Value) -> Vec<LogRow> {
     out
 }
 
+fn samples(v: &Value) -> Vec<Sample> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let a = r.as_array()?;
+            Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?])
+        })
+        .collect()
+}
+
+/// `GET /api/v1/stats/history` → host figures and per-workspace samples.
+pub fn parse_history(v: &Value) -> (Host, HashMap<String, Vec<Sample>>, f64) {
+    let h = &v["host"];
+    let host = Host {
+        cpus: h["cpus"].as_u64().unwrap_or(0),
+        load1: h["load1"].as_f64().unwrap_or(0.0),
+        mem_total: h["mem_total"].as_u64().unwrap_or(0),
+        mem_available: h["mem_available"].as_u64().unwrap_or(0),
+        disk_total: h["disk_total"].as_u64().unwrap_or(0),
+        disk_free: h["disk_free"].as_u64().unwrap_or(0),
+        samples: samples(&h["samples"]),
+    };
+    let ws = v["workspaces"]
+        .as_object()
+        .map(|m| m.iter().map(|(k, x)| (k.clone(), samples(x))).collect())
+        .unwrap_or_default();
+    (host, ws, v["now"].as_f64().unwrap_or(0.0))
+}
+
+pub fn parse_procs(v: &Value) -> Vec<Proc> {
+    v["processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| Proc {
+            pid: p["pid"].as_u64().unwrap_or(0),
+            cpu_pct: p["cpu_pct"].as_f64().unwrap_or(0.0),
+            rss_bytes: p["rss_bytes"].as_u64().unwrap_or(0),
+            name: s(p, "name"),
+        })
+        .collect()
+}
+
+pub fn parse_disk(v: &Value) -> DiskInfo {
+    let n = |x: &Value, k: &str| x[k].as_u64().unwrap_or(0);
+    let mut d = DiskInfo::default();
+    for (key, label) in [("root", "root disk"), ("home", "home volume"), ("image", "base image"), ("snapshot", "snapshot")] {
+        let e = &v["host"][key];
+        if e.is_object() {
+            d.host.push((label.into(), n(e, "used_bytes"), n(e, "max_bytes"), e["shared"].as_bool().unwrap_or(false)));
+        }
+    }
+    for f in v["guest"]["filesystems"].as_array().into_iter().flatten() {
+        d.fs.push((s(f, "mount"), n(f, "total_bytes"), n(f, "used_bytes")));
+    }
+    for e in v["guest"]["dirs"].as_array().into_iter().flatten() {
+        d.dirs.push((s(e, "path"), n(e, "bytes")));
+    }
+    d.guest_error = v["guest_error"].as_str().map(String::from);
+    d
+}
+
+/// GET that reports the daemon's `detail` when it refuses.
+async fn fetch_json(c: &Client, path: &str) -> Result<Value, String> {
+    match c.request(Method::GET, path, None).await {
+        Ok((200, v)) => Ok(v),
+        Ok((_, v)) => Err(v["detail"].as_str().map(String::from).unwrap_or_else(|| v["detail"].to_string())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+enum Msg {
+    Procs(String, Result<Vec<Proc>, String>),
+    Disk(String, Result<DiskInfo, String>),
+}
+
 async fn get(c: &Client, path: &str) -> Option<Value> {
     match c.request(Method::GET, path, None).await {
         Ok((200, v)) => Some(v),
@@ -143,6 +224,18 @@ async fn refresh(c: &Client, app: &mut App, prev: &mut Prev) {
             );
         }
         prev.0.retain(|id, _| app.stats.contains_key(id));
+    }
+    let q = match app.current() {
+        Some(w) if app.mode != Mode::Host => format!("?id={}", w.id),
+        _ => String::new(),
+    };
+    if let Some(v) = get(c, &format!("/api/v1/stats/history{q}")).await {
+        let (host, ws, now) = parse_history(&v);
+        app.host = Some(host);
+        app.hist_now = now;
+        for (id, sm) in ws {
+            app.hist.insert(id, sm);
+        }
     }
     if let Some(w) = app.current()
         && let Some(v) = get(
@@ -241,7 +334,54 @@ pub async fn run(c: &Client) -> Result<()> {
     let mut shown: Option<screen::Screen> = None;
     let mut pending = Vec::new();
     let mut last = Instant::now() - Duration::from_secs(60);
+    screen::set_depth(screen::detect_depth(
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+        std::env::var("COLORTERM").ok().as_deref(),
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
+    let (mut busy_p, mut busy_d) = (false, false);
+    let mut last_procs = Instant::now() - Duration::from_secs(60);
     loop {
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Msg::Procs(id, r) => {
+                    busy_p = false;
+                    app.procs = (id, r.map_or_else(Fetch::Failed, Fetch::Ready));
+                }
+                Msg::Disk(id, r) => {
+                    busy_d = false;
+                    app.disk = (id, r.map_or_else(Fetch::Failed, Fetch::Ready));
+                }
+            }
+        }
+        if app.mode == Mode::Normal
+            && let Some(w) = app.current().filter(|w| w.running()).cloned()
+        {
+            let now = std::mem::take(&mut app.fetch_now);
+            if app.tab == T_PROC && !busy_p && (now || app.procs.0 != w.id || last_procs.elapsed() > Duration::from_secs(5)) {
+                busy_p = true;
+                last_procs = Instant::now();
+                if app.procs.0 != w.id {
+                    app.procs = (w.id.clone(), Fetch::Loading);
+                }
+                let (c2, tx2) = (c.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let r = fetch_json(&c2, &format!("/api/v1/workspaces/{}/usage/procs", w.id)).await;
+                    let _ = tx2.send(Msg::Procs(w.id, r.map(|v| parse_procs(&v))));
+                });
+            } else if app.tab == T_DISK && !busy_d && (now || app.disk.0 != w.id) {
+                busy_d = true;
+                if app.disk.0 != w.id || !matches!(app.disk.1, Fetch::Ready(_)) {
+                    app.disk = (w.id.clone(), Fetch::Loading);
+                }
+                let (c2, tx2) = (c.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let r = fetch_json(&c2, &format!("/api/v1/workspaces/{}/usage/disk", w.id)).await;
+                    let _ = tx2.send(Msg::Disk(w.id, r.map(|v| parse_disk(&v))));
+                });
+            }
+        }
         let (rows, cols) = terminal_size().unwrap_or((24, 80));
         app.layout(cols, rows);
         let mut scr = screen::Screen::new(cols, rows);
@@ -408,6 +548,7 @@ mod tests {
         let mut a = App::new("/home/u/proj".into());
         a.set_workspaces(parse_workspaces(&json!([
             {"id": "aaaaaaaaaa", "name": "claude-proj", "status": "running", "egress_mode": "static",
+             "cpus": 2, "mem_mib": 2048, "root_mib": 4096, "home_mib": 8192,
              "egress_allowlist": ["github.com", "*.pypi.org"],
              "mounts": [{"host": "/home/u/proj", "guest": "/home/u/proj", "mode": "rw"}]},
             {"id": "bbbbbbbbbb", "name": "shell-x", "status": "stopped", "egress_mode": "allow",
@@ -423,6 +564,16 @@ mod tests {
                 cpu_pct: Some(7.0),
             },
         );
+        let hist: Vec<Value> = (0..120)
+            .map(|i| json!([1000.0 + i as f64 * 5.0, (100 + i) as f64 * 1048576.0, (i % 40) as f64, 1e9 + i as f64 * 1e6]))
+            .collect();
+        let host: Vec<Value> = (0..120).map(|i| json!([1000.0 + i as f64 * 5.0, (i % 60) as f64, 4e9, 1e11])).collect();
+        let (h, ws, now) = parse_history(&json!({"now": 1595.0, "host": {"cpus": 8, "load1": 0.5,
+            "mem_total": 16000000000u64, "mem_available": 12000000000u64, "disk_total": 500000000000u64, "disk_free": 300000000000u64, "samples": host},
+            "workspaces": {"aaaaaaaaaa": hist}}));
+        a.host = Some(h);
+        a.hist = ws;
+        a.hist_now = now;
         a.set_log(aggregate(&json!([
             {"id": "1", "dest_host": "github.com", "dest_port": 443, "decision": "allowed", "requested_at": 100.0},
             {"id": "2", "dest_host": "github.com", "dest_port": 443, "decision": "allowed", "requested_at": 110.0},
@@ -467,27 +618,34 @@ mod tests {
     #[test]
     fn renders_cards_and_the_log() {
         let mut a = sample();
-        let t = render(&mut a, 110, 30).join("\n");
+        let cards = render(&mut a, 140, 30).join("\n");
+        for want in ["navigate", "run", "create", "overview", "network", "quit"] {
+            assert!(cards.contains(want), "missing {want:?} in\n{cards}");
+        }
+        keys(&mut a, b"\t4");
+        let t = render(&mut a, 140, 30).join("\n");
         for want in [
             "claude-proj",
             "shell-x",
             "claude · /home/u/proj",
             "CPU 7% · RAM 200M · Disk 1G · up 2m",
-            "[stop      ]",
-            "[exec]",
-            "[remove]",
-            "[info]",
-            "Network Log",
-            "Network Rules (2)",
-            "Filesystem Rules (1)",
+            " stop ",
+            " start ",
+            " exec ",
+            " remove ",
+            " info ",
+            "Resources",
+            "Processes",
+            "Net Log",
+            "Net Rules (2)",
+            "Folders (1)",
             "4 total · 2 allowed · 1 blocked",
             "github.com",
             "pending",
-            "^c quit",
-            "Enter run",
-            "c create",
-            "n network",
+            "allow",
+            "block",
             "Ctrl+s settings",
+            "1/2 running",
         ] {
             assert!(t.contains(want), "missing {want:?} in\n{t}");
         }
@@ -496,9 +654,137 @@ mod tests {
     #[test]
     fn small_terminals_do_not_panic() {
         let mut a = sample();
-        for (w, h) in [(1, 1), (20, 5), (40, 10), (200, 60)] {
+        for tab in 0..TABS {
+            a.tab = tab;
+            for (w, h) in [(1, 1), (20, 5), (40, 10), (45, 12), (80, 24), (200, 60)] {
+                render(&mut a, w, h);
+            }
+        }
+        a.mode = Mode::Host;
+        for (w, h) in [(40, 10), (60, 14), (80, 24), (200, 60)] {
             render(&mut a, w, h);
         }
+    }
+
+    #[test]
+    fn resources_tab_charts_the_history() {
+        let mut a = sample();
+        let t = render(&mut a, 120, 40).join("\n");
+        for want in ["CPU", "RAM", "DISK", "of 200% (2 vCPU)", "of 2G", "avg", "peak", "scale 0–", "-15m", "now", "2 vCPU", "█"] {
+            assert!(t.contains(want), "missing {want:?} in\n{t}");
+        }
+        // the charts use block glyphs and nothing else odd
+        assert!(t.contains('▁') || t.contains('▂') || t.contains('▃'), "{t}");
+        keys(&mut a, b"\tw"); // next window
+        assert!(render(&mut a, 120, 40).join("\n").contains("-30m"));
+    }
+
+    #[test]
+    fn resample_buckets_by_time() {
+        let sm: Vec<Sample> = vec![[10.0, 1.0, 10.0, 0.0], [11.0, 1.0, 30.0, 0.0], [19.0, 1.0, 50.0, 0.0]];
+        let v = view::resample(&sm, 2, 20.0, 10.0, 5);
+        assert_eq!(v.len(), 5);
+        assert_eq!(v[0], Some(30.0)); // t=11 → bucket 0; t=10 is the edge, excluded
+        assert_eq!(v[4], Some(50.0));
+        assert_eq!(v[2], None);
+    }
+
+    #[test]
+    fn parses_guest_figures() {
+        let p = parse_procs(&json!({"processes": [{"pid": 7, "cpu_pct": 12.5, "rss_bytes": 4096, "name": "node"}]}));
+        assert_eq!(p, [Proc { pid: 7, cpu_pct: 12.5, rss_bytes: 4096, name: "node".into() }]);
+        let d = parse_disk(&json!({
+            "host": {"root": {"used_bytes": 5, "max_bytes": 10}, "image": {"used_bytes": 3, "max_bytes": 9, "shared": true}},
+            "guest": {"filesystems": [{"mount": "/", "total_bytes": 100, "used_bytes": 40}],
+                      "dirs": [{"path": "/usr", "bytes": 30}]}}));
+        assert_eq!(d.host.len(), 2);
+        assert!(d.host[1].3);
+        assert_eq!(d.fs, [("/".to_string(), 100, 40)]);
+        assert_eq!(d.dirs, [("/usr".to_string(), 30)]);
+    }
+
+    #[test]
+    fn process_and_disk_tabs_render() {
+        let mut a = sample();
+        keys(&mut a, b"\t2");
+        assert!(render(&mut a, 120, 30).join("\n").contains("Reading the guest"));
+        a.procs = ("aaaaaaaaaa".into(), Fetch::Ready(vec![
+            Proc { pid: 1, cpu_pct: 0.0, rss_bytes: 1 << 20, name: "init".into() },
+            Proc { pid: 9, cpu_pct: 55.0, rss_bytes: 300 << 20, name: "node server.js".into() },
+        ]));
+        let t = render(&mut a, 120, 30).join("\n");
+        assert!(t.contains("2 processes") && t.contains("node server.js") && t.contains("55.0%"), "{t}");
+        keys(&mut a, b"s");
+        assert!(a.by_mem);
+        keys(&mut a, b"3");
+        a.disk = ("aaaaaaaaaa".into(), Fetch::Ready(DiskInfo {
+            host: vec![("root disk".into(), 1 << 28, 4 << 30, false), ("base image".into(), 1 << 29, 1 << 30, true)],
+            fs: vec![("/".into(), 10 << 30, 2 << 30)],
+            dirs: vec![("/usr".into(), 900 << 20), ("/var/cache".into(), 100 << 20)],
+            guest_error: None,
+        }));
+        let t = render(&mut a, 120, 36).join("\n");
+        for want in ["On your disk", "root disk", "base image", "shared", "Inside the guest", "Largest directories", "/usr", "/var/cache"] {
+            assert!(t.contains(want), "missing {want:?} in\n{t}");
+        }
+    }
+
+    #[test]
+    fn overview_ranks_by_the_chosen_column() {
+        let mut a = sample();
+        a.stats.insert("bbbbbbbbbb".into(), Stat { rss_bytes: 1 << 30, cpu_seconds: 1.0, uptime_seconds: 5.0, disk_bytes: 1 << 20, cpu_pct: Some(1.0) });
+        assert_eq!(keys(&mut a, b"o"), [Action::Refresh]);
+        assert_eq!(a.mode, Mode::Host);
+        // by CPU: claude-proj (7%) first; by RAM: shell-x (1 GiB) first
+        assert_eq!(a.ranking()[0], "aaaaaaaaaa");
+        keys(&mut a, b"m");
+        assert_eq!(a.ranking()[0], "bbbbbbbbbb");
+        let t = render(&mut a, 120, 40).join("\n");
+        for want in ["Host", "8 cores", "CPU", "RAM", "Disk", "NAME", "claude-proj", "shell-x", "sandboxes"] {
+            assert!(t.contains(want), "missing {want:?} in\n{t}");
+        }
+        keys(&mut a, b"\r"); // opens the top one's resources
+        assert_eq!((a.mode.clone(), a.tab, a.current().unwrap().id.clone()), (Mode::Normal, T_RES, "bbbbbbbbbb".into()));
+    }
+
+    /// `cargo test -p msks --bin msks dump_screens -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn dump_screens() {
+        let mut a = sample();
+        for (name, keys_) in [("resources", &b""[..]), ("disk", b"\t3"), ("overview", b"\x1b\x1b")] {
+            keys(&mut a, keys_);
+            if name == "overview" {
+                a.mode = Mode::Host;
+            }
+            println!("=== {name}\n{}", render(&mut a, 120, 36).join("\n"));
+        }
+    }
+
+    #[test]
+    fn tabs_can_be_clicked() {
+        let mut a = sample();
+        a.layout(140, 30);
+        let (lw, rw) = view::pane_widths(140);
+        let x = (lw..140).find(|x| view::tab_at(&a, *x, lw, rw) == Some(T_LOG)).unwrap();
+        a.key(Key::Click(x, view::TOP + 1));
+        assert_eq!(a.tab, T_LOG);
+    }
+
+    #[test]
+    fn colors_follow_no_color() {
+        use screen::{Color, Style};
+        let mut s = Screen::new(10, 1);
+        s.put(0, 0, "ab", Style::fg(Color::RED).on(Color::GREEN));
+        screen::set_depth(2);
+        assert!(s.diff(None).contains("38;5;203") && s.diff(None).contains("48;5;78"));
+        screen::set_depth(1);
+        let d = s.diff(None);
+        assert!(!d.contains("5;203") && d.contains(";9"), "{d:?}");
+        screen::set_depth(0);
+        let d = s.diff(None);
+        assert!(!d.contains("38;") && !d.contains("48;") && d.contains(";7"), "{d:?}");
+        screen::set_depth(2);
     }
 
     #[test]
@@ -535,7 +821,7 @@ mod tests {
     #[test]
     fn log_keys_allow_and_block() {
         let mut a = sample();
-        keys(&mut a, b"\t");
+        keys(&mut a, b"\t4");
         assert_eq!(a.focus, Focus::Detail);
         // newest first: new.test is pending
         assert_eq!(
@@ -555,7 +841,7 @@ mod tests {
             }]
         );
         // open network: allow only warns
-        keys(&mut a, b"\t\x1b[B\t");
+        keys(&mut a, b"\t\x1b[B\t4");
         a.set_log(aggregate(
             &json!([{"id": "9", "dest_host": "h.io", "decision": "denied", "requested_at": 1.0}]),
         ));
@@ -566,9 +852,9 @@ mod tests {
     #[test]
     fn rules_tabs_and_prompt() {
         let mut a = sample();
-        keys(&mut a, b"\t\x1b[C");
-        assert_eq!(a.tab, 1);
-        let t = render(&mut a, 110, 30).join("\n");
+        keys(&mut a, b"\t5");
+        assert_eq!(a.tab, T_RULES);
+        let t = render(&mut a, 140, 30).join("\n");
         assert!(
             t.contains("*.pypi.org") && t.contains("mode: static"),
             "{t}"
@@ -593,7 +879,7 @@ mod tests {
             }]
         );
         keys(&mut a, b"\x1b[C");
-        let t = render(&mut a, 110, 30).join("\n");
+        let t = render(&mut a, 140, 30).join("\n");
         assert!(t.contains("/home/u/proj → /home/u/proj (rw)"), "{t}");
     }
 
@@ -658,9 +944,9 @@ mod tests {
         let mut a = sample();
         a.layout(110, 30);
         // second card, its button row, the "exec" button
-        let y = view::TOP + view::CARD_H + 4;
-        let x = 19;
-        assert_eq!(view::button_at(x), Some(1));
+        let y = view::TOP + view::card_h(30) + 4;
+        let x = 12;
+        assert_eq!(view::button_at(x, false), Some(1));
         assert_eq!(
             a.key(Key::Click(x, y)),
             Action::Child(vec!["ssh".into(), "-t".into(), "shell-x".into()])

@@ -195,6 +195,17 @@ async fn run_now(
 
 /// Run a shell line in the guest as `user`: (exit code, the last of its output).
 pub(crate) async fn guest_exec(st: &Arc<AppState>, id: &str, user: &str, command: &str) -> Result<(i32, String), String> {
+    guest_exec_keep(st, id, user, command, OUTPUT_KEEP).await
+}
+
+/// Like `guest_exec`, keeping the last `keep` bytes of output.
+pub(crate) async fn guest_exec_keep(
+    st: &Arc<AppState>,
+    id: &str,
+    user: &str,
+    command: &str,
+    keep: usize,
+) -> Result<(i32, String), String> {
     let mut s = st.driver.agent(id).await.map_err(|e| e.to_string())?;
     let ex = Exec {
         argv: vec!["sh".into(), "-lc".into(), command.into()],
@@ -224,7 +235,7 @@ pub(crate) async fn guest_exec(st: &Arc<AppState>, id: &str, user: &str, command
     let code = tokio::time::timeout(RUN_LIMIT, work)
         .await
         .map_err(|_| "timed out after 1h".to_string())??;
-    let tail = &text[text.len().saturating_sub(OUTPUT_KEEP)..];
+    let tail = &text[text.len().saturating_sub(keep)..];
     Ok((code, String::from_utf8_lossy(tail).into_owned()))
 }
 

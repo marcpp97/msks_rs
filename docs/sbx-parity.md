@@ -34,7 +34,7 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `--cpus` / `--memory` | `--cpus` / `--mem-mib` | hecho (MiB, no `8g`) |
 | `-e/--env`, `--env-file` | en `run` y `exec` | hecho |
 | `tui` | `msks tui` | hecho |
-| TUI sin argumentos | `msks` (TUI propia: tarjetas, log de red, reglas, carpetas) | hecho; sin comprobar contra el sbx real |
+| TUI sin argumentos | `msks` (TUI propia: tarjetas con medidores, gráficas de CPU/RAM/disco, procesos, disco, vista del host, log de red, reglas, carpetas) | hecho; sin comprobar contra el sbx real |
 | `completion` | `msks completion bash\|zsh\|fish` | hecho |
 | `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
 | `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |

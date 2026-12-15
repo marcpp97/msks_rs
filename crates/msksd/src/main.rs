@@ -14,6 +14,7 @@ mod forward;
 mod host;
 mod images_api;
 mod stats;
+mod usage;
 mod interceptor;
 mod host_tools;
 mod lifecycle;
@@ -312,6 +313,7 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
     secrets::seed_probe(&state).await;
     secrets::spawn_sweep(&state);
     lifecycle::spawn(&state);
+    stats::spawn(&state);
     interceptor.spawn();
     let models = llm::parse_models(env.get("MSKSD_LLM_MODELS").map_or("", |s| s.as_str()))
         .map_err(anyhow::Error::msg)?;
