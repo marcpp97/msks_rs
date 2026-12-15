@@ -263,9 +263,14 @@ fi
 step "share mounted without systemd, owner of the files, login hosts resolve (second workspace)"
 if [ "$VFS_OK" != 1 ]; then echo "SKIPPED (NOT TESTED): no virtiofsd >= 1.13 in this container"; else
 SHARE=$WORK/share; mkdir -p "$SHARE"; echo from-host > "$SHARE/host.txt"
+# A named volume and a skills store (shares under $WORK, like the others).
+export MSKSC_VOLUMES_DIR=$WORK/vols MSKSC_SKILLS_STORE=$WORK/skills-store
+mkdir -p "$MSKSC_VOLUMES_DIR/vol1" "$MSKSC_SKILLS_STORE/demo"; echo from-host-vol > "$MSKSC_VOLUMES_DIR/vol1/host.txt"
+printf -- '---\nname: demo\ndescription: demo\n---\n' > "$MSKSC_SKILLS_STORE/demo/SKILL.md"
 HSHARE=$WORK/hshare; mkdir -p "$HSHARE"; echo from-host-home > "$HSHARE/host.txt"
 msks create sharetest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" \
-  --share "$SHARE:/workspace/share:rw" --share "$HSHARE:/home/work/share:rw" >/dev/null || fail "create with --share (also one under /home)"
+  --share "$SHARE:/workspace/share:rw" --share "$HSHARE:/home/work/share:rw" \
+  --volume "vol1:/mnt/vol1" --skills readonly >/dev/null || fail "create with --share, --volume and --skills readonly"
 msks start sharetest | grep -q running || fail "start sharetest"
 for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
 sh2() { timeout 60 "$BIN/msks" ssh sharetest -- "$@"; }
@@ -294,6 +299,27 @@ for _ in $(seq 1 60); do home_share_ok >/dev/null 2>&1 && break; sleep 0.5; done
 home_share_ok || fail "after a restart the share under /home is gone"
 [ "$(sh2 'cat /workspace/share/host.txt')" = from-host ] || fail "after a restart the other share is gone"
 echo "ok: both shares survive a restart (including the one under /home)"
+# Named volume: written from the guest, lands in the host directory; survives the restart.
+[ "$(sh2 'cat /mnt/vol1/host.txt')" = from-host-vol ] || fail "the named volume does not show the host file"
+sh2 'echo vol-guest > /mnt/vol1/g.txt && sync' || fail "the named volume is not writable"
+[ "$(cat "$MSKSC_VOLUMES_DIR/vol1/g.txt" 2>/dev/null)" = vol-guest ] || fail "a file written to the volume did not reach the host"
+echo "ok: named volume mounted and writable"
+# Skills store mounted read-only on the agent's directory (claude, user root): visible, not writable.
+for _ in $(seq 1 30); do sh2 'mountpoint -q /root/.claude/skills' >/dev/null 2>&1 && break; sleep 0.5; done
+sh2 'test -f /root/.claude/skills/demo/SKILL.md' || fail "the skills store is not visible at /root/.claude/skills"
+if sh2 'touch /root/.claude/skills/x 2>/dev/null'; then fail "the skills mount is writable (expected read-only)"; fi
+echo "ok: skills store mounted read-only"
+# TTL: the daemon stops the workspace when it expires (its loop checks every 15 s).
+msks ttl set sharetest 2s >/dev/null || fail "ttl set"
+for _ in $(seq 1 60); do msks info sharetest | grep -Eq '"status": *"stopped"' && break; sleep 1; done
+msks info sharetest | grep -Eq '"status": *"stopped"' || fail "the TTL did not stop sharetest"
+echo "ok: ttl stopped the workspace"
+msks start sharetest | grep -q running || fail "start sharetest after the ttl"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+# Schedule: run-now through the guest agent.
+msks schedule add sharetest --every 1h -- 'echo sched-ok' >/dev/null || fail "schedule add"
+msks schedule run sharetest 1 | grep -q sched-ok || fail "schedule run did not return the command's output"
+echo "ok: schedule run"
 # A closed workspace (static + the balanced preset) must resolve every login host.
 "$BIN/msks" policy preset balanced -w sharetest >/dev/null 2>&1 || fail "policy preset balanced"
 msks egress mode sharetest static >/dev/null || fail "egress mode static"
