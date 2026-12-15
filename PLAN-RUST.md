@@ -703,3 +703,9 @@ F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasia
 - Orden: Alpine monta `msks-home` en `rc.sysinit` antes del seed y de los per-boot (el mounter va después). Systemd: la unidad lleva `RequiresMountsFor=<padre>`, que arrastra `/home`.
 - Comprobado: tests de `msks-core` (30), `msks` bin (75), `msksd` bin (89) y el e2e `host_mounts_lifecycle`. `real-image-test.sh` (paso del share): segundo share en `/home/work/share`, montado sobre el volumen, escribible, y ambos shares siguen tras parar/arrancar el workspace. `bash -n` OK.
 - NO comprobado: nada de esto en VM real; ni la imagen NixOS (no hay script para ella; la unidad systemd solo se prueba como texto).
+
+### `msks skills` (sintaxis de `sbx skills`)
+- Hecho: store global en el host (`MSKSC_SKILLS_STORE` o `~/.local/state/msks/agent-skills`, con `skills-sources.json`); `add` (git `owner/repo`, URL https/ssh o directorio), `import`, `ls`, `rm`, `update`; `load`/`unload <ws>` copian por vsock (`cp::put`) al directorio de cada agente (claude `~/.claude/skills`, codex `~/.agents/skills`).
+- Comprobado: tests unitarios de `msks` (81), e2e con el agente falso, y a mano `add` local, `add anthropics/skills` (clone real, 20 skills), `ls`, `rm`.
+- NO comprobado: `load` en VM real; directorios de gemini, opencode y copilot (de memoria); `update` contra un remoto.
+- Diferido: entrega como sbx (share de solo lectura sobre el directorio del agente, `--skills` en `create`/`run`).
