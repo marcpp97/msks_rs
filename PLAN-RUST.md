@@ -707,5 +707,5 @@ F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasia
 ### `msks skills` (sintaxis de `sbx skills`)
 - Hecho: store global en el host (`MSKSC_SKILLS_STORE` o `~/.local/state/msks/agent-skills`, con `skills-sources.json`); `add` (git `owner/repo`, URL https/ssh o directorio), `import`, `ls`, `rm`, `update`; `load`/`unload <ws>` copian por vsock (`cp::put`) al directorio de cada agente (claude `~/.claude/skills`, codex `~/.agents/skills`).
 - Comprobado: tests unitarios de `msks` (81), e2e con el agente falso, y a mano `add` local, `add anthropics/skills` (clone real, 20 skills), `ls`, `rm`.
-- NO comprobado: `load` en VM real; directorios de gemini, opencode y copilot (de memoria); `update` contra un remoto.
+- Medido en sbx (15/12): opencode `~/.config/opencode/skills` y copilot `~/.copilot/skills` (coinciden con el código). sbx no tiene gemini; `~/.gemini/skills` queda sin verificar. NO comprobado: `load` en VM real; `update` contra un remoto.
 - Diferido: entrega como sbx (share de solo lectura sobre el directorio del agente, `--skills` en `create`/`run`).
