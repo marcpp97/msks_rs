@@ -323,13 +323,15 @@ impl Guard {
         write_out(ENTER);
         g
     }
+    /// Hands the terminal to a child. It stays on the alternate screen
+    /// (cleared) so nothing the child prints lands in the shell's history.
     fn suspend(&mut self) {
-        write_out(LEAVE);
+        write_out("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[2J\x1b[H");
         self.0 = None;
     }
     fn resume(&mut self) {
         self.0 = Some(RawTty::enter());
-        write_out(ENTER);
+        write_out("\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h");
     }
 }
 
