@@ -33,6 +33,9 @@ pub struct AppState {
     pub host_tools: Arc<crate::host_tools::HostTools>,
     pub secrets: Arc<crate::secrets::SecretState>,
     pub interceptor: Arc<crate::interceptor::Interceptor>,
+    /// Workspaces with a start or stop in flight in this process: the
+    /// status watcher leaves their rows alone (`watcher.rs`).
+    pub in_flight: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// An error answered as `{"detail": ...}` like FastAPI's.
@@ -932,6 +935,14 @@ fn spec_for(st: &AppState, w: &Workspace) -> VmSpec {
 }
 
 async fn announce(st: &Arc<AppState>, w: &Workspace, status: &str) -> ApiResult<()> {
+    {
+        let mut busy = st.in_flight.lock().unwrap();
+        if matches!(status, "starting" | "stopping") {
+            busy.insert(w.id.clone());
+        } else {
+            busy.remove(&w.id);
+        }
+    }
     let (id, s2) = (w.id.clone(), status.to_string());
     db(st, move |s| s.set_status(&id, &s2)).await?;
     st.hub.publish(

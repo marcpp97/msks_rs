@@ -198,6 +198,7 @@ is in `crates/msks-core/src/settings.rs`. Common ones:
 | `MSKSD_BALLOON` | `true` by default: the guest returns freed RAM to the host (set `false` to turn off) |
 | `MSKSD_SUSPEND_ON_STOP` | `false`: `stop` snapshots (suspend) when it can; `start` resumes |
 | `MSKSD_BALLOON_GRACE_S` | `60`: seconds after boot before the daemon warns that the guest never bound `virtio_balloon` (see below) |
+| `MSKSD_EVENT_POLL_S` | `1`: seconds between status scans. Each workspace row is compared with its VMM; a VM that died (crash, guest poweroff, host reboot) turns its row `stopped` and publishes `workspace.status`. One scan also runs at startup, before the daemon serves |
 | `MSKSD_ROOT_MIB`, `MSKSD_HOME_MIB` | default disk sizes |
 | `MSKSD_EGRESS_MODE`, `MSKSD_EGRESS_LEASE_S` | egress defaults |
 | `MSKSD_LLM_PORT`, `MSKSD_LLM_MODELS` | LLM proxy |

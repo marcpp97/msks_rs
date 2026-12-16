@@ -244,6 +244,9 @@ pub struct ServerSettings {
     /// mode nor an allow-list: `balanced` (closed, the `balanced` preset
     /// allowed; the default) or `open` (everything allowed, like the original).
     pub egress_default: String,
+    /// Seconds between status scans: each workspace row against the VMM
+    /// (`MSKSD_EVENT_POLL_S`, the original's `event_poll_s`).
+    pub event_poll_s: f64,
 }
 
 fn optional(env: &Env, name: &str) -> Option<String> {
@@ -290,6 +293,10 @@ impl ServerSettings {
                 Some(v) if v.is_empty() => "balanced".into(),
                 Some(v) if v == "balanced" || v == "open" => v,
                 Some(v) => return Err(format!("MSKSD_EGRESS_DEFAULT must be balanced or open, got {v:?}")),
+            },
+            event_poll_s: match get_f64(env, "MSKSD_EVENT_POLL_S", 1.0)? {
+                v if v > 0.0 => v,
+                v => return Err(format!("MSKSD_EVENT_POLL_S must be positive, got {v}")),
             },
         })
     }
