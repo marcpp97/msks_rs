@@ -101,6 +101,7 @@ pub fn scan(base: &Path, pin: &str, at: f64) -> Vec<serde_json::Value> {
 }
 
 /// Number of live interactive sessions on a workspace.
+#[cfg(test)]
 pub fn count(base: &Path, pin: &str) -> usize {
     scan(base, pin, now()).len()
 }
