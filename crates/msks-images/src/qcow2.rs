@@ -392,7 +392,7 @@ fn open_image(path: &Path, depth: usize, forced: Option<&str>) -> io::Result<Ima
     let c = 1usize << h.bits;
     let mut raw = vec![0u8; h.l1_size as usize * 8];
     f.read_exact_at(&mut raw, h.l1_off)?;
-    let l1 = raw.chunks_exact(8).map(|x| be64(x, 0)).collect();
+    let l1 = raw.as_chunks::<8>().0.iter().map(|x| u64::from_be_bytes(*x)).collect();
     let _ = c;
     Ok(Image::Qcow2(Box::new(Qcow2 {
         f,
@@ -464,7 +464,7 @@ impl Qcow2 {
         if self.l2_cache.as_ref().is_none_or(|(o, _)| *o != l2_off) {
             let mut raw = vec![0u8; c as usize];
             self.f.read_exact_at(&mut raw, l2_off)?;
-            let t = raw.chunks_exact(8).map(|x| be64(x, 0)).collect();
+            let t = raw.as_chunks::<8>().0.iter().map(|x| u64::from_be_bytes(*x)).collect();
             self.l2_cache = Some((l2_off, t));
         }
         let (_, t) = self.l2_cache.as_ref().unwrap();

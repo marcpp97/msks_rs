@@ -686,9 +686,9 @@ fn host_mounts_lifecycle() {
     let nested = format!("{}:/mnt/data/sub", root.join("more").display());
     let (ok, _, err) = run(&["mount", "w1", &nested]);
     assert!(!ok && err.contains("shadows"), "{err}");
-    let home = format!("{}:/home/x", root.join("more").display());
+    let home = format!("{}:/home/msks", root.join("more").display());
     let (ok, _, err) = run(&["mount", "w1", &home]);
-    assert!(!ok && err.contains("/home"), "{err}");
+    assert!(!ok && err.contains("/home/msks"), "{err}");
 
     let more = format!("{}:/mnt/more", root.join("more").display());
     let (ok, out, err) = run(&["mount", "w1", &more]);
@@ -1977,6 +1977,48 @@ fn shell_runs_commands_through_the_guest_agent() {
     let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");
+    // `msks skills`: the store on the host, then `load` copies over the agent
+    // (staged in /tmp, then moved into the agent's skills directory under $HOME).
+    let store = dir.join("skillstore/agent-skills");
+    std::fs::create_dir_all(dir.join("sk/my-skill")).unwrap();
+    std::fs::write(dir.join("sk/my-skill/SKILL.md"), "---\nname: my-skill\ndescription: does things\n---\n").unwrap();
+    std::fs::write(dir.join("sk/my-skill/extra.txt"), "E").unwrap();
+    let skills = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .env("MSKSC_AGENT_USER", &me)
+            .env("MSKSC_SKILLS_STORE", &store)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, out, _) = skills(&["skills", "ls"]);
+    assert!(code == 0 && out.contains("No skills found"), "{out}");
+    let (code, out, err) = skills(&["skills", "add", dir.join("sk").to_str().unwrap()]);
+    assert!(code == 0 && out.contains("Added skill my-skill"), "{out}{err}");
+    let (_, out, _) = skills(&["skills", "ls"]);
+    assert!(out.contains("SKILL") && out.contains("my-skill"), "{out}");
+    let (code, _, err) = skills(&["skills", "load", "agentws", "--agent", "nope"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("no skills directory"), "{err}");
+    let (code, _, err) = skills(&["skills", "load", "agentws", "ghost"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("ghost"), "{err}");
+    // The guest here shares this filesystem and the user's real $HOME is not
+    // writable, so the final move may fail; the copy over the agent is what
+    // this checks (the move, ls and rm have unit tests with a fake $HOME).
+    let _ = skills(&["skills", "load", "agentws", "--agent", "claude"]);
+    let staged = std::path::Path::new("/tmp/.msks-skill-stage/my-skill/extra.txt");
+    assert_eq!(std::fs::read_to_string(staged).unwrap_or_default(), "E");
+    let _ = std::fs::remove_dir_all("/tmp/.msks-skill-stage");
+    let (code, out, _) = skills(&["skills", "rm", "--force", "my-skill"]);
+    assert!(code == 0 && out.contains("Removed skill my-skill"), "{out}");
     // Persistent session: the first terminal detaches with its key (0x1c, the
     // default), the session (a `cat` on a pty) keeps running and is listed,
     // and a second terminal reattaches, types, and ends it with Ctrl-D.
@@ -3007,4 +3049,178 @@ fn parity_host_tool_call_over_the_workspace_socket() {
     let (_, code) = call(&["echo", "again"], "/mnt/data");
     assert_eq!(code, 126);
     let _ = run(&["stop", "ht"]);
+}
+
+/// TTL and schedules: the daemon's loop (50 ms ticks here) stops a workspace
+/// whose TTL ran out and runs scheduled commands through the guest agent.
+#[test]
+fn history_and_usage_endpoints() {
+    let d = start_env(&[("MSKSD_STATS_TICK_MS", "100".into())]);
+    let dir = d.dir.path();
+    let id = plain_workspace(dir, "charted", true);
+    // stopped: no guest to read, and no samples
+    let (st, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}/usage/procs"), None);
+    assert_eq!(st, 409, "{v}");
+    let (st, v) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/start"), None);
+    assert!(st < 300, "{v}");
+    let mut n = 0;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (_, v) = api(dir, "GET", &format!("/api/v1/stats/history?id={id}"), None);
+        n = v["workspaces"][&id].as_array().map_or(0, |a| a.len());
+        if n >= 3 {
+            let s = &v["workspaces"][&id][0];
+            assert!(s[1].as_f64().unwrap() > 0.0, "rss: {v}");
+            assert!(v["host"]["mem_total"].as_u64().unwrap() > 0, "{v}");
+            assert!(v["host"]["samples"].as_array().unwrap().len() >= 3, "{v}");
+            break;
+        }
+    }
+    assert!(n >= 3, "only {n} samples");
+    // the host-side disk breakdown is there whether or not the guest answers
+    let (st, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}/usage/disk"), None);
+    assert_eq!(st, 200, "{v}");
+    assert!(v["host"]["root"]["max_bytes"].as_u64().unwrap() > 0, "{v}");
+    assert!(v["host"]["image"]["shared"].as_bool().unwrap(), "{v}");
+    assert!(v["guest"].is_object() || v["guest_error"].is_string(), "{v}");
+    // a name filter that matches nothing leaves the workspaces out
+    let (_, v) = api(dir, "GET", "/api/v1/stats/history?id=nope", None);
+    assert!(v["workspaces"].as_object().unwrap().is_empty(), "{v}");
+}
+
+#[test]
+fn ttl_and_schedule_run_in_the_daemon_loop() {
+    let d = start_env(&[("MSKSD_LIFECYCLE_TICK_MS", "100".into())]);
+    let dir = d.dir.path();
+    let me = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let id = plain_workspace(dir, "timed", true);
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, _, err) = run(&["start", "timed"]);
+    assert_eq!(code, 0, "{err}");
+    // Bad inputs are refused before anything is stored.
+    let (code, _, err) = run(&["schedule", "add", "timed", "--every", "10s", "--", "true"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("out of range"), "{err}");
+    let (code, _, _) = run(&["ttl", "set", "timed", "soon"]);
+    assert_ne!(code, 0);
+    // Run-now: the command's output and exit status come back and are kept.
+    let mark = dir.join("ran.txt");
+    let line = format!("echo tick >> {}; echo out-$HOME", mark.display());
+    let _ = &me;
+    let (code, out, err) = run(&["schedule", "add", "timed", "--every", "1h", "-u", &me, "--", &line]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Scheduled #1") && out.contains("every 1h"), "{out}");
+    let (code, out, err) = run(&["schedule", "run", "timed", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("out-") && out.contains("-- ok"), "{out}");
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), "tick\n");
+    let (_, out, _) = run(&["schedule", "ls"]);
+    assert!(out.contains("timed") && out.contains("every 1h") && out.contains("ok"), "{out}");
+    let (code, out, _) = run(&["--json", "schedule", "ls", "timed"]);
+    assert_eq!(code, 0);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()[0]["last_status"], "ok");
+    // A schedule due now runs by itself (fast path through the API: 1 s).
+    let body = format!(r#"{{"command":"echo auto >> {}","every_secs":1,"user":"{me}"}}"#, mark.display());
+    let (c, v) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/schedules"), Some(&body));
+    assert_eq!(c, 200, "{v}");
+    let t = Instant::now();
+    while !std::fs::read_to_string(&mark).unwrap_or_default().contains("auto") {
+        assert!(t.elapsed() < Duration::from_secs(10), "the timer never ran the command");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (code, _, _) = run(&["schedule", "rm", "timed", "2"]);
+    assert_eq!(code, 0);
+    // TTL: stops the workspace once it is up.
+    let (c, v) = api(dir, "PUT", &format!("/api/v1/workspaces/{id}/ttl"), Some(r#"{"seconds":1}"#));
+    assert_eq!(c, 200, "{v}");
+    let (_, out, _) = run(&["ttl", "ls"]);
+    assert!(out.contains("timed") && out.contains("stop"), "{out}");
+    let t = Instant::now();
+    loop {
+        let (_, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}"), None);
+        if v["status"] == "stopped" {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "TTL never stopped it: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (_, out, _) = run(&["ttl", "ls"]);
+    assert!(out.contains("No workspace has a TTL"), "{out}");
+    // Removing: TTL with action rm deletes the row.
+    let (c, _) = api(dir, "PUT", &format!("/api/v1/workspaces/{id}/ttl"), Some(r#"{"seconds":1,"action":"rm"}"#));
+    assert_eq!(c, 200);
+    let t = Instant::now();
+    loop {
+        let (c, _) = api(dir, "GET", &format!("/api/v1/workspaces/{id}"), None);
+        if c == 404 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "TTL rm never removed it");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// `msks kit`: add a kit, create from it; the kit's hosts, TTL and size land
+/// on the workspace, and flags on the command line beat the kit.
+#[test]
+fn kit_applies_at_create() {
+    let d = start_env(&[]);
+    let dir = d.dir.path();
+    let (k, r) = base_files(dir);
+    let kits = dir.join("kits");
+    std::fs::create_dir_all(&kits).unwrap();
+    let file = dir.join("mini.yaml");
+    std::fs::write(
+        &file,
+        "name: mini\ndescription: test kit\ncpus: 3\nmem_mib: 512\nallow: [example.org]\npresets: [github]\nttl: 2h\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_msks"))
+            .args(args)
+            .env("MSKSC_URL", format!("unix://{}", dir.join("s.sock").display()))
+            .env("MSKSC_PUBKEY_FILE", test_pubkey())
+            .env("MSKSC_KITS_DIR", &kits)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let (code, out, err) = run(&["kit", "add", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("example.org") && out.contains("github.com"), "{out}");
+    let (_, out, _) = run(&["kit", "ls"]);
+    assert!(out.contains("mini") && out.contains("test kit"), "{out}");
+    let (code, _, err) = run(&["create", "nokit", "--kit", "ghost", "--kernel", &k, "--rootfs", &r]);
+    assert_ne!(code, 0);
+    assert!(err.contains("no kit ghost"), "{err}");
+    let (code, out, err) = run(&["--json", "create", "kitted", "--kit", "mini", "--cpus", "2", "--kernel", &k, "--rootfs", &r]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((v["cpus"].as_i64(), v["mem_mib"].as_i64()), (Some(2), Some(512)), "{v}");
+    let (_, e) = api(dir, "GET", "/api/v1/workspaces/kitted/egress", None);
+    let list: Vec<&str> = e["allow_list"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+    assert!(list.contains(&"example.org") && list.contains(&"github.com"), "{e}");
+    let (_, t) = api(dir, "GET", "/api/v1/workspaces/kitted/ttl", None);
+    assert!(t["remaining_secs"].as_i64().unwrap() > 7000, "{t}");
+    let (code, _, _) = run(&["kit", "rm", "mini"]);
+    assert_eq!(code, 0);
 }

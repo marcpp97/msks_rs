@@ -25,6 +25,34 @@ pub const PRESETS: &[(&str, &[&str])] = &[
             "openrouter.ai",
         ],
     ),
+    // Login and normal use of each supported agent. Taken from each tool's
+    // network documentation as remembered; none was fetched from here.
+    (
+        "agents",
+        &[
+            // Claude Code: login (platform, claude.ai, console), updates.
+            "claude.ai",
+            "platform.claude.com",
+            "console.anthropic.com",
+            "downloads.claude.ai",
+            // Codex: ChatGPT login and backend.
+            "auth.openai.com",
+            "chatgpt.com",
+            // Gemini CLI: Google OAuth and Code Assist.
+            "accounts.google.com",
+            "oauth2.googleapis.com",
+            "www.googleapis.com",
+            "cloudcode-pa.googleapis.com",
+            // Copilot CLI: device login on github.com, plus the API hosts.
+            "api.individual.githubcopilot.com",
+            "api.business.githubcopilot.com",
+            "api.enterprise.githubcopilot.com",
+            "copilot-proxy.githubusercontent.com",
+            // OpenCode: model catalog and its own login/zen gateway.
+            "opencode.ai",
+            "models.dev",
+        ],
+    ),
     (
         "packages",
         &[

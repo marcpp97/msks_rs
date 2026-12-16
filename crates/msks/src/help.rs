@@ -45,6 +45,12 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("daemon", "Control the msksd service"),
             ("df", "Disk usage and pressure"),
+            ("volume", "Named volumes shared into workspaces"),
+            ("login", "Log in once for all workspaces; the token stays on the host"),
+            ("logout", "Forget the stored login"),
+            ("kit", "Reusable workspace recipes (packages, env, network, volumes)"),
+            ("ttl", "Stop or remove a workspace after a time"),
+            ("schedule", "Commands run inside a workspace on a timer"),
             ("diagnose", "Check this host for what msksd needs"),
             ("policy", "HTTP allow/deny rules and decision log"),
             ("egress", "Network egress: modes, allow lists, decisions"),
@@ -65,6 +71,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Experimental",
         &[
             ("mcp", "MCP servers for the agents"),
+            ("skills", "Agent skills (SKILL.md) in a workspace"),
             ("env", "A sandbox described in msksenv.yaml"),
             ("tui", "Terminal UI (also: run msks with no arguments)"),
         ],

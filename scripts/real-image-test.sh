@@ -74,10 +74,25 @@ cp -r /src/Cargo.toml /src/Cargo.lock /src/crates /src/rust-toolchain.toml "$WOR
 ( cd "$WORK" && cargo build -q -p msksd -p msks )
 BIN=$CARGO_TARGET_DIR/debug
 
+# virtiofsd >= 1.13 from trixie (Debian 12 ships 1.5), as real-vm-test.sh does;
+# after the build because it upgrades libc6. Needed by the share step.
+export PATH="$PATH:/usr/libexec"
+VFS_OK=0
+if ! virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
+  echo 'deb http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/trixie.list
+  printf 'Package: *\nPin: release n=trixie\nPin-Priority: 100\n' >/etc/apt/preferences.d/trixie
+  apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends -t trixie virtiofsd >"$WORK/vfs-apt.log" 2>&1 \
+    || { echo "could not install virtiofsd from trixie:"; tail -n 5 "$WORK/vfs-apt.log" 2>/dev/null; }
+fi
+if virtiofsd --version 2>/dev/null | grep -Eq 'virtiofsd (1\.(1[3-9]|[2-9][0-9])|[2-9])\.'; then
+  VFS_OK=1; echo "virtiofsd: $(virtiofsd --version 2>&1 | head -n1) sha256=$(sha256sum "$(command -v virtiofsd)" | cut -d' ' -f1)"
+fi
+
 step "start msksd and import the image"
 MSKSD_STATE_DIR=$STATE MSKSD_SOCKET=$SOCK MSKSD_HOST= \
 MSKSD_CLOUD_HYPERVISOR=/usr/local/bin/cloud-hypervisor \
 MSKSD_BALLOON=${MSKSD_BALLOON:-true} MSKSD_SHUTDOWN_TIMEOUT_S=60 \
+MSKSD_VIRTIOFSD=$(command -v virtiofsd || echo /usr/libexec/virtiofsd) MSKSD_VIRTIOFSD_SANDBOX=chroot \
 MSKSD_EGRESS_DEFAULT=open MSKSD_EGRESS_ENABLED=true MSKSD_EGRESS_UPLINK=eth0 \
   "$BIN/msksd" serve >"$WORK/msksd.log" 2>&1 &
 DAEMON_PID=$!
@@ -205,7 +220,7 @@ AWK
   SAMP=$!
   echo "swaps before the load: $(sh_ 'cat /proc/swaps' 2>&1 | tr '\n' ';')"
   TH=$(now)
-  sh_ 'cd /tmp/hv && for i in 1 2 3; do (gcc -O2 -c big$i.c -o big$i.o 2>gcc$i.err; echo "gcc$i rc=$?") & done; wait; if [ -f big1.o ] && [ -f big2.o ] && [ -f big3.o ]; then gcc big1.o big2.o big3.o -o hv >link.err 2>&1; echo "link rc=$?"; head -n3 link.err; else echo "link skipped: an object is missing (a compile was killed)"; fi; ls -l hv | awk "{print \"binary \" \$5/1048576 \" MiB\"}"; grep -il "out of memory\|killed\|cc1.*internal" gcc*.err' || echo "memory-hungry load: a step FAILED (OOM?)"
+  sh_ 'cd /tmp/hv && for i in 1 2 3; do (gcc -O2 -c big$i.c -o big$i.o 2>gcc$i.err; echo "gcc$i rc=$?") & done; wait; if [ -f big1.o ] && [ -f big2.o ] && [ -f big3.o ]; then gcc big1.o big2.o big3.o -o hv >link.err 2>&1; echo "link rc=$?"; head -n3 link.err; else echo "link skipped: an object is missing (a compile was killed)"; fi; ls -l hv | awk "{print \"binary \" \$5/1048576 \" MiB\"}"; if grep -il "out of memory\|killed\|cc1.*internal" gcc*.err; then echo "compiler OOM evidence: yes"; else echo "compiler OOM evidence: none"; fi' || echo "memory-hungry load: the ssh call itself failed (agent died? timeout?)"
   kill "$SAMP" 2>/dev/null || true; wait "$SAMP" 2>/dev/null || true
   echo "PERF hungry-load-s=$(elapsed "$(now)" "$TH") (3 parallel gcc -O2 on ${GMEM} MiB guest, 1 vCPU)"
   echo "PERF hungry-min-MemAvailable-MiB=$(awk 'NF>=2 {m=$2; if (min==""||m<min) min=m} END{print int(min/1024)}' "$WORK/hv-mem.log") (of MemTotal $(awk 'NF>=2{print int($1/1024); exit}' "$WORK/hv-mem.log"))"
@@ -243,6 +258,115 @@ if sh_ 'test -x /etc/msks/idle-reclaim' >/dev/null 2>&1 && [ "${REAL_IMAGE_RECLA
   echo "PERF idle-reclaim cache-kB before=$C0 after=$C1; cloud-hypervisor RSS-MiB before=$R0 after=$R1"
   [ "$C1" -lt 40960 ] || fail "idle-reclaim: the page cache is still $C1 kB after 4 minutes idle"
   echo "ok: idle guest gave its page cache back (idle-reclaim)"
+fi
+
+step "share mounted without systemd, owner of the files, login hosts resolve (second workspace)"
+if [ "$VFS_OK" != 1 ]; then echo "SKIPPED (NOT TESTED): no virtiofsd >= 1.13 in this container"; else
+SHARE=$WORK/share; mkdir -p "$SHARE"; echo from-host > "$SHARE/host.txt"
+# A named volume and a skills store (shares under $WORK, like the others).
+export MSKSC_VOLUMES_DIR=$WORK/vols MSKSC_SKILLS_STORE=$WORK/skills-store
+mkdir -p "$MSKSC_VOLUMES_DIR/vol1" "$MSKSC_SKILLS_STORE/demo"; echo from-host-vol > "$MSKSC_VOLUMES_DIR/vol1/host.txt"
+printf -- '---\nname: demo\ndescription: demo\n---\n' > "$MSKSC_SKILLS_STORE/demo/SKILL.md"
+HSHARE=$WORK/hshare; mkdir -p "$HSHARE"; echo from-host-home > "$HSHARE/host.txt"
+msks create sharetest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" \
+  --share "$SHARE:/workspace/share:rw" --share "$HSHARE:/home/work/share:rw" \
+  --volume "vol1:/mnt/vol1" --skills readonly >/dev/null || fail "create with --share, --volume and --skills readonly"
+msks start sharetest | grep -q running || fail "start sharetest"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+sh2() { timeout 60 "$BIN/msks" ssh sharetest -- "$@"; }
+# The seed mounts the share at the end of boot: give it a moment.
+for _ in $(seq 1 60); do sh2 'mountpoint -q /workspace/share' >/dev/null 2>&1 && break; sleep 0.5; done
+sh2 'mountpoint -q /workspace/share' || { tail -n 20 "$WORK/console.log" >&2 || true; fail "the share is not mounted at /workspace/share (no systemd: seed per-boot mounter)"; }
+[ "$(sh2 'cat /workspace/share/host.txt')" = from-host ] || fail "the share does not show the host file"
+sh2 'echo from-guest > /workspace/share/guest.txt && mkdir /workspace/share/d && sync' || fail "the share is not writable"
+[ "$(cat "$SHARE/guest.txt" 2>/dev/null)" = from-guest ] || fail "a file written in the guest did not reach the host"
+want=$(stat -c %u "$SHARE"); got=$(stat -c %u "$SHARE/guest.txt" "$SHARE/d" | sort -u | tr '\n' ' ')
+echo "share: guest-written files have host uid [$got], the shared directory's owner is $want"
+[ "$got" = "$want " ] || fail "files created in the guest have the wrong owner on the host: [$got] != $want"
+echo "share OK"
+# A share under /home (same path rule as sbx) must mount after the msks-home volume,
+# and must still be there after the workspace restarts.
+home_share_ok() { [ "$(sh2 'cat /home/work/share/host.txt')" = from-host-home ] && sh2 'mountpoint -q /home/work/share && mountpoint -q /home'; }
+for _ in $(seq 1 60); do home_share_ok >/dev/null 2>&1 && break; sleep 0.5; done
+home_share_ok || { tail -n 20 "$WORK/console.log" >&2 || true; fail "the share under /home is not mounted (or /home is not the msks-home volume)"; }
+sh2 'echo home-guest > /home/work/share/g.txt && sync' || fail "the share under /home is not writable"
+[ "$(cat "$HSHARE/g.txt" 2>/dev/null)" = home-guest ] || fail "a file written under /home did not reach the host"
+echo "ok: share under /home mounted over the home volume"
+msks stop sharetest >/dev/null || fail "stop sharetest"
+msks start sharetest | grep -q running || fail "restart sharetest"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 60); do home_share_ok >/dev/null 2>&1 && break; sleep 0.5; done
+home_share_ok || fail "after a restart the share under /home is gone"
+[ "$(sh2 'cat /workspace/share/host.txt')" = from-host ] || fail "after a restart the other share is gone"
+echo "ok: both shares survive a restart (including the one under /home)"
+# Named volume: written from the guest, lands in the host directory; survives the restart.
+[ "$(sh2 'cat /mnt/vol1/host.txt')" = from-host-vol ] || fail "the named volume does not show the host file"
+sh2 'echo vol-guest > /mnt/vol1/g.txt && sync' || fail "the named volume is not writable"
+[ "$(cat "$MSKSC_VOLUMES_DIR/vol1/g.txt" 2>/dev/null)" = vol-guest ] || fail "a file written to the volume did not reach the host"
+echo "ok: named volume mounted and writable"
+# Skills store mounted read-only on the agent's directory (claude, user root). /root is 0700,
+# so these checks must run as root, not as the default user msks.
+shr() { timeout 60 "$BIN/msks" ssh sharetest -l root -- "$@"; }
+for _ in $(seq 1 30); do shr 'mountpoint -q /root/.claude/skills' >/dev/null 2>&1 && break; sleep 0.5; done
+shr 'mountpoint -q /root/.claude/skills' || { shr 'cat /etc/msks/mounts.list; mount | grep -E "virtiofs|skills"; ls -la /root /root/.claude 2>&1' >&2 || true; fail "the skills store is not mounted at /root/.claude/skills"; }
+shr 'test -f /root/.claude/skills/demo/SKILL.md' || { shr 'ls -la /root/.claude/skills' >&2 || true; fail "the skills store is mounted but demo/SKILL.md is not visible"; }
+if shr 'touch /root/.claude/skills/x 2>/dev/null'; then fail "the skills mount is writable (expected read-only)"; fi
+echo "ok: skills store mounted read-only"
+# TTL: the daemon stops the workspace when it expires (its loop checks every 15 s).
+msks ttl set sharetest 2s >/dev/null || fail "ttl set"
+for _ in $(seq 1 60); do msks info sharetest | grep -Eq '"status": *"stopped"' && break; sleep 1; done
+msks info sharetest | grep -Eq '"status": *"stopped"' || fail "the TTL did not stop sharetest"
+echo "ok: ttl stopped the workspace"
+msks start sharetest | grep -q running || fail "start sharetest after the ttl"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+# Schedule: run-now through the guest agent.
+msks schedule add sharetest --every 1h -- 'echo sched-ok' >/dev/null || fail "schedule add"
+msks schedule run sharetest 1 | grep -q sched-ok || fail "schedule run did not return the command's output"
+echo "ok: schedule run"
+# Kit: setup line and env applied at create (boots once, runs the guest script as root, stops).
+export MSKSC_KITS_DIR=$WORK/kits; mkdir -p "$MSKSC_KITS_DIR"
+printf 'name: smoke\nsetup: ["echo kit-ok > /etc/kit-marker"]\nenv: {KIT_VAR: hello}\nallow: [example.org]\n' > "$WORK/smoke-kit.yaml"
+msks kit add "$WORK/smoke-kit.yaml" >/dev/null || fail "kit add"
+msks create kittest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" --kit smoke >/dev/null || fail "create --kit"
+msks start kittest | grep -q running || fail "start kittest"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+[ "$(timeout 30 "$BIN/msks" ssh kittest -- 'cat /etc/kit-marker')" = kit-ok ] || fail "the kit's setup did not run in the guest"
+[ "$(timeout 30 "$BIN/msks" ssh kittest -- 'echo $KIT_VAR')" = hello ] || fail "the kit's env is not in login shells"
+msks egress show kittest | grep -q example.org || fail "the kit's host is not in the allow-list"
+msks stop kittest >/dev/null; msks rm kittest >/dev/null
+echo "ok: kit applied (setup, env, allow-list)"
+# Kit with packages (apk through the closed network: the kit's own preset opens the mirror).
+printf 'name: pkgs\npackages: [tree]\npresets: [packages]\n' > "$WORK/pkgs-kit.yaml"
+msks kit add "$WORK/pkgs-kit.yaml" >/dev/null || fail "kit add pkgs"
+msks create kittest2 --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" --kit pkgs >/dev/null || { "$BIN/msks" create kittest2 --kit pkgs >&2 || true; fail "create --kit with packages (apk add tree failed in the guest?)"; }
+msks start kittest2 | grep -q running || fail "start kittest2"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest2 -l root -- true >/dev/null 2>&1 && break; sleep 0.2; done
+timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'command -v tree' >/dev/null || fail "the kit's package (tree) is not installed"
+echo "ok: kit packages installed"
+# skills load / unload over the agent (store from MSKSC_SKILLS_STORE; this workspace has no ro mount).
+"$BIN/msks" skills load kittest2 demo >/dev/null || fail "skills load"
+timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'test -f /root/.claude/skills/demo/SKILL.md' || { timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'cat /etc/msks/agent; ls -la /root/.claude/skills' >&2 || true; fail "skills load did not put demo/SKILL.md where the agent reads it"; }
+"$BIN/msks" skills unload kittest2 demo >/dev/null || fail "skills unload"
+if timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'test -e /root/.claude/skills/demo'; then fail "skills unload left demo behind"; fi
+echo "ok: skills load/unload"
+# A schedule runs by itself (every 1m: the CLI's floor; the daemon checks every 15 s).
+msks schedule add kittest2 --every 1m -- 'date +%s >> /tmp/sched-ticks' >/dev/null || fail "schedule add --every"
+for _ in $(seq 1 160); do msks schedule ls kittest2 | grep -Eq '"last_status": *"ok"' && break; sleep 1; done
+msks schedule ls kittest2 | grep -Eq '"last_status": *"ok"' || { msks schedule ls kittest2 >&2 || true; fail "the schedule never ran by itself (last_status is not ok)"; }
+[ "$(timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'wc -l < /tmp/sched-ticks')" -ge 1 ] || fail "the scheduled command left no trace in the guest"
+echo "ok: schedule ran on its own"
+msks stop kittest2 >/dev/null; msks rm kittest2 >/dev/null
+# A closed workspace (static + the balanced preset) must resolve every login host.
+"$BIN/msks" policy preset balanced -w sharetest >/dev/null 2>&1 || fail "policy preset balanced"
+msks egress mode sharetest static >/dev/null || fail "egress mode static"
+sleep 2
+bad=0
+for h in api.anthropic.com platform.claude.com claude.ai console.anthropic.com auth.openai.com chatgpt.com api.openai.com accounts.google.com oauth2.googleapis.com cloudcode-pa.googleapis.com api.individual.githubcopilot.com opencode.ai models.dev github.com; do
+  if sh2 "getent hosts $h >/dev/null 2>&1 || nslookup $h 2>&1 | tail -n +3 | grep -q '^Address'"; then echo "resolves: $h"; else echo "DOES NOT RESOLVE: $h"; bad=1; fi
+done
+sh2 'getent hosts example.org >/dev/null 2>&1 || nslookup example.org 2>&1 | tail -n +3 | grep -q "^Address"' && { echo "example.org resolved in a closed workspace"; bad=1; } || echo "closed: example.org does not resolve (expected)"
+msks stop sharetest >/dev/null; msks rm sharetest >/dev/null
+[ "$bad" = 0 ] || fail "login hosts do not resolve under balanced (or the closed workspace leaks)"
 fi
 
 step "template: mark the root disk, stop, save as a template (NOT yet run on KVM)"

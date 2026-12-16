@@ -25,6 +25,9 @@ pub fn login_user(explicit: Option<&str>, row: &serde_json::Value) -> Option<Str
         .map(str::to_string)
 }
 
+/// Sees the guest's output as it goes by (`msks login` reads the screen).
+pub static TAP: std::sync::Mutex<Option<Box<dyn FnMut(&[u8]) + Send>>> = std::sync::Mutex::new(None);
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Opts {
     pub user: Option<String>,
@@ -244,6 +247,9 @@ async fn drive(c: &Client, workspace: &str, exec: Exec, forward_io: bool, resize
                     while let Some(f) = Frame::decode(&mut buf).map_err(|e| anyhow::anyhow!("{e}"))? {
                         match f.kind {
                             Kind::Stdout if forward_io => {
+                                if let Some(t) = TAP.lock().unwrap().as_mut() {
+                                    t(&f.payload);
+                                }
                                 out.write_all(&f.payload).await?;
                                 out.flush().await?;
                             }

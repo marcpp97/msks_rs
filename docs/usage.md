@@ -60,6 +60,32 @@ msks tui                        # terminal UI
 msks                            # full-screen view (TUI); same as `msks tui`
 ```
 
+### The full-screen view
+
+`msks` with no arguments (a terminal; piped it prints the help). Left: one
+card per sandbox with state, CPU/RAM/disk gauges (green below 60 %, yellow
+below 85 %, red above) and coloured buttons (stop yellow, start green,
+exec blue, remove red). Right: a panel with tabs, `1`–`6` or `←/→`:
+
+| Tab | What it shows |
+|---|---|
+| Resources (`1`) | CPU, RAM and disk charts over the last 5/15/30/60 min (`w` changes the window), with now/avg/peak. The daemon samples every 5 s and keeps an hour, so the charts are there when you open the view. |
+| Processes (`2`) | Top processes inside the guest (CPU %, RSS), `s` sorts by CPU or memory, `r` refreshes. Read over the guest agent. |
+| Disk (`3`) | What the workspace takes on your disk (root overlay, home volume, shared base image, snapshot), the guest's filesystems and its largest directories (`du`, two levels); `r` rescans. |
+| Net Log, Net Rules, Folders (`4`–`6`) | As before. |
+
+`o` opens the host overview: CPU, RAM and disk of the machine against what
+the sandboxes use, host charts, and every sandbox ranked by CPU, RAM or disk
+(`Tab` or `c`/`m`/`d` change the order, `Enter` opens one). The mouse works on
+cards, buttons and tabs. `NO_COLOR` turns colours off (buttons turn to
+reverse video); the 256-colour palette falls back to 16 colours when `TERM`
+does not say 256 or truecolor. Needs 40×10; cards get a bar per metric from
+32 rows.
+
+Daemon side (not part of the original API): `GET /api/v1/stats/history[?id=]`
+(host and per-workspace samples, `MSKSD_STATS_TICK_MS`),
+`GET /api/v1/workspaces/{id}/usage/procs` and `…/usage/disk`.
+
 Run `msks --help` and `msks <command> --help` for every flag.
 
 ### Output: tables, or JSON with `--json`
@@ -105,6 +131,37 @@ Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code ac
 - The `/ssh-key` endpoint and the key given to `create` remain for API
   compatibility; the client does not use them to enter a workspace.
 
+### Agent skills
+
+`msks skills` follows `sbx skills`: one **store on the host** (`~/.local/state/msks/agent-skills`, `MSKSC_SKILLS_STORE` overrides), shared by all workspaces.
+- `add REPOSITORY [-s NAME]… [-f]`: skills from a git repository (`owner/repo` or an https/ssh URL; needs `git` on the host) or from a local directory; every `SKILL.md` directory found (depth ≤ 4) unless `-s`. Replacing asks, or `-f`. The origin is remembered for `update`.
+- `import [--dry-run] [-f] [-v]`: from `~/.agents/skills`, `~/.claude/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, `~/.cursor/skills`, `~/.factory/skills` (first copy wins; dot names and links inside a skill are skipped).
+- `ls` (`-q`, `--json`), `rm SKILL… [-f]`, `update [SKILL…]` (replaces the stored copy, local edits included).
+- `load WORKSPACE [SKILL…] [--agent NAME]` / `unload`: copy skills from the store into a running workspace, over the guest agent, under the user the agent runs as (`root`; `MSKSC_AGENT_USER=msks`). **Difference with sbx:** sbx mounts the store read-only over the agent's directory; msks copies, so run `load` again after an update.
+Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (both as measured in an sbx sandbox), opencode `~/.config/opencode/skills`, copilot `~/.copilot/skills` (all four measured in sbx), gemini `~/.gemini/skills` (sbx has no gemini; not verified). `msks create|run --skills off|readonly|readwrite` mounts the host store (virtiofs) on that directory of the workspace instead (default off; `create --agent` picks the agent, claude by default); with `readonly`, `skills load` cannot write there.
+
+## Named volumes
+
+`msks volume create|ls|inspect|rm` manage directories in `~/.local/state/msks/volumes/<name>` (`MSKSC_VOLUMES_DIR`). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
+
+## TTL and scheduled commands
+
+- `msks ttl set WS 8h [--rm]`: after the time the daemon stops the workspace (`--rm`: removes it and its disks). `msks ttl ls`, `msks ttl rm WS`; `msks create|run --ttl 8h` sets it at creation. The clock starts when you set it, not at the last use.
+- `msks schedule add WS (--every 30m | --at 03:00) [-u USER] -- COMMAND…`: the daemon runs the line (`sh -lc`) inside the workspace over the guest agent, every interval (at least 1 minute) or daily at a local time. A workspace that is not running skips that run. `schedule ls [WS]` shows the last status, `schedule run WS ID` runs one now and prints its output, `schedule rm WS ID` removes it. The daemon checks every 15 s (`MSKSD_LIFECYCLE_TICK_MS`) and keeps the last 2000 bytes of output.
+- Both live in the daemon's database (two own tables) and go with the workspace when it is removed.
+
+## Kits
+
+A kit is a YAML recipe in `~/.config/msks/kits/<name>.yaml` (`MSKSC_KITS_DIR`): `name`, `description`, `image`, `cpus`, `mem_mib`, `packages` (installed once as root with apk, apt-get or dnf), `setup` (shell lines, once, as root), `env` (exported in login shells through `/etc/profile.d/msks-kit.sh`), `allow` (hosts added to the egress allow-list), `presets` (egress presets added too), `volumes` (`NAME:/guest/path[:ro|rw]`), `skills` (off, readonly, readwrite) and `ttl`. Unknown keys are refused.
+
+`msks kit add FILE|DIR [-f]`, `kit ls`, `kit inspect NAME`, `kit rm NAME…`. `msks create|run --kit NAME` (repeatable) applies the kit when the workspace is **created**: later kits win for single values, lists add up, flags on the command line beat the kit. A kit with `packages`, `setup` or `env` makes `create` boot the workspace once, run that script (marked done in the guest) and stop it again. `kit add` and `create` print the hosts a kit opens; the network stays closed otherwise.
+
+## Login once (Claude)
+
+`msks login` runs `claude setup-token` in a throwaway workspace, opens the link in the host browser (`xdg-open`; `--no-browser` only prints it), asks for the code on the same terminal and stores the token on the host (`~/.config/msks/login/claude.json`, 0600; `MSKSC_LOGIN_DIR` moves it). `msks login --token -` stores one you already have; `--status` shows it; `msks logout` forgets it. `CLAUDE_CODE_OAUTH_TOKEN` in the host environment wins.
+
+`msks run claude` and `msks agent` mint a placeholder for the token (destination `api.anthropic.com`), so the VM never holds the real one, and seed `~/.claude.json` in the guest (onboarding done, directory trusted, bypass notice accepted, theme and a few cosmetic settings copied from the host's file; never the account or projects). Needs `jq` in the image (the `dev` image has it).
+
 ## Which paths the daemon opens (and which the client does)
 
 The daemon runs as its own account (`msksd`), which usually cannot enter your home
@@ -115,7 +172,7 @@ directory. So:
 | `msks image import <file>` | the **client** streams it (`POST /api/v1/images/upload`); works from any folder. A URL is fetched by the daemon. An old daemon without the route gets the path instead. |
 | `msks home/root import`, `export` | the client streams the body (as in the original) |
 | `msks workspace export/import` (bundles) | the client |
-| `msks run` | mounts the current directory at the same guest path; if that is reserved (`/home…`, `/proc`, `/sys`, `/dev`, `/run`) it mounts at `/workspace/<name>`, says so, and starts the shell there. `--share` with a reserved guest path fails with a suggested `/workspace/<name>` |
+| `msks run` | mounts the current directory at the same guest path; also under `/home` (like sbx; the mounter runs after the `msks-home` volume is mounted). Only `/home` itself and the guest user's home (`/home/msks`) are taken, and `/proc`, `/sys`, `/dev`, `/run` and below; for those it mounts at `/workspace/<name>`, says so, and starts the shell there. `--share` with a reserved guest path fails with a suggested `/workspace/<name>` |
 | `create --kernel/--rootfs <path>` | the **daemon**: the path must be readable by `msksd` (prefer `--image`) |
 | `--share host:guest` | virtiofsd runs as the workspace owner, so your own permissions apply. The daemon (user `msksd`) also resolves and checks the path *as you*, through the setuid `virtiofsd-as --realpath` helper, so shares under a 0700 home work. Needs the helper from `msksd setup` (re-run setup after upgrading) |
 | host-share paths | no configuration: any directory *you* can open may be shared (it is resolved and checked as you). Refused always: `/`, `/proc`, `/sys`, `/dev`, `/run/msks`, `/var/lib/msksd`, `/etc/msks`, the daemon's state dir, and any directory containing one of them. An administrator can restrict shares to some trees with `MSKSD_MOUNT_HOST_ROOTS` (JSON list); unset means no restriction |

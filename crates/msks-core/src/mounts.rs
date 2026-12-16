@@ -13,7 +13,9 @@ pub const MODE_RW: &str = "rw";
 pub const HOST_TAG_PREFIX: &str = "hs-";
 const HOST_TAG_HEX: usize = 8;
 const FORBIDDEN_GUEST_ROOTS: [&str; 4] = ["/proc", "/sys", "/dev", "/run"];
-const HOME_GUEST_ROOT: &str = "/home";
+/// Exact guest paths a mount may not take: `/home` (the home volume) and the
+/// default user's `$HOME` (made by the seed). Anything below them is fine.
+pub const HOME_GUEST_EXACT: [&str; 2] = ["/home", "/home/msks"];
 const UNIT_NAME_MAX: usize = 255;
 pub const PER_BOOT_DIR: &str = "/var/lib/cloud/scripts/per-boot";
 pub const PER_BOOT_INSTALLER: &str = "/var/lib/cloud/scripts/per-boot/50-msks-mounts";
@@ -257,14 +259,15 @@ fn check_guest_path(m: &MountSpec) -> Res<()> {
             "guest path {g:?} escapes to a unit name longer than {UNIT_NAME_MAX} bytes"
         ));
     }
-    let mut roots: Vec<(String, String)> = FORBIDDEN_GUEST_ROOTS
+    let roots: Vec<(String, String)> = FORBIDDEN_GUEST_ROOTS
         .iter()
         .map(|r| (r.to_string(), format!("at or under {r}")))
         .collect();
-    roots.push((
-        HOME_GUEST_ROOT.into(),
-        format!("at or under {HOME_GUEST_ROOT}; /home is the home volume"),
-    ));
+    if let Some(h) = HOME_GUEST_EXACT.iter().find(|h| parts == components(h)) {
+        return Err(format!(
+            "guest path {g:?} is {h}, which the guest reserves (the home volume / the user's home); mount a directory below it"
+        ));
+    }
     for (root, why) in roots {
         let base = components(&root);
         if parts.len() >= base.len() && parts[..base.len()] == base[..] {
@@ -397,6 +400,24 @@ pub fn per_boot_installer() -> String {
         .to_string()
 }
 
+/// Per-boot mounter for guests without systemd (the Alpine images): reads
+/// `/etc/msks/mounts.list` (`tag<TAB>mode<TAB>guest path`) and mounts each
+/// virtiofs share that is not mounted yet.
+pub fn plain_mount_script() -> String {
+    "#!/bin/sh\n\
+     # msks: mount the workspace's host shares (guests without systemd).\n\
+     [ -r /etc/msks/mounts.list ] || exit 0\n\
+     while IFS='\t' read -r tag mode guest; do\n\
+     \x20 [ -n \"$tag\" ] || continue\n\
+     \x20 mountpoint -q \"$guest\" 2>/dev/null && continue\n\
+     \x20 mkdir -p \"$guest\"\n\
+     \x20 o=rw; [ \"$mode\" = ro ] && o=ro\n\
+     \x20 mount -t virtiofs -o \"$o\" \"$tag\" \"$guest\" \\\n\
+     \x20   || echo \"msks: could not mount the share $tag at $guest (virtiofs missing in the kernel?)\" >&2\n\
+     done < /etc/msks/mounts.list\n"
+        .to_string()
+}
+
 /// The seed script's mounts half. The empty set is a real payload:
 /// the prune-only block removes the last mount's units.
 pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
@@ -417,6 +438,10 @@ pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
             )
         })
         .collect();
+    let list: String = mounts
+        .iter()
+        .map(|m| format!("{}\t{}\t{}\n", mount_tag(m), m.mode, m.guest))
+        .collect();
     format!(
         "if command -v systemctl >/dev/null 2>&1; then\n\
          install -d -m 0755 /etc/msks /etc/msks/mount-units {PER_BOOT_DIR}\n\
@@ -434,9 +459,17 @@ pub fn mounts_seed_block(mounts: &[MountSpec]) -> String {
          chmod 0755 '{PER_BOOT_INSTALLER}'\n\
          sh '{PER_BOOT_INSTALLER}'\n\
          else\n\
-         echo 'msks: host-share mounts need systemd; this guest mounts none of them' >&2\n\
+         install -d -m 0755 /etc/msks {PER_BOOT_DIR}\n\
+         cat > /etc/msks/mounts.list <<'MSEOF'\n\
+         {list}MSEOF\n\
+         cat > '{PER_BOOT_INSTALLER}' <<'MSEOF'\n\
+         {plain}MSEOF\n\
+         chmod 0755 '{PER_BOOT_INSTALLER}'\n\
+         sh '{PER_BOOT_INSTALLER}'\n\
          fi\n",
-        installer = per_boot_installer()
+        installer = per_boot_installer(),
+        list = list,
+        plain = plain_mount_script()
     )
 }
 
@@ -622,10 +655,13 @@ mod tests {
 
     #[test]
     fn guest_rules() {
-        for bad in ["rel", "/", "/proc/x", "/home", "/home/a", "/run", "/a/../b"] {
+        for bad in ["rel", "/", "/proc/x", "/home", "/home/msks", "/run", "/a/../b"] {
             assert!(validate_mounts(&[m("/srv/a", bad, "rw")]).is_err(), "{bad}");
         }
         assert!(validate_mounts(&[m("/srv/a", "/proc2", "rw")]).is_ok());
+        for ok in ["/home/marc/proj", "/home/a", "/home/msks/proj", "/homework"] {
+            assert!(validate_mounts(&[m("/srv/a", ok, "rw")]).is_ok(), "{ok}");
+        }
         assert!(validate_mounts(&[m("/srv/a", "/mnt/p\u{e9}", "rw")]).is_err());
     }
 
@@ -683,6 +719,12 @@ mod tests {
         assert!(one.contains("install -d -m 0755 '/mnt/a'"));
         assert!(one.contains("What=hs-"));
         assert!(one.contains("${u##*/}"));
+        // No systemd: the list and the plain mounter, not a refusal.
+        assert!(one.contains("cat > /etc/msks/mounts.list <<'MSEOF'\nhs-"));
+        assert!(one.contains("\t/mnt/a\nMSEOF\n"));
+        assert!(one.contains("mount -t virtiofs"));
+        assert!(!one.contains("need systemd"));
+        assert!(empty.contains("cat > /etc/msks/mounts.list <<'MSEOF'\nMSEOF\n"));
     }
 
     #[test]

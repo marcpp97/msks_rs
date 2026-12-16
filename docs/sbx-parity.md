@@ -34,11 +34,12 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `--cpus` / `--memory` | `--cpus` / `--mem-mib` | hecho (MiB, no `8g`) |
 | `-e/--env`, `--env-file` | en `run` y `exec` | hecho |
 | `tui` | `msks tui` | hecho |
-| TUI sin argumentos | `msks` (TUI propia: tarjetas, log de red, reglas, carpetas) | hecho; sin comprobar contra el sbx real |
+| TUI sin argumentos | `msks` (TUI propia: tarjetas con medidores, gráficas de CPU/RAM/disco, procesos, disco, vista del host, log de red, reglas, carpetas) | hecho; sin comprobar contra el sbx real |
 | `completion` | `msks completion bash\|zsh\|fish` | hecho |
 | `daemon` (sandboxd) | `msksd` como servicio systemd (`msksd setup`) | hecho |
 | `setup` / `version` / `settings` | `msksd setup`, `msks --version`, `~/.config/msks` | hecho |
-| `mcp`, `skills`, `kit`, `env` (experimentales) | — | diferido |
+| `mcp`, `env` (experimentales) | `msks mcp`, `msks env` | hecho (ver abajo) |
+| `skills` | `msks skills` (store, git, import, update; entrega por copia) | hecho |
 | `login/logout`, `--cloud`, `attach`, `move`, `schedule`, `ttl` | — | fuera: nube de Docker y cuenta |
 | `--page-size` | `kernel-16k` | fuera (Asahi) |
 
@@ -68,14 +69,17 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | Agentes `cursor`, `kiro`, `droid`, `devin` en `run`/`agent` | instalador del proveedor (`curl … \| sh`) bajo demanda, como Node para codex; URLs sin verificar contra los instaladores reales | ◐ (F1b) |
 | Agente `docker-agent` | — | ⏳ (binario de Docker, sin canal de instalación abierto verificado) |
 | Herramientas del host bajo demanda (no existe en `sbx`) | `msks host-tool allow/deny/ls/rm/log/shim` (ver `docs/host-tools.md`) | ✔ (F3, extensión) |
-| `ttl`, `move`, `schedule`, `volume`, `login`, `setup ssh` | — | ✘ nube de Docker o sin ssh: no aplica |
+| `move`, `login`, `setup ssh` | — | ✘ nube de Docker o sin ssh: no aplica |
 | `env create/exec/plan/rm/run` + `sbxenv.yaml` | `msks env …` + `msksenv.yaml` (nombre, agente, imagen, cpus, mem_mib, env, ports, setup) | ✔ |
 | `mcp add/ls/rm/status` | `msks mcp add/ls/rm/status`: lista local; al abrir un agente se registra con su CLI (claude `mcp add-json`, codex `mcp add`, gemini `mcp add`); sin `mcp auth` | ◐ (sin probar con los agentes reales) |
 | `tui` | `msks tui` | ✔ |
 | `completion`, `version`, `setup` | `msks completion`, `--version`, `msksd setup` | ✔ |
-| `volume create/inspect/ls/rm` | cada workspace tiene su `home` persistente; `msks home export/import` | ◐ |
-| `attach`, `login`, `logout`, `move`, `schedule`, `ttl`, `--cloud` | — | ✘ nube de Docker |
-| `kit`, `skills` | — | ⏳ |
+| `volume create/inspect/ls/rm` | `msks volume create/inspect/ls/rm` + `create|run --volume NAME:/guest[:ro|rw]`: directorio del host (`~/.local/state/msks/volumes/<nombre>`) por virtiofs; sin cuota; el `home` de cada workspace sigue siendo aparte | ◐ (lógica probada; el montaje real, no) |
+| `attach`, `login`, `logout`, `move`, `--cloud` | — | ✘ nube de Docker |
+| `ttl`, `schedule` | `msks ttl set/ls/rm`, `create|run --ttl`; `msks schedule add/ls/rm/run` (el demonio ejecuta por el agente del guest) | hecho (probado con fake-ch; sin VM real) |
+| `kit` | `msks kit add/ls/inspect/rm` + `create|run --kit` (formato YAML propio, ver docs/usage.md) | hecho (probado con fake-ch; el guest real, no) |
+| `skills add/import/ls/rm/update` | igual (store global en el host; `add` acepta además un directorio local) | igual |
+| `skills` en el sandbox (ro, vivo) | `create|run --skills off|readonly|readwrite`: share virtiofs del store sobre el directorio del agente (por defecto off); `skills load/unload` copian | igual (sin probar en VM) |
 | `ssh remove` | `msks ssh` no deja claves ni known_hosts | ✘ |
 
 ## Qué se parece y qué no por dentro
@@ -120,8 +124,9 @@ Igual / mejor / peor / falta. Sin `sbx` aquí: el coordinador lo contrasta.
 | version | `msks --version` / `-V` (no hay verbo `version`) | igual (otra forma) |
 | setup | `msksd setup` (no `msks setup`) | peor (otro binario, necesita root) |
 | move | `msks workspace export/import` entre instalaciones | peor (otro verbo) |
-| volume | `msks home/root export/import`; sin volúmenes con nombre | falta |
-| ttl, schedule, kit, skills, login, logout, `--cloud` | — | falta (nube de Docker o diferido) |
+| volume | `msks volume` (directorio compartido, sin cuota) | igual salvo cuota (sin probar en VM) |
+| kit | `msks kit` (formato propio; el de sbx no se ha medido) | distinto |
+| login, logout, `--cloud` | — | falta (nube de Docker) |
 
 Restos del help limpiados: `ssh` ya no dice «arguments go to ssh»; `stop` y `reset`
 tienen descripción; `gui-shortcut` y la GUI se han eliminado.
@@ -138,11 +143,4 @@ Un test (`help::tests`) exige que la tabla del help y los subcomandos reales
 coincidan, que no queden «claude», «rsync» ni «gui-shortcut» en la ayuda
 principal y que los nombres de sbx existan.
 
-Coste estimado de lo que falta (sin ver el `sbx` real; estimación, no medida):
-- `skills` (instalar «skills» de agente en un workspace): bajo, ~150 líneas (copiar
-  carpetas con `SKILL.md` al directorio de skills del agente, por el agente del guest).
-- `kit` (paquetes componibles: imagen + paquetes + env + política): medio, ~300
-  líneas sobre `msks env`/`msksenv.yaml` y `policy preset`; hay que decidir el formato.
-- `volume` con nombre, `ttl`, `schedule`: medio cada uno (disco extra por virtio-blk,
-  caducidad en el demonio, tareas en el demonio); no empezados.
-Dime cuáles quieres y en qué orden.
+Hecho el 15/12: `skills` por montaje ro, `volume`, `ttl`, `schedule` y `kit` (ver arriba). Sigue fuera lo de la nube de Docker (`login`, `--cloud`, `move`, `attach`).

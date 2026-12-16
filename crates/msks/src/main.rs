@@ -18,6 +18,11 @@ mod sbx;
 mod secret;
 mod session;
 mod settings;
+mod skills;
+mod kit;
+mod login;
+mod timers;
+mod volume;
 mod sshsessions;
 mod tabular;
 mod tui;
@@ -326,6 +331,19 @@ enum Cmd {
         /// /run/sandbox/source and cloned into ~/workspace (sbx --clone).
         #[arg(long)]
         clone: bool,
+        /// Mount the host skills store on the agent's skills directory:
+        /// off (default), readonly or readwrite (sbx run --skills).
+        #[arg(long, default_value = "off")]
+        skills: String,
+        /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
+        #[arg(long = "volume")]
+        volumes: Vec<String>,
+        /// Stop the workspace after this long (e.g. 8h); see `msks ttl`.
+        #[arg(long)]
+        ttl: Option<String>,
+        /// Apply a kit (see `msks kit`) when the workspace is created; repeatable.
+        #[arg(long = "kit")]
+        kits: Vec<String>,
         /// Start the workspace and print its name without opening a session.
         #[arg(short, long)]
         detach: bool,
@@ -345,6 +363,28 @@ enum Cmd {
     /// MCP servers for the agents (sbx mcp): add, ls, rm, status.
     #[command(subcommand)]
     Mcp(mcp::McpCmd),
+    /// Reusable workspace recipes (sbx kit): add, ls, inspect, rm; apply with create|run --kit.
+    #[command(subcommand)]
+    Kit(kit::KitCmd),
+    /// Log in once for all workspaces; the token stays on the host.
+    Login(login::LoginArgs),
+    /// Forget the stored login.
+    Logout {
+        /// Agent to forget the login of.
+        agent: Option<String>,
+    },
+    /// Stop or remove a workspace after a time (ttl set|ls|rm).
+    #[command(subcommand)]
+    Ttl(timers::TtlCmd),
+    /// Commands the daemon runs inside a workspace on a timer (schedule add|ls|rm|run).
+    #[command(subcommand)]
+    Schedule(timers::ScheduleCmd),
+    /// Named volumes shared into workspaces (sbx volume): create, ls, inspect, rm.
+    #[command(subcommand)]
+    Volume(volume::VolumeCmd),
+    /// Agent skills (sbx skills): a host store (add, import, ls, rm, update) and load/unload into a workspace.
+    #[command(subcommand)]
+    Skills(skills::SkillsCmd),
     /// A sandbox described in `msksenv.yaml` (sbx env): plan, create, run, exec, rm.
     Env {
         /// The file (default: `msksenv.yaml` here or in a parent directory).
@@ -461,6 +501,22 @@ enum Cmd {
         /// A host share, HOST_PATH:GUEST_PATH[:ro|rw]; repeatable.
         #[arg(long = "share")]
         shares: Vec<String>,
+        /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
+        #[arg(long = "volume")]
+        volumes: Vec<String>,
+        /// Stop the workspace after this long (e.g. 8h); see `msks ttl`.
+        #[arg(long)]
+        ttl: Option<String>,
+        /// Apply a kit (see `msks kit`); repeatable. Flags here beat the kit.
+        #[arg(long = "kit")]
+        kits: Vec<String>,
+        /// Mount the host skills store on the agent's skills directory:
+        /// off (default), readonly or readwrite (sbx create --skills).
+        #[arg(long, default_value = "off")]
+        skills: String,
+        /// Agent whose skills directory --skills mounts (default: claude).
+        #[arg(long, default_value = "claude")]
+        agent: String,
     },
     /// Share a host path into a workspace (applies at the next start).
     Mount {
@@ -656,7 +712,7 @@ fn log_news<'a>(seen: &str, now: &'a str) -> &'a str {
     }
 }
 
-async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<Value> {
+pub(crate) async fn call(c: &Client, m: Method, path: &str, body: Option<Value>) -> Result<Value> {
     let path = &match OWNER.get() {
         Some(o) => {
             let sep = if path.contains('?') { '&' } else { '?' };
@@ -874,7 +930,7 @@ fn expand_home(p: &str) -> String {
 }
 
 /// `HOST_PATH:GUEST_PATH[:ro|rw]` as a mounts entry.
-fn mount_spec(spec: &str) -> Result<Value> {
+pub(crate) fn mount_spec(spec: &str) -> Result<Value> {
     let parts: Vec<&str> = spec.split(':').collect();
     let (host, guest, mode) = match parts.as_slice() {
         [h, g] => (*h, *g, None),
@@ -883,9 +939,9 @@ fn mount_spec(spec: &str) -> Result<Value> {
     };
     if let Some(r) = sbx::reserved_guest_root(guest) {
         anyhow::bail!(
-            "guest path {guest:?} sits at or under {r}, which the guest reserves{}; use another path, e.g. {}:{}",
-            if r == "/home" {
-                " (/home is the home volume)"
+            "guest path {guest:?} is or sits under {r}, which the guest reserves{}; use another path, e.g. {}:{}",
+            if r.starts_with("/home") {
+                " (the home volume / the user's home; a directory below it is fine)"
             } else {
                 ""
             },
@@ -1155,6 +1211,9 @@ async fn run(mut cli: Cli) -> Result<()> {
     if let Cmd::Secret(sc) = cli.cmd {
         return secret::run(&c, sc).await;
     }
+    if let Cmd::Login(a) = cli.cmd {
+        return login::run_login(&c, a).await;
+    }
     if let Cmd::Egress(ec) = cli.cmd {
         return egress::run(&c, ec).await;
     }
@@ -1197,6 +1256,25 @@ async fn run(mut cli: Cli) -> Result<()> {
         && let Cmd::Mcp(mc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
         return mcp::run(mc, as_json());
+    }
+    if let Cmd::Skills(sc) = &cli.cmd
+        && !matches!(sc, skills::SkillsCmd::Load { .. } | skills::SkillsCmd::Unload { .. })
+        && let Cmd::Skills(sc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return skills::run_host(sc, as_json());
+    }
+    if let Cmd::Logout { .. } = &cli.cmd {
+        return login::run_logout();
+    }
+    if let Cmd::Kit(_) = &cli.cmd
+        && let Cmd::Kit(kc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return kit::run_host(kc, as_json());
+    }
+    if let Cmd::Volume(_) = &cli.cmd
+        && let Cmd::Volume(vc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
+    {
+        return volume::run(vc, as_json()).await;
     }
     if let Cmd::Env { .. } = &cli.cmd
         && let Cmd::Env { file, cmd } = std::mem::replace(&mut cli.cmd, Cmd::Health)
@@ -1321,6 +1399,11 @@ async fn run(mut cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
+    match std::mem::replace(&mut cli.cmd, Cmd::Health) {
+        Cmd::Ttl(t) => return timers::run_ttl(&c, t, as_json()).await,
+        Cmd::Schedule(t) => return timers::run_schedule(&c, t, as_json()).await,
+        other => cli.cmd = other,
+    }
     if let Cmd::Console { workspace } = &cli.cmd {
         return forward::console(c, ws(workspace, "/console")).await;
     }
@@ -1343,7 +1426,13 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Run { .. }
         | Cmd::Prune { .. }
         | Cmd::Completion { .. }
+        | Cmd::Volume(_)
+        | Cmd::Kit(_)
+        | Cmd::Ttl(_)
+        | Cmd::Schedule(_)
         | Cmd::Secret(_)
+        | Cmd::Login(_)
+        | Cmd::Logout { .. }
         | Cmd::Proxy(_)
         | Cmd::Forward { .. }
         | Cmd::Ssh { .. }
@@ -1386,6 +1475,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             }
             json!({"workspace": ws, "result": verb})
         }
+        Cmd::Skills(sc) => skills::run_client(&c, sc).await?,
         Cmd::Health => call(&c, Method::GET, "/api/v1/health", None).await?,
         Cmd::Create {
             name,
@@ -1402,11 +1492,36 @@ async fn run(mut cli: Cli) -> Result<()> {
             ssh_key,
             user,
             shares,
+            mut volumes,
+            ttl,
+            kits,
+            skills,
+            agent,
         } => {
+            let kit = if kits.is_empty() { None } else { Some(kit::load_all(&kits)?) };
+            let (mut image, mut cpus, mut mem_mib, mut ttl, mut skills) = (image, cpus, mem_mib, ttl, skills);
+            if let Some(k) = &kit {
+                image = image.or(k.image.clone());
+                cpus = cpus.or(k.cpus);
+                mem_mib = mem_mib.or(k.mem_mib);
+                ttl = ttl.or(k.ttl.clone());
+                if skills == "off" {
+                    skills = k.skills.clone().unwrap_or(skills);
+                }
+                volumes.extend(k.volumes.iter().filter(|v| !volumes.contains(v)).cloned().collect::<Vec<_>>());
+            }
+            let ttl_secs = match &ttl {
+                Some(t) => Some(msks_core::sched::parse_duration(t).map_err(anyhow::Error::msg)?.max(1)),
+                None => None,
+            };
             let mut m = serde_json::Map::new();
-            if !shares.is_empty() {
-                let list: Result<Vec<Value>> = shares.iter().map(|s| mount_spec(s)).collect();
-                m.insert("mounts".into(), Value::Array(list?));
+            let mut list: Vec<Value> = shares.iter().map(|s| mount_spec(s)).collect::<Result<_>>()?;
+            for v in &volumes {
+                list.push(mount_spec(&volume::share_text(v)?)?);
+            }
+            list.extend(skills::skills_mount(&skills, &agent)?);
+            if !list.is_empty() {
+                m.insert("mounts".into(), Value::Array(list));
             }
             m.insert("name".into(), name.into());
             if let Some(f) = user_data_file {
@@ -1461,6 +1576,26 @@ async fn run(mut cli: Cli) -> Result<()> {
                 Some(Value::Object(m)),
             )
             .await?;
+            if let Some(secs) = ttl_secs {
+                let id = v["id"].as_str().unwrap_or_default();
+                call(&c, Method::PUT, &ws(id, "/ttl"), Some(json!({"seconds": secs, "action": "stop"}))).await?;
+            }
+            if let Some(k) = &kit {
+                let id = v["id"].as_str().unwrap_or_default().to_string();
+                let hosts = kit::hosts(k);
+                if !hosts.is_empty() {
+                    egress::allow_hosts(&c, &id, &hosts).await?;
+                    eprintln!("msks: kit {} allows network access to {}", k.name, hosts.join(", "));
+                }
+                if kit::guest_script(k).is_some() {
+                    // The guest script needs a running guest: boot, apply, stop again.
+                    eprintln!("msks: applying kit {} in the guest...", k.name);
+                    call(&c, Method::POST, &ws(&id, "/start"), None).await?;
+                    let r = kit::apply_in_guest(&c, &id, k).await;
+                    call(&c, Method::POST, &ws(&id, "/stop"), None).await?;
+                    r?;
+                }
+            }
             if !cli.json
                 && v["egress_mode"] == "static"
                 && std::io::IsTerminal::is_terminal(&std::io::stderr())

@@ -1,14 +1,15 @@
 # The NixOS workspace image: nix-build images/nixos
 #   -> result/workspace-nixos-base-<release>.tar.zst  (msks image import <it>)
+# `--arg dev true`: nixos-dev, the same plus dev.nix (dev tools, Claude Code).
 # Needs Nix with KVM (make-disk-image boots a VM to install the system); no Docker.
-{ pkgs ? import <nixpkgs> { } }:
+{ pkgs ? import <nixpkgs> { }, dev ? false }:
 let
   inherit (pkgs) lib;
   guest = pkgs.callPackage ./guest-files.nix { };
 
   config = (import (pkgs.path + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
-    modules = [ ./module.nix { msks.guest.package = guest; } ];
+    modules = [ ./module.nix { msks.guest.package = guest; } ] ++ lib.optional dev ./dev.nix;
   }).config;
 
   # What the guest's `nixos-rebuild switch` evaluates: the module shipped next
@@ -18,7 +19,7 @@ let
     # `sudo nixos-rebuild switch`. msks-image.nix is the image's own module.
     { ... }:
     {
-      imports = [ ./msks-image.nix ];
+      imports = [ ./msks-image.nix ${lib.optionalString dev "./msks-dev.nix "}];
       msks.guest.package = builtins.storePath "${guest}";
     }
   '';
@@ -35,11 +36,12 @@ let
     copyChannel = true; # <nixpkgs> resolves in the guest without a network
     contents = [
       { source = ./module.nix; target = "/etc/nixos/msks-image.nix"; mode = "0644"; }
-    ];
+    ] ++ lib.optional dev
+      { source = ./dev.nix; target = "/etc/nixos/msks-dev.nix"; mode = "0644"; };
   };
 
   kernel = config.boot.kernelPackages.kernel;
-  name = "nixos-base";
+  name = if dev then "nixos-dev" else "nixos-base";
   version = config.system.nixos.release;
   # The system profile, not the store path: a rebuild in the workspace
   # moves the profile, so it survives stop/start (the kernel stays the image's).
@@ -49,7 +51,8 @@ let
     schema = 2;
     arch = "x86_64";
     inherit name version cmdline;
-    description = "NixOS ${config.system.nixos.version}, systemd, msks-guestd, nix (rebuildable in the workspace)";
+    description = "NixOS ${config.system.nixos.version}, systemd, msks-guestd, nix (rebuildable in the workspace)"
+      + lib.optionalString dev ", dev tools and Claude Code";
     kernel_version = kernel.modDirVersion;
     kernel_format = "bzImage";
     capabilities.provisioner = "script";

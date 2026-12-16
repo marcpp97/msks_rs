@@ -116,6 +116,7 @@ const IMPORTABLE: &[&str] = &[
 pub fn preset(service: &str) -> Result<(Vec<&'static str>, &'static str)> {
     Ok(match service {
         "anthropic" => (vec!["api.anthropic.com"], "ANTHROPIC_API_KEY"),
+        "claude-oauth" => (vec!["api.anthropic.com"], "CLAUDE_CODE_OAUTH_TOKEN"),
         "openai" => (vec!["api.openai.com"], "OPENAI_API_KEY"),
         "github" => (
             vec!["github.com", "api.github.com", ".githubusercontent.com"],

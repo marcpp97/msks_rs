@@ -123,7 +123,7 @@ pub async fn run(c: &Client, cmd: PolicyCmd) -> Result<()> {
             rows(json!({"presets": list}), "presets")
         }
         PolicyCmd::Preset { name: Some(n), workspace } => {
-            let hosts = preset_hosts(&n).ok_or_else(|| anyhow::anyhow!("unknown preset '{n}' (llm, packages, github, balanced)"))?;
+            let hosts = preset_hosts(&n).ok_or_else(|| anyhow::anyhow!("unknown preset '{n}' (llm, agents, packages, github, docker, balanced)"))?;
             let targets: Vec<String> = match workspace {
                 Some(w) => vec![w],
                 None => call(c, Method::GET, "/api/v1/workspaces", None)
@@ -193,5 +193,10 @@ mod tests {
         assert!(all.contains(&"api.anthropic.com") && all.contains(&"registry.npmjs.org") && all.contains(&"github.com"));
         assert_eq!(super::preset_hosts("github").unwrap().len(), 5);
         assert!(super::preset_hosts("nope").is_none());
+        // Login hosts of every supported agent (Claude Code's login needs platform.claude.com).
+        for h in ["platform.claude.com", "claude.ai", "console.anthropic.com", "auth.openai.com", "chatgpt.com", "accounts.google.com", "oauth2.googleapis.com", "cloudcode-pa.googleapis.com", "models.dev"] {
+            assert!(all.contains(&h), "{h}");
+        }
+        assert!(all.iter().all(|h| msks_core::egress::valid_spec(h)));
     }
 }

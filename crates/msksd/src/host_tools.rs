@@ -443,6 +443,15 @@ impl HostTools {
 async fn refuse(mut s: tokio::net::UnixStream, msg: String) {
     let _ = s.write_all(&Frame::new(Kind::Error, msg.into_bytes()).encode()).await;
     let _ = s.write_all(&Frame::exit(126).encode()).await;
+    // Close cleanly. The guest keeps sending Stdin/Eof frames that nobody
+    // reads; closing a socket with unread data can reset the connection and
+    // drop the refusal still queued for the guest (a rare empty stderr).
+    let _ = s.shutdown().await;
+    let mut sink = [0u8; 4096];
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while matches!(tokio::io::AsyncReadExt::read(&mut s, &mut sink).await, Ok(n) if n > 0) {}
+    })
+    .await;
 }
 
 fn is_exec(p: &Path) -> bool {

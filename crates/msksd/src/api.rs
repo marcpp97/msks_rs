@@ -43,6 +43,9 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    pub(crate) fn detail(&self) -> String {
+        self.detail.to_string()
+    }
     pub fn new(status: StatusCode, detail: impl Into<String>) -> Self {
         Self {
             status,
@@ -211,6 +214,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .merge(crate::images_api::routes())
         .merge(crate::stats::routes())
+        .merge(crate::usage::routes())
+        .merge(crate::lifecycle::routes())
         .with_state(state)
 }
 
@@ -1062,15 +1067,21 @@ async fn stop_workspace(
             ));
         }
     }
-    announce(&st, &w, "stopping").await?;
+    stop_clean(&st, &w).await?;
+    Ok(Json(json!({"id": w.id, "status": "stopped"})))
+}
+
+/// A clean shutdown (also what a TTL expiry does).
+pub(crate) async fn stop_clean(st: &Arc<AppState>, w: &Workspace) -> ApiResult<()> {
+    announce(st, w, "stopping").await?;
     if let Err(e) = st.driver.shutdown(&w.id, None).await {
-        announce(&st, &w, &w.status).await?;
+        announce(st, w, &w.status).await?;
         return Err(e.into());
     }
-    crate::proxies::stop_workspace(&st, &w).await;
+    crate::proxies::stop_workspace(st, w).await;
     st.consent.on_workspace_stop(&w.id);
-    announce(&st, &w, "stopped").await?;
-    Ok(Json(json!({"id": w.id, "status": "stopped"})))
+    announce(st, w, "stopped").await?;
+    Ok(())
 }
 
 async fn reset_workspace(
@@ -1097,20 +1108,26 @@ async fn delete_workspace(
 ) -> ApiResult<Json<Value>> {
     let w = workspace_or_404(&st, r, scope.0).await?;
     host_mismatch(&st, &w)?;
+    remove_workspace(&st, &w).await?;
+    Ok(Json(json!({"deleted": w.id})))
+}
+
+/// Shut down (or kill), clean up and drop a workspace's row (also a TTL expiry's `rm`).
+pub(crate) async fn remove_workspace(st: &Arc<AppState>, w: &Workspace) -> ApiResult<()> {
     if st.driver.shutdown(&w.id, None).await.is_err() {
         st.driver.kill(&w.id).await?;
     }
-    crate::proxies::stop_workspace(&st, &w).await;
+    crate::proxies::stop_workspace(st, w).await;
     st.consent.on_workspace_stop(&w.id);
     st.driver.cleanup(&w.id).await?;
     let id = w.id.clone();
-    db(&st, move |s| s.delete_workspace(&id)).await?;
+    db(st, move |s| s.delete_workspace(&id)).await?;
     st.hub.publish(
         "workspace.removed",
         json!({"id": w.id, "name": w.name}),
         Some(w.owner_uid),
     );
-    Ok(Json(json!({"deleted": w.id})))
+    Ok(())
 }
 
 /// The host's timezone as a zone name, `None` for UTC or unreadable

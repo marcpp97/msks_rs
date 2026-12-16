@@ -173,10 +173,15 @@ pub fn sandbox_name(agent: &str, dir: &str) -> String {
 }
 
 /// Guest roots a mount may not sit at or under (the daemon refuses them).
-const RESERVED_GUEST: [&str; 5] = ["/home", "/proc", "/sys", "/dev", "/run"];
+const RESERVED_GUEST: [&str; 4] = ["/proc", "/sys", "/dev", "/run"];
 
-/// The reserved root `guest` sits at or under, if any.
+/// The reserved path `guest` is or sits under, if any. `/home` and the default
+/// user's home are reserved only as exact paths: anything below them is fine.
 pub fn reserved_guest_root(guest: &str) -> Option<&'static str> {
+    let g = guest.trim_end_matches('/');
+    if let Some(h) = msks_core::mounts::HOME_GUEST_EXACT.iter().copied().find(|h| g == *h) {
+        return Some(h);
+    }
     RESERVED_GUEST
         .iter()
         .copied()
@@ -194,20 +199,22 @@ pub fn alternate_guest_path(host: &str) -> String {
     format!("/workspace/{}", if clean.is_empty() { "work" } else { clean })
 }
 
-/// Where `msks run` mounts `dir` in the guest: the same path, or
-/// `/workspace/<name>` when that path is reserved (with the reason to print).
+/// Where `msks run` mounts `dir` in the guest: the same path (also under
+/// `/home`, like sbx), or `/workspace/<name>` when that path is reserved. The
+/// note is printed after the directory; it also warns about a whole home.
 pub fn guest_dir_for(dir: &str) -> (String, Option<String>) {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let whole_home = !home.is_empty() && dir.trim_end_matches('/') == home.trim_end_matches('/');
+    let warn = "WARNING: this is your whole home directory (ssh keys, tokens...): \
+                run from a project directory to share less";
     match reserved_guest_root(dir) {
-        None => (dir.to_string(), None),
+        None => (dir.to_string(), whole_home.then(|| format!("mounted at the same path; {warn}"))),
         Some(r) => {
             let alt = alternate_guest_path(dir);
             let mut note = format!("mounted at {alt} because {r} is reserved in the guest");
-            let home = std::env::var("HOME").unwrap_or_default();
-            if !home.is_empty() && dir.trim_end_matches('/') == home.trim_end_matches('/') {
-                note.push_str(
-                    "; WARNING: this is your whole home directory (ssh keys, tokens...): \
-                     run from a project directory to share less",
-                );
+            if whole_home {
+                note.push_str("; ");
+                note.push_str(warn);
             }
             (alt, Some(note))
         }
@@ -220,7 +227,22 @@ pub const CLONE_DIR: &str = "$HOME/workspace";
 
 /// Clone the read-only source once; later runs keep the clone and its commits.
 pub fn clone_line() -> String {
-    format!("[ -d {CLONE_DIR}/.git ] || git clone -q {CLONE_SOURCE} {CLONE_DIR} || exit 1; ")
+    format!(
+        "{}[ -d {CLONE_DIR}/.git ] || git clone -q {CLONE_SOURCE} {CLONE_DIR} || exit 1; ",
+        wait_mounted(CLONE_SOURCE)
+    )
+}
+
+/// Shell text that waits (up to 30 s: the seed mounts the shares at the end of
+/// boot, a moment after the agent is up) for `path` to be a mount point, and
+/// otherwise stops with a clear message instead of carrying on without it.
+pub fn wait_mounted(path: &str) -> String {
+    let p = quote(path);
+    format!(
+        "i=0; while ! mountpoint -q {p} 2>/dev/null; do i=$((i+1)); \
+         [ $i -gt 60 ] && {{ echo \"msks: the host directory is not mounted at \"{p}\" in the guest (see: msks logs <workspace>)\" >&2; exit 1; }}; \
+         sleep 0.5; done; "
+    )
 }
 
 const SERVICES: &[&str] = &["anthropic", "openai", "github", "google"];
@@ -243,9 +265,14 @@ async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
         .unwrap_or_else(|| json!({}));
     let mut out = String::new();
     let mut dirty = false;
-    for svc in SERVICES {
+    for svc in SERVICES.iter().chain(&["claude-oauth"]) {
         let (dests, var) = crate::secret::preset(svc)?;
-        let Some(val) = std::env::var(var).ok().filter(|v| !v.trim().is_empty()) else {
+        let val = if *svc == "claude-oauth" {
+            crate::login::claude_token()
+        } else {
+            std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+        };
+        let Some(val) = val else {
             continue;
         };
         let key = format!("{ws_id}/{svc}");
@@ -315,12 +342,24 @@ const SCRIPT_PATH: &str = "export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HO
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     let mut s = install_part(a);
     let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
-    s.push_str(&format!("cd {target} && {}exec {}", crate::mcp::setup_line(a.name), launch(a)));
+    if dir != CLONE_DIR {
+        s.push_str(&wait_mounted(dir));
+    }
+    s.push_str(&format!("{}cd {target} && {}exec {}", seed_for(a, &target), crate::mcp::setup_line(a.name), launch(a)));
     for e in extra {
         s.push(' ');
         s.push_str(&quote(e));
     }
     s
+}
+
+/// Claude: skip onboarding, trust and bypass questions (see `login::seed_line`).
+fn seed_for(a: &Agent, dir_sh: &str) -> String {
+    if a.name == "claude" {
+        crate::login::seed_line(dir_sh, &crate::login::host_settings())
+    } else {
+        String::new()
+    }
 }
 
 /// File in the image that names its agent (the `dev` image writes `claude`).
@@ -334,7 +373,7 @@ pub fn agent_line(exports: &str, cont: bool) -> String {
     let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {m}exec {l};; ", n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
+        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {s}{m}exec {l};; ", s = seed_for(a, "\"$HOME\""), n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
     }
     s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
     s
@@ -417,13 +456,18 @@ mod tests {
     #[test]
     fn reserved_guest_paths_get_an_alternate() {
         assert_eq!(guest_dir_for("/srv/proj"), ("/srv/proj".to_string(), None));
-        let (g, n) = guest_dir_for("/home/marc/my proj");
-        assert_eq!(g, "/workspace/my-proj");
-        assert!(n.unwrap().contains("because /home is reserved"));
-        assert_eq!(guest_dir_for("/home/marc").0, "/workspace/marc");
+        // Under /home the path is kept (the guest mounts it after the home volume).
+        assert_eq!(guest_dir_for("/home/marc/my proj"), ("/home/marc/my proj".to_string(), None));
+        assert_eq!(guest_dir_for("/home/marc").0, "/home/marc");
+        // The guest user's own home and /home itself are taken.
+        let (g, n) = guest_dir_for("/home/msks");
+        assert_eq!(g, "/workspace/msks");
+        assert!(n.unwrap().contains("because /home/msks is reserved"));
+        assert_eq!(guest_dir_for("/home").0, "/workspace/home");
         assert_eq!(guest_dir_for("/run/x").0, "/workspace/x");
         assert_eq!(guest_dir_for("/homework/a").1, None);
         assert_eq!(reserved_guest_root("/home"), Some("/home"));
+        assert_eq!(reserved_guest_root("/home/marc"), None);
         assert_eq!(alternate_guest_path("/"), "/workspace/work");
     }
 
@@ -493,7 +537,10 @@ mod tests {
         assert!(ok.success(), "the line is not valid shell: {l}");
         // Claude and shell need no Node.
         assert!(!run_line(agent("claude").unwrap(), "/w", &[]).contains("nodejs"));
-        assert_eq!(run_line(agent("claude").unwrap(), "/w", &[]), "cd /w && exec claude --dangerously-skip-permissions");
+        let c = run_line(agent("claude").unwrap(), "/w", &[]);
+        assert!(c.contains("mountpoint -q /w") && c.ends_with("cd /w && exec claude --dangerously-skip-permissions"), "{c}");
+        let ok = std::process::Command::new("sh").args(["-c", &format!("{}true", wait_mounted("/"))]).status().unwrap();
+        assert!(ok.success());
     }
 }
 
@@ -619,7 +666,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             }
             finish(&json!({"removed": removed}));
         }
-        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, clone, detach, agent_args } => {
+        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, clone, skills, volumes, ttl, kits, detach, agent_args } => {
             let ag = agent(&a)?;
             let dir = std::fs::canonicalize(path.as_deref().unwrap_or("."))?
                 .to_string_lossy()
@@ -641,6 +688,18 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                     "--share".into(),
                     if clone { format!("{dir}:{CLONE_SOURCE}:ro") } else { format!("{dir}:{gdir}:rw") },
                 ];
+                for v in &volumes {
+                    args.extend(["--volume".to_string(), v.clone()]);
+                }
+                for k in &kits {
+                    args.extend(["--kit".to_string(), k.clone()]);
+                }
+                if let Some(t) = &ttl {
+                    args.extend(["--ttl".to_string(), t.clone()]);
+                }
+                if skills != "off" {
+                    args.extend(["--skills".to_string(), skills.clone(), "--agent".into(), ag.name.to_string()]);
+                }
                 for (flag, v) in [("--cpus", cpus), ("--mem-mib", mem_mib)] {
                     if let Some(v) = v {
                         args.extend([flag.to_string(), v.to_string()]);
