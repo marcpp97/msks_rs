@@ -485,6 +485,8 @@ Agentes en modo automático por defecto (13/12, decisión del usuario): `sbx.rs`
 
 Agentes como root en la VM (13/12, petición del usuario): `msks agent` y `msks run` entran con `-l root` y exportan `IS_SANDBOX=1` (Claude Code lo exige para su modo sin permisos como root); `MSKSC_AGENT_USER=msks` vuelve al usuario sin privilegios. `msks ssh` sigue como `msks`. Test unitario y e2e ok; sin probar en un guest (HOME `/root`, Claude vía `npm -g` en PATH global).
 
+Usuario de login del workspace (Luke, 13/12): sin `-l`, `msks ssh`, `msks exec` y `msks cp` entran como el usuario del workspace (`msks create --user` / `"user"` en `POST /workspaces`; la fila lo devuelve como `login_user`, la lista como `user`) y solo si no tiene ninguno como `msks` (`session::login_user`). Antes entraban siempre como `msks` aunque la semilla crea el usuario nombrado (uid 1001, con las claves y el home) y los shares virtiofs se aplastan a su uid (`fsproc::guest_uid`), así que el shell no era el dueño de lo compartido. `-l` / `user@` siguen mandando; `msks agent`/`run` no cambian (root, `MSKSC_AGENT_USER`). Probado: test unitario; en KVM en nixos-mf (demonio 17c176f, imagen `nixos-base`) un workspace creado con `user: luke` da `luke` y `/home/luke` en ssh, exec y cp, uno sin usuario sigue dando `msks`, `-l msks` sigue funcionando. Los e2e `shell_runs_commands_through_the_guest_agent` y `parity_host_tool_call_over_the_workspace_socket` fallan igual en `main` en nixos-main (título OSC del shell del host, PATH de host-tool): no son de este cambio.
+
 ## Pendiente
 
 **Logs:** `.cache/` (incluido `.cache/real-vm/<script>-<hash>.log`) se borró a petición del usuario. Las cifras de las pruebas reales están copiadas arriba; los logs ya no están en el repo.

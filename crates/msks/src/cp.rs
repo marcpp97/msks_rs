@@ -146,9 +146,18 @@ pub async fn run(c: &Client, src: &str, dst: &str, follow: bool) -> Result<()> {
     match (remote_spec(src), remote_spec(dst)) {
         (Some(_), Some(_)) => bail!("copy between two sandboxes is not supported; go through the host"),
         (None, None) => bail!("one side must be `sandbox:/path`"),
-        (None, Some((user, ws, path))) => put(c, user, ws, src, path).await,
-        (Some((user, ws, path)), None) => get(c, user, ws, path, dst, follow).await,
+        (None, Some((user, ws, path))) => put(c, workspace_user(c, user, ws).await?.as_deref(), ws, src, path).await,
+        (Some((user, ws, path)), None) => get(c, workspace_user(c, user, ws).await?.as_deref(), ws, path, dst, follow).await,
     }
+}
+
+/// `user@` if given, else the workspace's login user (as `msks ssh`).
+async fn workspace_user(c: &Client, user: Option<&str>, ws: &str) -> Result<Option<String>> {
+    if user.is_some() {
+        return Ok(user.map(str::to_string));
+    }
+    let row = crate::call(c, hyper::Method::GET, &format!("/api/v1/workspaces/{ws}"), None).await?;
+    Ok(crate::session::login_user(None, &row))
 }
 
 fn nonempty(p: &str) -> Result<()> {
