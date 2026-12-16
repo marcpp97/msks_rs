@@ -153,6 +153,10 @@ pub enum Mode {
     Prompt(Prompt, String),
     Create(Create),
     Global,
+    /// A child runs quietly; the text says what for.
+    Busy(String),
+    /// Output of a command, shown in a box.
+    Text(String, Vec<String>),
     /// Whole-host totals and the ranking of workspaces.
     Host,
 }
@@ -179,6 +183,10 @@ pub enum Action {
     Refresh,
     /// Run `msks <args>` with the terminal, then come back.
     Child(Vec<String>),
+    /// Run `msks <args>` quietly and show its output in a box.
+    Show(Vec<String>),
+    /// `msks run <agent> <dir> [--name n]`: create quietly, then open the agent.
+    Create(Vec<String>),
     Start(String),
     Stop(String),
     Remove(String),
@@ -232,6 +240,7 @@ pub struct App {
     pub global_sel: usize,
     pub mode: Mode,
     pub msg: String,
+    pub spin: usize,
     pub cwd: String,
     pub version: String,
     pub cols: u16,
@@ -244,6 +253,7 @@ impl App {
     pub fn new(cwd: String) -> Self {
         App {
             wss: vec![],
+            spin: 0,
             stats: HashMap::new(),
             hist: HashMap::new(),
             host: None,
@@ -347,6 +357,11 @@ impl App {
             Mode::Create(c) => self.create(c, k),
             Mode::Global => self.global_key(k),
             Mode::Host => self.host_key(k),
+            Mode::Busy(t) => {
+                self.mode = Mode::Busy(t);
+                Action::None
+            }
+            Mode::Text(..) => Action::None,
         }
     }
 
@@ -355,7 +370,7 @@ impl App {
         let last = n.saturating_sub(1);
         match k {
             Key::Ctrl('c') => return Action::Quit,
-            Key::Ctrl('s') => return Action::Child(vec!["diagnose".into()]),
+            Key::Ctrl('s') => return Action::Show(vec!["diagnose".into()]),
             Key::Char('q') => return Action::Quit,
             Key::Char('c') => {
                 self.mode = Mode::Create(Create {
@@ -435,12 +450,16 @@ impl App {
             }
             Some(0) if w.running() => Action::Stop(w.name),
             Some(0) => Action::Start(w.name),
-            Some(1) => Action::Child(vec!["ssh".into(), "-t".into(), w.name]),
+            Some(1) if w.running() => Action::Child(vec!["ssh".into(), w.name, "-t".into()]),
+            Some(1) => {
+                self.msg = "stopped: press s to start it".into();
+                Action::None
+            }
             Some(2) => {
                 self.mode = Mode::Confirm(w.name);
                 Action::None
             }
-            Some(_) => Action::Child(vec!["inspect".into(), w.name]),
+            Some(_) => Action::Show(vec!["inspect".into(), w.name]),
         }
     }
 
@@ -521,7 +540,9 @@ impl App {
             Key::Esc | Key::Char('q') | Key::Char('o') => self.mode = Mode::Normal,
             Key::Ctrl('c') => return Action::Quit,
             Key::Up | Key::Char('k') => self.rank_sel = self.rank_sel.saturating_sub(1),
-            Key::Down | Key::Char('j') => self.rank_sel = (self.rank_sel + 1).min(n.saturating_sub(1)),
+            Key::Down | Key::Char('j') => {
+                self.rank_sel = (self.rank_sel + 1).min(n.saturating_sub(1))
+            }
             Key::Tab | Key::Right | Key::Char('l') => {
                 self.rank = match self.rank {
                     Rank::Cpu => Rank::Ram,
@@ -600,13 +621,15 @@ impl App {
                 self.mode = Mode::Prompt(Prompt::AllowHost, String::new());
                 Action::None
             }
-            (T_RULES, Key::Char('d')) | (T_RULES, Key::Delete) => match w.allow.get(self.rule_sel) {
-                Some(h) => Action::RemoveFromList {
-                    ws: w.id,
-                    host: h.clone(),
-                },
-                None => Action::None,
-            },
+            (T_RULES, Key::Char('d')) | (T_RULES, Key::Delete) => {
+                match w.allow.get(self.rule_sel) {
+                    Some(h) => Action::RemoveFromList {
+                        ws: w.id,
+                        host: h.clone(),
+                    },
+                    None => Action::None,
+                }
+            }
             _ => Action::None,
         }
     }
@@ -704,7 +727,7 @@ impl App {
                     a.push("--name".into());
                     a.push(c.name.trim().to_string());
                 }
-                return Action::Child(a);
+                return Action::Create(a);
             }
             Key::Backspace => {
                 match c.field {

@@ -117,7 +117,12 @@ fn samples(v: &Value) -> Vec<Sample> {
         .flatten()
         .filter_map(|r| {
             let a = r.as_array()?;
-            Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?])
+            Some([
+                a.first()?.as_f64()?,
+                a.get(1)?.as_f64()?,
+                a.get(2)?.as_f64()?,
+                a.get(3)?.as_f64()?,
+            ])
         })
         .collect()
 }
@@ -158,10 +163,20 @@ pub fn parse_procs(v: &Value) -> Vec<Proc> {
 pub fn parse_disk(v: &Value) -> DiskInfo {
     let n = |x: &Value, k: &str| x[k].as_u64().unwrap_or(0);
     let mut d = DiskInfo::default();
-    for (key, label) in [("root", "root disk"), ("home", "home volume"), ("image", "base image"), ("snapshot", "snapshot")] {
+    for (key, label) in [
+        ("root", "root disk"),
+        ("home", "home volume"),
+        ("image", "base image"),
+        ("snapshot", "snapshot"),
+    ] {
         let e = &v["host"][key];
         if e.is_object() {
-            d.host.push((label.into(), n(e, "used_bytes"), n(e, "max_bytes"), e["shared"].as_bool().unwrap_or(false)));
+            d.host.push((
+                label.into(),
+                n(e, "used_bytes"),
+                n(e, "max_bytes"),
+                e["shared"].as_bool().unwrap_or(false),
+            ));
         }
     }
     for f in v["guest"]["filesystems"].as_array().into_iter().flatten() {
@@ -178,7 +193,10 @@ pub fn parse_disk(v: &Value) -> DiskInfo {
 async fn fetch_json(c: &Client, path: &str) -> Result<Value, String> {
     match c.request(Method::GET, path, None).await {
         Ok((200, v)) => Ok(v),
-        Ok((_, v)) => Err(v["detail"].as_str().map(String::from).unwrap_or_else(|| v["detail"].to_string())),
+        Ok((_, v)) => Err(v["detail"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| v["detail"].to_string())),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -359,7 +377,10 @@ pub async fn run(c: &Client) -> Result<()> {
             && let Some(w) = app.current().filter(|w| w.running()).cloned()
         {
             let now = std::mem::take(&mut app.fetch_now);
-            if app.tab == T_PROC && !busy_p && (now || app.procs.0 != w.id || last_procs.elapsed() > Duration::from_secs(5)) {
+            if app.tab == T_PROC
+                && !busy_p
+                && (now || app.procs.0 != w.id || last_procs.elapsed() > Duration::from_secs(5))
+            {
                 busy_p = true;
                 last_procs = Instant::now();
                 if app.procs.0 != w.id {
@@ -367,7 +388,8 @@ pub async fn run(c: &Client) -> Result<()> {
                 }
                 let (c2, tx2) = (c.clone(), tx.clone());
                 tokio::spawn(async move {
-                    let r = fetch_json(&c2, &format!("/api/v1/workspaces/{}/usage/procs", w.id)).await;
+                    let r =
+                        fetch_json(&c2, &format!("/api/v1/workspaces/{}/usage/procs", w.id)).await;
                     let _ = tx2.send(Msg::Procs(w.id, r.map(|v| parse_procs(&v))));
                 });
             } else if app.tab == T_DISK && !busy_d && (now || app.disk.0 != w.id) {
@@ -377,7 +399,8 @@ pub async fn run(c: &Client) -> Result<()> {
                 }
                 let (c2, tx2) = (c.clone(), tx.clone());
                 tokio::spawn(async move {
-                    let r = fetch_json(&c2, &format!("/api/v1/workspaces/{}/usage/disk", w.id)).await;
+                    let r =
+                        fetch_json(&c2, &format!("/api/v1/workspaces/{}/usage/disk", w.id)).await;
                     let _ = tx2.send(Msg::Disk(w.id, r.map(|v| parse_disk(&v))));
                 });
             }
@@ -417,6 +440,68 @@ pub async fn run(c: &Client) -> Result<()> {
             last = Instant::now() - Duration::from_secs(60);
         }
     }
+}
+
+/// Runs `msks <args>` without touching the terminal, with a spinner box
+/// over the interface meanwhile. Returns (success, stdout, stderr).
+async fn quiet(app: &mut App, title: &str, args: Vec<String>) -> (bool, String, String) {
+    app.mode = Mode::Busy(title.to_string());
+    let job = tokio::task::spawn_blocking(move || {
+        std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .output()
+        })
+    });
+    tokio::pin!(job);
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let res = loop {
+        tokio::select! {
+            r = &mut job => break r,
+            _ = tick.tick() => {
+                app.spin += 1;
+                let (rows, cols) = terminal_size().unwrap_or((24, 80));
+                app.layout(cols, rows);
+                let mut scr = screen::Screen::new(cols, rows);
+                view::draw(app, &mut scr);
+                write_out(&scr.diff(None));
+            }
+        }
+    };
+    app.mode = Mode::Normal;
+    match res {
+        Ok(Ok(o)) => (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        ),
+        Ok(Err(e)) => (false, String::new(), e.to_string()),
+        Err(e) => (false, String::new(), e.to_string()),
+    }
+}
+
+/// The text of a command's output as lines for a box, without ANSI colors.
+fn plain_lines(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut esc = false;
+    let mut line = String::new();
+    for ch in s.chars() {
+        match ch {
+            '\x1b' => esc = true,
+            _ if esc => esc = !ch.is_ascii_alphabetic(),
+            '\n' => out.push(std::mem::take(&mut line)),
+            '\r' => {}
+            _ => line.push(ch),
+        }
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out
 }
 
 enum Flow {
@@ -460,6 +545,40 @@ async fn apply(c: &Client, app: &mut App, a: Action, guard: &mut Guard) -> Flow 
             }
             guard.resume();
             return Flow::Redraw;
+        }
+        Action::Show(args) => {
+            let title = args[0].clone();
+            let (ok, out, err) = quiet(app, &format!("{title}…"), args).await;
+            let mut lines = plain_lines(&out);
+            if !ok || lines.is_empty() {
+                lines.extend(plain_lines(&err));
+            }
+            app.mode = Mode::Text(title, lines);
+            return Flow::Redraw;
+        }
+        Action::Create(args) => {
+            let what = args.get(1).cloned().unwrap_or_default();
+            let mut a = args;
+            a.insert(0, "--json".into());
+            a.push("--detach".into());
+            let (ok, out, err) = quiet(app, &format!("creating a {what} sandbox…"), a).await;
+            let name = serde_json::from_str::<Value>(out.trim())
+                .ok()
+                .and_then(|v| v["name"].as_str().map(String::from));
+            match name {
+                Some(n) if ok => {
+                    return Box::pin(apply(c, app, Action::Child(vec!["agent".into(), n]), guard))
+                        .await;
+                }
+                _ => {
+                    let mut lines = plain_lines(&err);
+                    if lines.is_empty() {
+                        lines.push("it did not finish".into());
+                    }
+                    app.mode = Mode::Text("Could not create the sandbox".into(), lines);
+                    return Flow::Redraw;
+                }
+            }
         }
         Action::Start(n) => app.msg = call(c, Method::POST, &ws(&n, "/start"), None).await,
         Action::Stop(n) => app.msg = call(c, Method::POST, &ws(&n, "/stop"), None).await,
@@ -565,9 +684,18 @@ mod tests {
             },
         );
         let hist: Vec<Value> = (0..120)
-            .map(|i| json!([1000.0 + i as f64 * 5.0, (100 + i) as f64 * 1048576.0, (i % 40) as f64, 1e9 + i as f64 * 1e6]))
+            .map(|i| {
+                json!([
+                    1000.0 + i as f64 * 5.0,
+                    (100 + i) as f64 * 1048576.0,
+                    (i % 40) as f64,
+                    1e9 + i as f64 * 1e6
+                ])
+            })
             .collect();
-        let host: Vec<Value> = (0..120).map(|i| json!([1000.0 + i as f64 * 5.0, (i % 60) as f64, 4e9, 1e11])).collect();
+        let host: Vec<Value> = (0..120)
+            .map(|i| json!([1000.0 + i as f64 * 5.0, (i % 60) as f64, 4e9, 1e11]))
+            .collect();
         let (h, ws, now) = parse_history(&json!({"now": 1595.0, "host": {"cpus": 8, "load1": 0.5,
             "mem_total": 16000000000u64, "mem_available": 12000000000u64, "disk_total": 500000000000u64, "disk_free": 300000000000u64, "samples": host},
             "workspaces": {"aaaaaaaaaa": hist}}));
@@ -670,7 +798,20 @@ mod tests {
     fn resources_tab_charts_the_history() {
         let mut a = sample();
         let t = render(&mut a, 120, 40).join("\n");
-        for want in ["CPU", "RAM", "DISK", "of 200% (2 vCPU)", "of 2G", "avg", "peak", "scale 0–", "-15m", "now", "2 vCPU", "█"] {
+        for want in [
+            "CPU",
+            "RAM",
+            "DISK",
+            "of 200% (2 vCPU)",
+            "of 2G",
+            "avg",
+            "peak",
+            "scale 0–",
+            "-15m",
+            "now",
+            "2 vCPU",
+            "█",
+        ] {
             assert!(t.contains(want), "missing {want:?} in\n{t}");
         }
         // the charts use block glyphs and nothing else odd
@@ -681,7 +822,11 @@ mod tests {
 
     #[test]
     fn resample_buckets_by_time() {
-        let sm: Vec<Sample> = vec![[10.0, 1.0, 10.0, 0.0], [11.0, 1.0, 30.0, 0.0], [19.0, 1.0, 50.0, 0.0]];
+        let sm: Vec<Sample> = vec![
+            [10.0, 1.0, 10.0, 0.0],
+            [11.0, 1.0, 30.0, 0.0],
+            [19.0, 1.0, 50.0, 0.0],
+        ];
         let v = view::resample(&sm, 2, 20.0, 10.0, 5);
         assert_eq!(v.len(), 5);
         assert_eq!(v[0], Some(30.0)); // t=11 → bucket 0; t=10 is the edge, excluded
@@ -691,8 +836,18 @@ mod tests {
 
     #[test]
     fn parses_guest_figures() {
-        let p = parse_procs(&json!({"processes": [{"pid": 7, "cpu_pct": 12.5, "rss_bytes": 4096, "name": "node"}]}));
-        assert_eq!(p, [Proc { pid: 7, cpu_pct: 12.5, rss_bytes: 4096, name: "node".into() }]);
+        let p = parse_procs(
+            &json!({"processes": [{"pid": 7, "cpu_pct": 12.5, "rss_bytes": 4096, "name": "node"}]}),
+        );
+        assert_eq!(
+            p,
+            [Proc {
+                pid: 7,
+                cpu_pct: 12.5,
+                rss_bytes: 4096,
+                name: "node".into()
+            }]
+        );
         let d = parse_disk(&json!({
             "host": {"root": {"used_bytes": 5, "max_bytes": 10}, "image": {"used_bytes": 3, "max_bytes": 9, "shared": true}},
             "guest": {"filesystems": [{"mount": "/", "total_bytes": 100, "used_bytes": 40}],
@@ -707,24 +862,59 @@ mod tests {
     fn process_and_disk_tabs_render() {
         let mut a = sample();
         keys(&mut a, b"\t2");
-        assert!(render(&mut a, 120, 30).join("\n").contains("Reading the guest"));
-        a.procs = ("aaaaaaaaaa".into(), Fetch::Ready(vec![
-            Proc { pid: 1, cpu_pct: 0.0, rss_bytes: 1 << 20, name: "init".into() },
-            Proc { pid: 9, cpu_pct: 55.0, rss_bytes: 300 << 20, name: "node server.js".into() },
-        ]));
+        assert!(
+            render(&mut a, 120, 30)
+                .join("\n")
+                .contains("Reading the guest")
+        );
+        a.procs = (
+            "aaaaaaaaaa".into(),
+            Fetch::Ready(vec![
+                Proc {
+                    pid: 1,
+                    cpu_pct: 0.0,
+                    rss_bytes: 1 << 20,
+                    name: "init".into(),
+                },
+                Proc {
+                    pid: 9,
+                    cpu_pct: 55.0,
+                    rss_bytes: 300 << 20,
+                    name: "node server.js".into(),
+                },
+            ]),
+        );
         let t = render(&mut a, 120, 30).join("\n");
-        assert!(t.contains("2 processes") && t.contains("node server.js") && t.contains("55.0%"), "{t}");
+        assert!(
+            t.contains("2 processes") && t.contains("node server.js") && t.contains("55.0%"),
+            "{t}"
+        );
         keys(&mut a, b"s");
         assert!(a.by_mem);
         keys(&mut a, b"3");
-        a.disk = ("aaaaaaaaaa".into(), Fetch::Ready(DiskInfo {
-            host: vec![("root disk".into(), 1 << 28, 4 << 30, false), ("base image".into(), 1 << 29, 1 << 30, true)],
-            fs: vec![("/".into(), 10 << 30, 2 << 30)],
-            dirs: vec![("/usr".into(), 900 << 20), ("/var/cache".into(), 100 << 20)],
-            guest_error: None,
-        }));
+        a.disk = (
+            "aaaaaaaaaa".into(),
+            Fetch::Ready(DiskInfo {
+                host: vec![
+                    ("root disk".into(), 1 << 28, 4 << 30, false),
+                    ("base image".into(), 1 << 29, 1 << 30, true),
+                ],
+                fs: vec![("/".into(), 10 << 30, 2 << 30)],
+                dirs: vec![("/usr".into(), 900 << 20), ("/var/cache".into(), 100 << 20)],
+                guest_error: None,
+            }),
+        );
         let t = render(&mut a, 120, 36).join("\n");
-        for want in ["On your disk", "root disk", "base image", "shared", "Inside the guest", "Largest directories", "/usr", "/var/cache"] {
+        for want in [
+            "On your disk",
+            "root disk",
+            "base image",
+            "shared",
+            "Inside the guest",
+            "Largest directories",
+            "/usr",
+            "/var/cache",
+        ] {
             assert!(t.contains(want), "missing {want:?} in\n{t}");
         }
     }
@@ -732,7 +922,16 @@ mod tests {
     #[test]
     fn overview_ranks_by_the_chosen_column() {
         let mut a = sample();
-        a.stats.insert("bbbbbbbbbb".into(), Stat { rss_bytes: 1 << 30, cpu_seconds: 1.0, uptime_seconds: 5.0, disk_bytes: 1 << 20, cpu_pct: Some(1.0) });
+        a.stats.insert(
+            "bbbbbbbbbb".into(),
+            Stat {
+                rss_bytes: 1 << 30,
+                cpu_seconds: 1.0,
+                uptime_seconds: 5.0,
+                disk_bytes: 1 << 20,
+                cpu_pct: Some(1.0),
+            },
+        );
         assert_eq!(keys(&mut a, b"o"), [Action::Refresh]);
         assert_eq!(a.mode, Mode::Host);
         // by CPU: claude-proj (7%) first; by RAM: shell-x (1 GiB) first
@@ -740,11 +939,24 @@ mod tests {
         keys(&mut a, b"m");
         assert_eq!(a.ranking()[0], "bbbbbbbbbb");
         let t = render(&mut a, 120, 40).join("\n");
-        for want in ["Host", "8 cores", "CPU", "RAM", "Disk", "NAME", "claude-proj", "shell-x", "sandboxes"] {
+        for want in [
+            "Host",
+            "8 cores",
+            "CPU",
+            "RAM",
+            "Disk",
+            "NAME",
+            "claude-proj",
+            "shell-x",
+            "sandboxes",
+        ] {
             assert!(t.contains(want), "missing {want:?} in\n{t}");
         }
         keys(&mut a, b"\r"); // opens the top one's resources
-        assert_eq!((a.mode.clone(), a.tab, a.current().unwrap().id.clone()), (Mode::Normal, T_RES, "bbbbbbbbbb".into()));
+        assert_eq!(
+            (a.mode.clone(), a.tab, a.current().unwrap().id.clone()),
+            (Mode::Normal, T_RES, "bbbbbbbbbb".into())
+        );
     }
 
     /// `cargo test -p msks --bin msks dump_screens -- --ignored --nocapture`
@@ -752,7 +964,11 @@ mod tests {
     #[ignore]
     fn dump_screens() {
         let mut a = sample();
-        for (name, keys_) in [("resources", &b""[..]), ("disk", b"\t3"), ("overview", b"\x1b\x1b")] {
+        for (name, keys_) in [
+            ("resources", &b""[..]),
+            ("disk", b"\t3"),
+            ("overview", b"\x1b\x1b"),
+        ] {
             keys(&mut a, keys_);
             if name == "overview" {
                 a.mode = Mode::Host;
@@ -766,7 +982,9 @@ mod tests {
         let mut a = sample();
         a.layout(140, 30);
         let (lw, rw) = view::pane_widths(140);
-        let x = (lw..140).find(|x| view::tab_at(&a, *x, lw, rw) == Some(T_LOG)).unwrap();
+        let x = (lw..140)
+            .find(|x| view::tab_at(&a, *x, lw, rw) == Some(T_LOG))
+            .unwrap();
         a.key(Key::Click(x, view::TOP + 1));
         assert_eq!(a.tab, T_LOG);
     }
@@ -783,7 +1001,10 @@ mod tests {
         assert!(!d.contains("5;203") && d.contains(";9"), "{d:?}");
         screen::set_depth(0);
         let d = s.diff(None);
-        assert!(!d.contains("38;") && !d.contains("48;") && d.contains(";7"), "{d:?}");
+        assert!(
+            !d.contains("38;") && !d.contains("48;") && d.contains(";7"),
+            "{d:?}"
+        );
         screen::set_depth(2);
     }
 
@@ -804,8 +1025,8 @@ mod tests {
             keys(&mut a, b"e"),
             [Action::Child(vec![
                 "ssh".into(),
-                "-t".into(),
-                "claude-proj".into()
+                "claude-proj".into(),
+                "-t".into()
             ])]
         );
         assert_eq!(keys(&mut a, b"s"), [Action::Stop("claude-proj".into())]);
@@ -900,7 +1121,7 @@ mod tests {
         let r = keys(&mut a, b"\r");
         assert_eq!(
             r,
-            [Action::Child(
+            [Action::Create(
                 ["run", "codex", "/home/u/w", "--name", "nm"]
                     .map(String::from)
                     .to_vec()
@@ -947,10 +1168,9 @@ mod tests {
         let y = view::TOP + view::card_h(30) + 4;
         let x = 12;
         assert_eq!(view::button_at(x, false), Some(1));
-        assert_eq!(
-            a.key(Key::Click(x, y)),
-            Action::Child(vec!["ssh".into(), "-t".into(), "shell-x".into()])
-        );
+        // stopped: exec does nothing but say why
+        assert_eq!(a.key(Key::Click(x, y)), Action::None);
+        assert!(a.msg.contains("press s"));
         assert_eq!(a.current().unwrap().name, "shell-x");
     }
 }

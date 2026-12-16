@@ -28,7 +28,12 @@ fn panel(lw: u16, rw: u16) -> (u16, u16, u16, usize) {
 const BTN_X: u16 = 3;
 
 fn labels(running: bool) -> [&'static str; 4] {
-    [if running { "stop" } else { "start" }, "exec", "remove", "info"]
+    [
+        if running { "stop" } else { "start" },
+        "exec",
+        "remove",
+        "info",
+    ]
 }
 
 /// Which card button sits at column `x` (the card's button line).
@@ -81,7 +86,8 @@ fn button_style(b: usize, running: bool, hot: bool) -> Style {
     let (calm, bright) = match (b, running) {
         (0, true) => (178, 220),
         (0, false) => (71, 114),
-        (1, _) => (68, 111),
+        (1, false) => (240, 244),
+        (1, true) => (68, 111),
         (2, _) => (167, 210),
         _ => (244, 252),
     };
@@ -149,7 +155,11 @@ const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇',
 
 /// A horizontal gauge `w` cells wide, filled to `frac` (eighth-cell steps).
 fn bar(s: &mut Screen, x: u16, y: u16, w: u16, frac: f64, fill: Color) {
-    let frac = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
+    let frac = if frac.is_finite() {
+        frac.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let mut eighths = (frac * w as f64 * 8.0).round() as usize;
     if frac > 0.0 && eighths == 0 {
         eighths = 1;
@@ -168,7 +178,13 @@ fn bar(s: &mut Screen, x: u16, y: u16, w: u16, frac: f64, fill: Color) {
 }
 
 /// Average the samples into `cols` buckets covering the last `window` seconds.
-pub fn resample(samples: &[Sample], idx: usize, now: f64, window: f64, cols: usize) -> Vec<Option<f64>> {
+pub fn resample(
+    samples: &[Sample],
+    idx: usize,
+    now: f64,
+    window: f64,
+    cols: usize,
+) -> Vec<Option<f64>> {
     let mut sum = vec![0.0; cols];
     let mut n = vec![0u32; cols];
     let start = now - window;
@@ -181,12 +197,22 @@ pub fn resample(samples: &[Sample], idx: usize, now: f64, window: f64, cols: usi
         sum[c] += sm[idx];
         n[c] += 1;
     }
-    (0..cols).map(|c| (n[c] > 0).then(|| sum[c] / n[c] as f64)).collect()
+    (0..cols)
+        .map(|c| (n[c] > 0).then(|| sum[c] / n[c] as f64))
+        .collect()
 }
 
 /// A column chart `h` rows tall in eighth-block steps; `vals` has one value
 /// per column. Empty columns show a faint dot, zero a faint baseline.
-fn chart(s: &mut Screen, x: u16, y: u16, h: u16, vals: &[Option<f64>], max: f64, color: &dyn Fn(f64) -> Color) {
+fn chart(
+    s: &mut Screen,
+    x: u16,
+    y: u16,
+    h: u16,
+    vals: &[Option<f64>],
+    max: f64,
+    color: &dyn Fn(f64) -> Color,
+) {
     let max = if max > 0.0 { max } else { 1.0 };
     for (i, v) in vals.iter().enumerate() {
         let cx = x + i as u16;
@@ -219,7 +245,15 @@ fn rule(s: &mut Screen, x: u16, y: u16, w: u16, st: Style) {
 }
 
 /// Border with the title set into the top edge.
-fn titled_box(s: &mut Screen, x: u16, y: u16, w: u16, h: u16, edge: Style, title: &[(String, Style)]) {
+fn titled_box(
+    s: &mut Screen,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    edge: Style,
+    title: &[(String, Style)],
+) {
     s.boxed(x, y, w, h, edge);
     let mut tx = x + 2;
     s.put(tx - 1, y, " ", edge);
@@ -248,6 +282,17 @@ pub fn draw(app: &App, s: &mut Screen) {
     draw_footer(app, s, w, h);
     match &app.mode {
         Mode::Normal | Mode::Host => {}
+        Mode::Busy(t) => {
+            const F: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            popup(
+                s,
+                "Working",
+                &[format!("{} {t}", F[app.spin % F.len()])],
+                "please wait",
+                SEL,
+            );
+        }
+        Mode::Text(t, lines) => popup(s, t, lines, "any key closes", SEL),
         Mode::Confirm(n) => popup(
             s,
             "Remove",
@@ -261,7 +306,13 @@ pub fn draw(app: &App, s: &mut Screen) {
                 Prompt::GlobalAllow => "Allow (all workspaces)",
                 Prompt::GlobalDeny => "Block (all workspaces)",
             };
-            popup(s, title, &[format!("host or rule: {t}▏")], "Enter ok · Esc cancel", SEL);
+            popup(
+                s,
+                title,
+                &[format!("host or rule: {t}▏")],
+                "Enter ok · Esc cancel",
+                SEL,
+            );
         }
         Mode::Create(c) => {
             let mark = |i: usize| if c.field == i { "▸" } else { " " };
@@ -270,7 +321,12 @@ pub fn draw(app: &App, s: &mut Screen) {
                 "Create a sandbox",
                 &[
                     format!("{} agent:     ◂ {} ▸", mark(0), AGENTS[c.agent]),
-                    format!("{} directory: {}{}", mark(1), c.dir, if c.field == 1 { "▏" } else { "" }),
+                    format!(
+                        "{} directory: {}{}",
+                        mark(1),
+                        c.dir,
+                        if c.field == 1 { "▏" } else { "" }
+                    ),
                     format!(
                         "{} name:      {}{}",
                         mark(2),
@@ -287,7 +343,12 @@ pub fn draw(app: &App, s: &mut Screen) {
 }
 
 fn draw_header(app: &App, s: &mut Screen, w: u16) {
-    s.put(1, 0, " msks ", Style::fg(Color::BLACK).on(Color::BLUE).bold());
+    s.put(
+        1,
+        0,
+        " msks ",
+        Style::fg(Color::BLACK).on(Color::BLUE).bold(),
+    );
     let hint = "Ctrl+s settings";
     let hx = w.saturating_sub(hint.len() as u16 + 1);
     s.put(hx, 0, hint, DIM);
@@ -317,14 +378,26 @@ fn draw_header(app: &App, s: &mut Screen, w: u16) {
 fn draw_cards(app: &App, s: &mut Screen, lw: u16, h: u16) {
     if app.wss.is_empty() {
         s.put(2, TOP + 1, "No sandboxes yet.", DIM);
-        s.put(2, TOP + 3, " c ", Style::fg(Color::BLACK).on(Color::BLUE).bold());
+        s.put(
+            2,
+            TOP + 3,
+            " c ",
+            Style::fg(Color::BLACK).on(Color::BLUE).bold(),
+        );
         s.put(6, TOP + 3, "create one", DIM);
         return;
     }
     let ch = card_h(h);
     let per = cards_visible(h).max(1);
     let full = ch >= 8;
-    for (n, (i, w)) in app.wss.iter().enumerate().skip(app.scroll).take(per).enumerate() {
+    for (n, (i, w)) in app
+        .wss
+        .iter()
+        .enumerate()
+        .skip(app.scroll)
+        .take(per)
+        .enumerate()
+    {
         let y = TOP + n as u16 * ch;
         if y + ch > h - 1 {
             break;
@@ -344,21 +417,61 @@ fn draw_cards(app: &App, s: &mut Screen, lw: u16, h: u16) {
         let dot = if running { "●" } else { "○" };
         s.put(3, y + 1, dot, state_style(&w.status));
         let name_w = inner.saturating_sub(4 + word.len());
-        s.put(5, y + 1, &clip(&w.name, name_w), if sel { SEL } else { BOLD });
-        s.put((lw - 3).saturating_sub(word.len() as u16), y + 1, word, state_style(&w.status));
-        let path = w.mounts.first().map(|m| m.0.as_str()).unwrap_or("(no folder)");
-        s.put(3, y + 2, &clip(&format!("{} · {path}", w.agent()), inner), DIM);
+        s.put(
+            5,
+            y + 1,
+            &clip(&w.name, name_w),
+            if sel { SEL } else { BOLD },
+        );
+        s.put(
+            (lw - 3).saturating_sub(word.len() as u16),
+            y + 1,
+            word,
+            state_style(&w.status),
+        );
+        let path = w
+            .mounts
+            .first()
+            .map(|m| m.0.as_str())
+            .unwrap_or("(no folder)");
+        s.put(
+            3,
+            y + 2,
+            &clip(&format!("{} · {path}", w.agent()), inner),
+            DIM,
+        );
         let st = app.stats.get(&w.id).filter(|_| running);
         if full {
             let cap_ram = (w.mem_mib << 20) as f64;
             let cap_disk = ((w.root_mib + w.home_mib) << 20) as f64;
             let cpu = st.and_then(|s| s.cpu_pct);
-            gauge_line(s, 3, y + 3, inner, "CPU", cpu.map(|p| p / (w.cpus.max(1) as f64 * 100.0)),
-                &cpu.map_or("-".into(), |p| format!("{p:.0}%")));
-            gauge_line(s, 3, y + 4, inner, "RAM", st.map(|t| t.rss_bytes as f64 / cap_ram.max(1.0)),
-                &st.map_or("-".into(), |t| short_bytes(t.rss_bytes)));
-            gauge_line(s, 3, y + 5, inner, "DSK", st.map(|t| t.disk_bytes as f64 / cap_disk.max(1.0)),
-                &st.map_or("-".into(), |t| short_bytes(t.disk_bytes)));
+            gauge_line(
+                s,
+                3,
+                y + 3,
+                inner,
+                "CPU",
+                cpu.map(|p| p / (w.cpus.max(1) as f64 * 100.0)),
+                &cpu.map_or("-".into(), |p| format!("{p:.0}%")),
+            );
+            gauge_line(
+                s,
+                3,
+                y + 4,
+                inner,
+                "RAM",
+                st.map(|t| t.rss_bytes as f64 / cap_ram.max(1.0)),
+                &st.map_or("-".into(), |t| short_bytes(t.rss_bytes)),
+            );
+            gauge_line(
+                s,
+                3,
+                y + 5,
+                inner,
+                "DSK",
+                st.map(|t| t.disk_bytes as f64 / cap_disk.max(1.0)),
+                &st.map_or("-".into(), |t| short_bytes(t.disk_bytes)),
+            );
         } else {
             let line = match st {
                 Some(t) => format!(
@@ -370,29 +483,57 @@ fn draw_cards(app: &App, s: &mut Screen, lw: u16, h: u16) {
                 ),
                 None => w.status.clone(),
             };
-            s.put(3, y + 3, &clip(&line, inner), if running { Style::default() } else { DIM });
+            s.put(
+                3,
+                y + 3,
+                &clip(&line, inner),
+                if running { Style::default() } else { DIM },
+            );
         }
         let mut x = BTN_X;
         for (b, label) in labels(running).iter().enumerate() {
             let hot = sel && app.btn == Some(b) && app.focus == Focus::Cards;
-            x = s.put(x, y + ch - 2, &format!(" {label} "), button_style(b, running, hot)) + 1;
+            x = s.put(
+                x,
+                y + ch - 2,
+                &format!(" {label} "),
+                button_style(b, running, hot),
+            ) + 1;
         }
     }
     if app.wss.len() > per {
         let more = format!(" {}/{} ", app.sel + 1, app.wss.len());
-        s.put(lw.saturating_sub(more.len() as u16 + 2), h - 1 - 1, &more, DIM);
+        s.put(
+            lw.saturating_sub(more.len() as u16 + 2),
+            h - 1 - 1,
+            &more,
+            DIM,
+        );
     }
 }
 
 /// `CPU ███░░░  12%` on one line: label, bar, right-aligned value.
-fn gauge_line(s: &mut Screen, x: u16, y: u16, inner: usize, label: &str, frac: Option<f64>, value: &str) {
+fn gauge_line(
+    s: &mut Screen,
+    x: u16,
+    y: u16,
+    inner: usize,
+    label: &str,
+    frac: Option<f64>,
+    value: &str,
+) {
     s.put(x, y, label, DIM);
     let vw = 6usize;
     let bw = inner.saturating_sub(4 + vw + 1);
     match frac {
         Some(f) if bw >= 4 => {
             bar(s, x + 4, y, bw as u16, f, level_color(f));
-            s.put(x + 4 + bw as u16 + 1 + (vw - value.len().min(vw)) as u16, y, value, Style::fg(level_color(f)));
+            s.put(
+                x + 4 + bw as u16 + 1 + (vw - value.len().min(vw)) as u16,
+                y,
+                value,
+                Style::fg(level_color(f)),
+            );
         }
         Some(f) => {
             s.put(x + 4, y, value, Style::fg(level_color(f)));
@@ -405,7 +546,10 @@ fn gauge_line(s: &mut Screen, x: u16, y: u16, inner: usize, label: &str, frac: O
 
 fn tab_label(app: &App, i: usize, compact: bool) -> String {
     let w = app.current();
-    let (a, n) = (w.map_or(0, |w| w.allow.len()), w.map_or(0, |w| w.mounts.len()));
+    let (a, n) = (
+        w.map_or(0, |w| w.allow.len()),
+        w.map_or(0, |w| w.mounts.len()),
+    );
     match (i, compact) {
         (T_RES, false) => "Resources".into(),
         (T_RES, true) => "Res".into(),
@@ -424,7 +568,9 @@ fn tab_label(app: &App, i: usize, compact: bool) -> String {
 /// (x, width) of every tab, and whether the short labels were needed.
 fn tab_spans(app: &App, x: u16, iw: usize) -> (Vec<(u16, u16)>, bool) {
     for compact in [false, true] {
-        let widths: Vec<u16> = (0..TABS).map(|i| str_width(&tab_label(app, i, compact)) as u16 + 2).collect();
+        let widths: Vec<u16> = (0..TABS)
+            .map(|i| str_width(&tab_label(app, i, compact)) as u16 + 2)
+            .collect();
         if widths.iter().sum::<u16>() as usize + TABS - 1 <= iw || compact {
             let mut at = x;
             let spans = widths
@@ -451,7 +597,11 @@ pub fn tab_at(app: &App, x: u16, lw: u16, rw: u16) -> Option<usize> {
 fn draw_detail(app: &App, s: &mut Screen, lw: u16, rw: u16, h: u16) {
     let (px, pw, x, iw) = panel(lw, rw);
     let Some(ws) = app.current() else { return };
-    let edge = if app.focus == Focus::Detail { SEL } else { FAINT };
+    let edge = if app.focus == Focus::Detail {
+        SEL
+    } else {
+        FAINT
+    };
     let ph = h - 1 - TOP;
     titled_box(
         s,
@@ -494,9 +644,17 @@ fn draw_detail(app: &App, s: &mut Screen, lw: u16, rw: u16, h: u16) {
         T_RULES => {
             let n = ws.allow.len();
             s.put(x, by, &format!("mode: {}", ws.mode), DIM);
-            list(app.rule_sel, n, (bh as usize).saturating_sub(1), focused, s, x, by + 1, iw, |i| {
-                (clip(&ws.allow[i], iw), OK)
-            });
+            list(
+                app.rule_sel,
+                n,
+                (bh as usize).saturating_sub(1),
+                focused,
+                s,
+                x,
+                by + 1,
+                iw,
+                |i| (clip(&ws.allow[i], iw), OK),
+            );
             if n == 0 {
                 s.put(x, by + 1, "No allow rules.", DIM);
             }
@@ -505,7 +663,10 @@ fn draw_detail(app: &App, s: &mut Screen, lw: u16, rw: u16, h: u16) {
             let n = ws.mounts.len();
             list(app.rule_sel, n, bh as usize, focused, s, x, by, iw, |i| {
                 let (host, guest, mode) = &ws.mounts[i];
-                (clip(&format!("{host} → {guest} ({mode})"), iw), Style::default())
+                (
+                    clip(&format!("{host} → {guest} ({mode})"), iw),
+                    Style::default(),
+                )
             });
             if n == 0 {
                 s.put(x, by, "No shared folders.", DIM);
@@ -515,7 +676,13 @@ fn draw_detail(app: &App, s: &mut Screen, lw: u16, rw: u16, h: u16) {
 }
 
 fn draw_log(app: &App, s: &mut Screen, x: u16, y: u16, iw: usize, bh: u16, focused: bool) {
-    let count = |v: Verdict| -> usize { app.log.iter().filter(|r| r.verdict == v).map(|r| r.hits).sum() };
+    let count = |v: Verdict| -> usize {
+        app.log
+            .iter()
+            .filter(|r| r.verdict == v)
+            .map(|r| r.hits)
+            .sum()
+    };
     let total: usize = app.log.iter().map(|r| r.hits).sum();
     let (ok, bad) = (count(Verdict::Allowed), count(Verdict::Blocked));
     let mut cx = s.put(x, y, &format!("{total} total"), DIM);
@@ -524,16 +691,39 @@ fn draw_log(app: &App, s: &mut Screen, x: u16, y: u16, iw: usize, bh: u16, focus
     cx = s.put(cx, y, " · ", FAINT);
     s.put(cx, y, &format!("{bad} blocked"), BAD);
     let hw = iw.saturating_sub(15 + 6 + 10 + 3);
-    s.put(x, y + 1, &format!("{:<15} {:<hw$} {:>5} {}", "Date", "Host", "Hits", "Status"), BOLD);
-    list(app.log_sel, app.log.len(), (bh as usize).saturating_sub(2), focused, s, x, y + 2, iw, |i| {
-        let r = &app.log[i];
-        let (txt, st) = match r.verdict {
-            Verdict::Allowed => ("allowed", OK),
-            Verdict::Blocked => ("blocked", BAD),
-            Verdict::Pending => ("pending", WARN),
-        };
-        (format!("{:<15} {:<hw$} {:>5} {txt}", stamp(r.last), clip(&r.host, hw), r.hits), st)
-    });
+    s.put(
+        x,
+        y + 1,
+        &format!("{:<15} {:<hw$} {:>5} {}", "Date", "Host", "Hits", "Status"),
+        BOLD,
+    );
+    list(
+        app.log_sel,
+        app.log.len(),
+        (bh as usize).saturating_sub(2),
+        focused,
+        s,
+        x,
+        y + 2,
+        iw,
+        |i| {
+            let r = &app.log[i];
+            let (txt, st) = match r.verdict {
+                Verdict::Allowed => ("allowed", OK),
+                Verdict::Blocked => ("blocked", BAD),
+                Verdict::Pending => ("pending", WARN),
+            };
+            (
+                format!(
+                    "{:<15} {:<hw$} {:>5} {txt}",
+                    stamp(r.last),
+                    clip(&r.host, hw),
+                    r.hits
+                ),
+                st,
+            )
+        },
+    );
     if app.log.is_empty() {
         s.put(x, y + 2, "No requests yet.", DIM);
     }
@@ -544,7 +734,10 @@ fn mean_peak(v: &[Option<f64>]) -> (f64, f64) {
     if xs.is_empty() {
         return (0.0, 0.0);
     }
-    (xs.iter().sum::<f64>() / xs.len() as f64, xs.iter().cloned().fold(0.0, f64::max))
+    (
+        xs.iter().sum::<f64>() / xs.len() as f64,
+        xs.iter().cloned().fold(0.0, f64::max),
+    )
 }
 
 /// The scale of a chart: a little over the peak, between a floor and the cap.
@@ -559,9 +752,18 @@ fn draw_resources(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize,
     let samples = app.hist.get(&ws.id).map(|v| v.as_slice()).unwrap_or(&[]);
     let window = app.window_secs();
     let cols = iw;
-    let now = if app.hist_now > 0.0 { app.hist_now } else { samples.last().map_or(0.0, |l| l[0]) };
+    let now = if app.hist_now > 0.0 {
+        app.hist_now
+    } else {
+        samples.last().map_or(0.0, |l| l[0])
+    };
     if samples.is_empty() {
-        s.put(x, y, "No history yet: the daemon keeps the last hour of a running workspace.", DIM);
+        s.put(
+            x,
+            y,
+            "No history yet: the daemon keeps the last hour of a running workspace.",
+            DIM,
+        );
         if !ws.running() {
             s.put(x, y + 1, "Start the workspace to see its charts.", DIM);
         }
@@ -574,9 +776,9 @@ fn draw_resources(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize,
     let cap_ram = (ws.mem_mib << 20) as f64;
     let cap_dsk = ((ws.root_mib + ws.home_mib) << 20) as f64;
     let st = app.stats.get(&ws.id).filter(|_| ws.running());
-    let now_cpu = st.and_then(|t| t.cpu_pct).or_else(|| cpu.iter().rev().flatten().next().copied());
-    let now_ram = st.map(|t| t.rss_bytes as f64).or_else(|| ram.iter().rev().flatten().next().copied());
-    let now_dsk = st.map(|t| t.disk_bytes as f64).or_else(|| dsk.iter().rev().flatten().next().copied());
+    let now_cpu = st.and_then(|t| t.cpu_pct);
+    let now_ram = st.map(|t| t.rss_bytes as f64);
+    let now_dsk = st.map(|t| t.disk_bytes as f64);
     let info = if bh >= 18 { 2 } else { 0 };
     let body = bh.saturating_sub(1 + info);
     let per = (body / 3).max(2);
@@ -590,7 +792,13 @@ fn draw_resources(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize,
     for (name, vals, cap, floor, _unit, now_v, bytes) in metrics {
         let (avg, peak) = mean_peak(vals);
         let sc = scale(peak.max(now_v.unwrap_or(0.0)), floor, cap);
-        let fmt = |v: f64| if bytes { short_bytes(v as u64) } else { format!("{v:.0}%") };
+        let fmt = |v: f64| {
+            if bytes {
+                short_bytes(v as u64)
+            } else {
+                format!("{v:.0}%")
+            }
+        };
         let frac = now_v.map_or(0.0, |v| v / cap.max(1.0));
         let mut cx = s.put(x, yy, name, ACCENT);
         cx += 1;
@@ -617,7 +825,9 @@ fn draw_resources(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize,
         } else if room > tail.len() {
             s.put(cx, yy, &tail, DIM);
         }
-        chart(s, x, yy + 1, ch, vals, sc, &|v| Color::from_frac(v / cap.max(1.0)));
+        chart(s, x, yy + 1, ch, vals, sc, &|v| {
+            Color::from_frac(v / cap.max(1.0))
+        });
         yy += 1 + ch + if per > ch + 1 { 1 } else { 0 };
     }
     let left = format!("-{}", human_secs(window));
@@ -635,7 +845,12 @@ fn draw_resources(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize,
             st.map_or("-".into(), |t| human_secs(t.uptime_seconds)),
         );
         s.put(x, yy + 2, &clip(&l1, iw), DIM);
-        let l2 = format!("network {} · {} rule(s) · {} shared folder(s)", if ws.mode.is_empty() { "-" } else { &ws.mode }, ws.allow.len(), ws.mounts.len());
+        let l2 = format!(
+            "network {} · {} rule(s) · {} shared folder(s)",
+            if ws.mode.is_empty() { "-" } else { &ws.mode },
+            ws.allow.len(),
+            ws.mounts.len()
+        );
         s.put(x, yy + 3, &clip(&l2, iw), DIM);
     }
 }
@@ -649,16 +864,35 @@ impl Color {
 
 fn fetch_note(s: &mut Screen, x: u16, y: u16, ws: &Ws, loading: bool, err: Option<&str>) {
     if !ws.running() {
-        s.put(x, y, "The workspace is stopped: start it to read its guest.", DIM);
+        s.put(
+            x,
+            y,
+            "The workspace is stopped: start it to read its guest.",
+            DIM,
+        );
     } else if let Some(e) = err {
-        s.put(x, y, &clip(&format!("Could not read the guest: {e}"), 200), BAD);
+        s.put(
+            x,
+            y,
+            &clip(&format!("Could not read the guest: {e}"), 200),
+            BAD,
+        );
     } else if loading {
         s.put(x, y, "Reading the guest…", DIM);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_procs(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize, bh: u16, focused: bool) {
+fn draw_procs(
+    app: &App,
+    s: &mut Screen,
+    ws: &Ws,
+    x: u16,
+    y: u16,
+    iw: usize,
+    bh: u16,
+    focused: bool,
+) {
     let (id, f) = &app.procs;
     let mine = *id == ws.id;
     let procs = match (mine, f) {
@@ -683,35 +917,75 @@ fn draw_procs(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize, bh:
     let mut cx = s.put(x, y, &format!("{} processes", v.len()), DIM);
     cx = s.put(cx, y, &format!(" · CPU {tot_cpu:.0}%"), DIM);
     cx = s.put(cx, y, &format!(" · RSS {}", short_bytes(tot_ram)), DIM);
-    s.put(cx, y, &format!(" · sorted by {}", if app.by_mem { "memory" } else { "CPU" }), FAINT);
+    s.put(
+        cx,
+        y,
+        &format!(" · sorted by {}", if app.by_mem { "memory" } else { "CPU" }),
+        FAINT,
+    );
     let cw = iw.saturating_sub(7 + 7 + 9 + 10 + 4);
     s.put(x, y + 1, &format!("{:>6} ", "PID"), BOLD);
-    s.put(x + 7, y + 1, &format!("{:>6} ", "CPU%"), if app.by_mem { BOLD } else { ACCENT.ul() });
-    s.put(x + 14, y + 1, &format!("{:>8} ", "MEM"), if app.by_mem { ACCENT.ul() } else { BOLD });
+    s.put(
+        x + 7,
+        y + 1,
+        &format!("{:>6} ", "CPU%"),
+        if app.by_mem { BOLD } else { ACCENT.ul() },
+    );
+    s.put(
+        x + 14,
+        y + 1,
+        &format!("{:>8} ", "MEM"),
+        if app.by_mem { ACCENT.ul() } else { BOLD },
+    );
     s.put(x + 23, y + 1, "COMMAND", BOLD);
     let ram_cap = (ws.mem_mib << 20).max(1) as f64;
-    list(app.line_sel, v.len(), (bh as usize).saturating_sub(2), focused, s, x, y + 2, iw, |i| {
-        let p = v[i];
-        (
-            format!("{:>6} {:>5.1}% {:>8} {}", p.pid, p.cpu_pct, short_bytes(p.rss_bytes), clip(&p.name, cw + 10)),
-            if p.cpu_pct >= 50.0 {
-                BAD
-            } else if p.cpu_pct >= 10.0 {
-                WARN
-            } else if p.rss_bytes as f64 / ram_cap > 0.2 {
-                Style::fg(Color::MAGENTA)
-            } else {
-                Style::default()
-            },
-        )
-    });
+    list(
+        app.line_sel,
+        v.len(),
+        (bh as usize).saturating_sub(2),
+        focused,
+        s,
+        x,
+        y + 2,
+        iw,
+        |i| {
+            let p = v[i];
+            (
+                format!(
+                    "{:>6} {:>5.1}% {:>8} {}",
+                    p.pid,
+                    p.cpu_pct,
+                    short_bytes(p.rss_bytes),
+                    clip(&p.name, cw + 10)
+                ),
+                if p.cpu_pct >= 50.0 {
+                    BAD
+                } else if p.cpu_pct >= 10.0 {
+                    WARN
+                } else if p.rss_bytes as f64 / ram_cap > 0.2 {
+                    Style::fg(Color::MAGENTA)
+                } else {
+                    Style::default()
+                },
+            )
+        },
+    );
     if v.is_empty() {
         s.put(x, y + 2, "No processes.", DIM);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_disk(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize, bh: u16, focused: bool) {
+fn draw_disk(
+    app: &App,
+    s: &mut Screen,
+    ws: &Ws,
+    x: u16,
+    y: u16,
+    iw: usize,
+    bh: u16,
+    focused: bool,
+) {
     let (id, f) = &app.disk;
     let mine = *id == ws.id;
     let Some(d) = (match (mine, f) {
@@ -737,16 +1011,46 @@ fn draw_disk(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize, bh: 
         if *used == 0 && *label == "snapshot" {
             continue;
         }
-        s.put(x, yy, &format!("{:<w$}", clip(label, lab_w), w = lab_w), DIM);
-        let frac = if *max > 0 { *used as f64 / *max as f64 } else { 0.0 };
-        let col = if *shared { Color::GRAY } else { level_color(frac) };
-        bar(s, x + lab_w as u16 + 1, yy, bw, if *max > 0 { frac } else { 0.0 }, col);
+        s.put(
+            x,
+            yy,
+            &format!("{:<w$}", clip(label, lab_w), w = lab_w),
+            DIM,
+        );
+        let frac = if *max > 0 {
+            *used as f64 / *max as f64
+        } else {
+            0.0
+        };
+        let col = if *shared {
+            Color::GRAY
+        } else {
+            level_color(frac)
+        };
+        bar(
+            s,
+            x + lab_w as u16 + 1,
+            yy,
+            bw,
+            if *max > 0 { frac } else { 0.0 },
+            col,
+        );
         let txt = if *max > 0 {
-            format!("{} / {}{}", short_bytes(*used), short_bytes(*max), if *shared { " shared" } else { "" })
+            format!(
+                "{} / {}{}",
+                short_bytes(*used),
+                short_bytes(*max),
+                if *shared { " shared" } else { "" }
+            )
         } else {
             short_bytes(*used)
         };
-        s.put(x + lab_w as u16 + 2 + bw, yy, &clip(&txt, iw.saturating_sub(lab_w + 2 + bw as usize)), Style::fg(col));
+        s.put(
+            x + lab_w as u16 + 2 + bw,
+            yy,
+            &clip(&txt, iw.saturating_sub(lab_w + 2 + bw as usize)),
+            Style::fg(col),
+        );
         yy += 1;
     }
     yy += 1;
@@ -757,11 +1061,26 @@ fn draw_disk(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize, bh: 
     s.put(x, yy, "Inside the guest", BOLD);
     yy += 1;
     for (mount, total, used) in &d.fs {
-        s.put(x, yy, &format!("{:<w$}", clip(mount, lab_w), w = lab_w), DIM);
+        s.put(
+            x,
+            yy,
+            &format!("{:<w$}", clip(mount, lab_w), w = lab_w),
+            DIM,
+        );
         let frac = *used as f64 / (*total).max(1) as f64;
         bar(s, x + lab_w as u16 + 1, yy, bw, frac, level_color(frac));
-        let txt = format!("{} / {} ({:.0}%)", short_bytes(*used), short_bytes(*total), frac * 100.0);
-        s.put(x + lab_w as u16 + 2 + bw, yy, &clip(&txt, iw.saturating_sub(lab_w + 2 + bw as usize)), Style::fg(level_color(frac)));
+        let txt = format!(
+            "{} / {} ({:.0}%)",
+            short_bytes(*used),
+            short_bytes(*total),
+            frac * 100.0
+        );
+        s.put(
+            x + lab_w as u16 + 2 + bw,
+            yy,
+            &clip(&txt, iw.saturating_sub(lab_w + 2 + bw as usize)),
+            Style::fg(level_color(frac)),
+        );
         yy += 1;
     }
     yy += 1;
@@ -774,11 +1093,30 @@ fn draw_disk(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, iw: usize, bh: 
     let rows = (y + bh).saturating_sub(yy) as usize;
     let top = d.dirs.first().map_or(1, |d| d.1.max(1)) as f64;
     let pw = iw.saturating_sub(10 + 1 + 12).max(8);
-    list(app.line_sel, d.dirs.len(), rows, focused, s, x, yy, iw, |i| {
-        let (p, b) = &d.dirs[i];
-        let n = ((*b as f64 / top) * 10.0).round() as usize;
-        (format!("{:>8} {}{} {}", short_bytes(*b), "▮".repeat(n), " ".repeat(10 - n.min(10)), clip(p, pw)), Style::default())
-    });
+    list(
+        app.line_sel,
+        d.dirs.len(),
+        rows,
+        focused,
+        s,
+        x,
+        yy,
+        iw,
+        |i| {
+            let (p, b) = &d.dirs[i];
+            let n = ((*b as f64 / top) * 10.0).round() as usize;
+            (
+                format!(
+                    "{:>8} {}{} {}",
+                    short_bytes(*b),
+                    "▮".repeat(n),
+                    " ".repeat(10 - n.min(10)),
+                    clip(p, pw)
+                ),
+                Style::default(),
+            )
+        },
+    );
     if d.dirs.is_empty() {
         s.put(x, yy, "No data (du missing in the guest?).", DIM);
     }
@@ -792,7 +1130,12 @@ fn draw_disk_host_fallback(app: &App, s: &mut Screen, ws: &Ws, x: u16, y: u16, i
     s.put(x, y + 1, "root + home  ", DIM);
     let f = used as f64 / cap;
     bar(s, x + 13, y + 1, bw, f, level_color(f));
-    s.put(x + 14 + bw, y + 1, &format!("{} / {}", short_bytes(used), short_bytes(cap as u64)), Style::fg(level_color(f)));
+    s.put(
+        x + 14 + bw,
+        y + 1,
+        &format!("{} / {}", short_bytes(used), short_bytes(cap as u64)),
+        Style::fg(level_color(f)),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -807,12 +1150,21 @@ fn list(
     width: usize,
     line: impl Fn(usize) -> (String, Style),
 ) {
-    let first = if rows == 0 { 0 } else { (sel + 1).saturating_sub(rows).min(n.saturating_sub(rows)) };
+    let first = if rows == 0 {
+        0
+    } else {
+        (sel + 1).saturating_sub(rows).min(n.saturating_sub(rows))
+    };
     for (k, i) in (first..n).take(rows).enumerate() {
         let (txt, st) = line(i);
         if i == sel && focused {
             let pad = width.saturating_sub(str_width(&txt));
-            s.put(x, y + k as u16, &format!("{txt}{}", " ".repeat(pad)), st.rev());
+            s.put(
+                x,
+                y + k as u16,
+                &format!("{txt}{}", " ".repeat(pad)),
+                st.rev(),
+            );
         } else {
             s.put(x, y + k as u16, &txt, st);
         }
@@ -865,7 +1217,12 @@ fn draw_footer(app: &App, s: &mut Screen, w: u16, h: u16) {
     let vx = w.saturating_sub(v.len() as u16);
     s.put(vx, y, &v, bar_st);
     if !app.msg.is_empty() {
-        s.put(1, y, &format!(" {} ", clip(&app.msg, w as usize - 4)), Style::fg(Color::BLACK).on(Color::YELLOW).bold());
+        s.put(
+            1,
+            y,
+            &format!(" {} ", clip(&app.msg, w as usize - 4)),
+            Style::fg(Color::BLACK).on(Color::YELLOW).bold(),
+        );
         return;
     }
     let mut x = 1u16;
@@ -874,13 +1231,21 @@ fn draw_footer(app: &App, s: &mut Screen, w: u16, h: u16) {
         if x + need > vx {
             break;
         }
-        x = s.put(x, y, &format!(" {k} "), Style::fg(Color::WHITE).on(KEY_BG).bold());
+        x = s.put(
+            x,
+            y,
+            &format!(" {k} "),
+            Style::fg(Color::WHITE).on(KEY_BG).bold(),
+        );
         x = s.put(x, y, &format!(" {d}"), bar_st) + 2;
     }
 }
 
 fn draw_global(app: &App, s: &mut Screen) {
-    let mut lines = vec![format!("{} rule(s) apply to every workspace", app.global.len()), String::new()];
+    let mut lines = vec![
+        format!("{} rule(s) apply to every workspace", app.global.len()),
+        String::new(),
+    ];
     for (i, r) in app.global.iter().enumerate() {
         let scope = r.workspace.as_deref().unwrap_or("all");
         let mark = if i == app.global_sel { "▸" } else { " " };
@@ -889,7 +1254,13 @@ fn draw_global(app: &App, s: &mut Screen) {
     if app.global.is_empty() {
         lines.push("  (none)".into());
     }
-    popup(s, "Network rules", &lines, "a allow · b block · d delete · Esc back", SEL);
+    popup(
+        s,
+        "Network rules",
+        &lines,
+        "a allow · b block · d delete · Esc back",
+        SEL,
+    );
 }
 
 fn popup(s: &mut Screen, title: &str, lines: &[String], hint: &str, edge: Style) {
@@ -907,9 +1278,19 @@ fn popup(s: &mut Screen, title: &str, lines: &[String], hint: &str, edge: Style)
     s.boxed(x, y, w, h, edge.on(Color::Idx(235)));
     s.put(x + 2, y, &format!(" {title} "), edge.on(Color::Idx(235)));
     for (i, l) in lines.iter().enumerate().take(h as usize - 4) {
-        s.put(x + 2, y + 1 + i as u16, &clip(l, w as usize - 4), Style::default().on(Color::Idx(235)));
+        s.put(
+            x + 2,
+            y + 1 + i as u16,
+            &clip(l, w as usize - 4),
+            Style::default().on(Color::Idx(235)),
+        );
     }
-    s.put(x + 2, y + h - 2, &clip(hint, w as usize - 4), DIM.on(Color::Idx(235)));
+    s.put(
+        x + 2,
+        y + h - 2,
+        &clip(hint, w as usize - 4),
+        DIM.on(Color::Idx(235)),
+    );
 }
 
 // ---- host overview -------------------------------------------------------
@@ -926,23 +1307,58 @@ fn draw_host(app: &App, s: &mut Screen, w: u16, h: u16) {
         s.put(x + 6, y, "no data from the daemon yet", DIM);
         return;
     };
-    s.put(x + 6, y, &format!("{} cores · load {:.2} · {} running", host.cpus, host.load1, app.wss.iter().filter(|w| w.running()).count()), DIM);
+    s.put(
+        x + 6,
+        y,
+        &format!(
+            "{} cores · load {:.2} · {} running",
+            host.cpus,
+            host.load1,
+            app.wss.iter().filter(|w| w.running()).count()
+        ),
+        DIM,
+    );
     y += 2;
     let cpu_now = host.samples.last().map_or(0.0, |l| l[1]);
     let ram_used = host.mem_total.saturating_sub(host.mem_available);
     let disk_used = host.disk_total.saturating_sub(host.disk_free);
     let bw = iw.saturating_sub(8 + 44).clamp(8, 50) as u16;
     let rows = [
-        ("CPU", cpu_now / 100.0, format!("{cpu_now:.0}% busy · sandboxes {vms_cpu:.0}% of one core")),
-        ("RAM", ram_used as f64 / host.mem_total.max(1) as f64,
-            format!("{} of {} used · sandboxes {}", short_bytes(ram_used), short_bytes(host.mem_total), short_bytes(vms))),
-        ("Disk", disk_used as f64 / host.disk_total.max(1) as f64,
-            format!("{} free of {} · sandboxes {}", short_bytes(host.disk_free), short_bytes(host.disk_total), short_bytes(vms_disk))),
+        (
+            "CPU",
+            cpu_now / 100.0,
+            format!("{cpu_now:.0}% busy · sandboxes {vms_cpu:.0}% of one core"),
+        ),
+        (
+            "RAM",
+            ram_used as f64 / host.mem_total.max(1) as f64,
+            format!(
+                "{} of {} used · sandboxes {}",
+                short_bytes(ram_used),
+                short_bytes(host.mem_total),
+                short_bytes(vms)
+            ),
+        ),
+        (
+            "Disk",
+            disk_used as f64 / host.disk_total.max(1) as f64,
+            format!(
+                "{} free of {} · sandboxes {}",
+                short_bytes(host.disk_free),
+                short_bytes(host.disk_total),
+                short_bytes(vms_disk)
+            ),
+        ),
     ];
     for (name, f, txt) in rows {
         s.put(x, y, name, BOLD);
         bar(s, x + 6, y, bw, f, level_color(f));
-        s.put(x + 7 + bw, y, &clip(&txt, iw.saturating_sub(7 + bw as usize)), DIM);
+        s.put(
+            x + 7 + bw,
+            y,
+            &clip(&txt, iw.saturating_sub(7 + bw as usize)),
+            DIM,
+        );
         y += 1;
     }
     y += 1;
@@ -950,16 +1366,40 @@ fn draw_host(app: &App, s: &mut Screen, w: u16, h: u16) {
     let n = app.wss.len() as u16;
     if h >= 28 + 2 && h > y + 2 * 5 + n + 6 {
         let window = app.window_secs();
-        let now = if app.hist_now > 0.0 { app.hist_now } else { host.samples.last().map_or(0.0, |l| l[0]) };
+        let now = if app.hist_now > 0.0 {
+            app.hist_now
+        } else {
+            host.samples.last().map_or(0.0, |l| l[0])
+        };
         let half = (iw / 2).saturating_sub(1);
-        for (k, (name, idx, cap, bytes)) in [("CPU", 1usize, 100.0, false), ("RAM", 2, host.mem_total as f64, true)].into_iter().enumerate() {
+        for (k, (name, idx, cap, bytes)) in [
+            ("CPU", 1usize, 100.0, false),
+            ("RAM", 2, host.mem_total as f64, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let cx = x + (k * (half + 2)) as u16;
             let vals = resample(&host.samples, idx, now, window, half);
             let (_, peak) = mean_peak(&vals);
             s.put(cx, y, &format!("{name} · last {}", human_secs(window)), DIM);
             let sc = scale(peak, if bytes { (256u64 << 20) as f64 } else { 10.0 }, cap);
-            s.put(cx + half as u16 - 12, y, &format!("0–{}", if bytes { short_bytes(sc as u64) } else { format!("{sc:.0}%") }), FAINT);
-            chart(s, cx, y + 1, 3, &vals, sc, &|v| level_color(v / cap.max(1.0)));
+            s.put(
+                cx + half as u16 - 12,
+                y,
+                &format!(
+                    "0–{}",
+                    if bytes {
+                        short_bytes(sc as u64)
+                    } else {
+                        format!("{sc:.0}%")
+                    }
+                ),
+                FAINT,
+            );
+            chart(s, cx, y + 1, 3, &vals, sc, &|v| {
+                level_color(v / cap.max(1.0))
+            });
         }
         y += 5;
     }
@@ -979,25 +1419,59 @@ fn draw_host(app: &App, s: &mut Screen, w: u16, h: u16) {
     y += 1;
     let order = app.ranking();
     let avail = (h - 1).saturating_sub(y + 1) as usize;
-    let first = if avail == 0 { 0 } else { (app.rank_sel + 1).saturating_sub(avail).min(order.len().saturating_sub(avail)) };
+    let first = if avail == 0 {
+        0
+    } else {
+        (app.rank_sel + 1)
+            .saturating_sub(avail)
+            .min(order.len().saturating_sub(avail))
+    };
     for (k, id) in order.iter().enumerate().skip(first).take(avail) {
-        let Some(wsr) = app.wss.iter().find(|w| w.id == *id) else { continue };
+        let Some(wsr) = app.wss.iter().find(|w| w.id == *id) else {
+            continue;
+        };
         let yy = y + (k - first) as u16;
         let st = app.stats.get(id).filter(|_| wsr.running());
         let hot = k == app.rank_sel;
         if hot {
-            s.fill(x - 1, yy, iw as u16 + 2, 1, Style::default().on(Color::Idx(237)));
+            s.fill(
+                x - 1,
+                yy,
+                iw as u16 + 2,
+                1,
+                Style::default().on(Color::Idx(237)),
+            );
         }
         let bgc = if hot { Color::Idx(237) } else { Color::Default };
-        s.put(x, yy, &clip(&wsr.name, name_w - 1), if hot { SEL.on(bgc) } else { BOLD });
-        s.put(x + name_w as u16 + 1, yy, wsr.status_word(), state_style(&wsr.status).on(bgc));
+        s.put(
+            x,
+            yy,
+            &clip(&wsr.name, name_w - 1),
+            if hot { SEL.on(bgc) } else { BOLD },
+        );
+        s.put(
+            x + name_w as u16 + 1,
+            yy,
+            wsr.status_word(),
+            state_style(&wsr.status).on(bgc),
+        );
         let cells = [
-            (st.and_then(|t| t.cpu_pct).map(|p| p / (wsr.cpus.max(1) as f64 * 100.0)),
-                st.and_then(|t| t.cpu_pct).map_or("-".into(), |p| format!("{p:.0}%"))),
-            (st.map(|t| t.rss_bytes as f64 / ((wsr.mem_mib << 20).max(1)) as f64),
-                st.map_or("-".into(), |t| short_bytes(t.rss_bytes))),
-            (st.map(|t| t.disk_bytes as f64 / (((wsr.root_mib + wsr.home_mib) << 20).max(1)) as f64),
-                st.map_or("-".into(), |t| short_bytes(t.disk_bytes))),
+            (
+                st.and_then(|t| t.cpu_pct)
+                    .map(|p| p / (wsr.cpus.max(1) as f64 * 100.0)),
+                st.and_then(|t| t.cpu_pct)
+                    .map_or("-".into(), |p| format!("{p:.0}%")),
+            ),
+            (
+                st.map(|t| t.rss_bytes as f64 / ((wsr.mem_mib << 20).max(1)) as f64),
+                st.map_or("-".into(), |t| short_bytes(t.rss_bytes)),
+            ),
+            (
+                st.map(|t| {
+                    t.disk_bytes as f64 / (((wsr.root_mib + wsr.home_mib) << 20).max(1)) as f64
+                }),
+                st.map_or("-".into(), |t| short_bytes(t.disk_bytes)),
+            ),
         ];
         for (c, (f, txt)) in cells.iter().enumerate() {
             let cx = x + (name_w + 9 + c * col) as u16;
