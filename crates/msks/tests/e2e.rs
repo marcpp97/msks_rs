@@ -28,7 +28,11 @@ fn start() -> Daemon {
 }
 
 fn start_env(extra: &[(&str, String)]) -> Daemon {
-    let dir = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap(), extra)
+}
+
+/// A daemon on an existing state directory (a restart keeps the rows).
+fn start_in(dir: tempfile::TempDir, extra: &[(&str, String)]) -> Daemon {
     // A free port, probed then released; tests run in parallel in one process.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -1426,6 +1430,81 @@ fn api(dir: &Path, method: &str, path: &str, body: Option<&str>) -> (u16, serde_
     (code.trim().parse().unwrap(), v)
 }
 
+/// Kill this test's leftover VMMs only: a bare `pkill -x fake-ch` also
+/// takes down the VMs of every test running beside it.
+fn kill_vmms_of(dir: &Path) {
+    let pat = format!("fake-ch.*{}", dir.display());
+    let _ = Command::new("pkill").args(["-f", &pat]).status();
+}
+
+/// The live VMM's pid for a workspace (fake-ch here), from its pid file.
+fn vmm_pid(dir: &Path, id: &str) -> u32 {
+    std::fs::read_to_string(dir.join("vms").join(id).join("vmm.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn status_of(dir: &Path, id: &str) -> String {
+    let (c, v) = api(dir, "GET", &format!("/api/v1/workspaces/{id}"), None);
+    assert_eq!(c, 200, "{v}");
+    v["status"].as_str().unwrap_or_default().to_string()
+}
+
+/// The status watcher: a VMM that dies under a running row turns the row
+/// `stopped` (and publishes it), and start works again afterwards.
+#[test]
+fn status_follows_a_vmm_that_died() {
+    let d = start_env(&[("MSKSD_EVENT_POLL_S", "0.2".into())]);
+    let dir = d.dir.path();
+    let id = plain_workspace(dir, "dies", false);
+    let (c, v) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/start"), Some("{}"));
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(status_of(dir, &id), "running");
+    let pid = vmm_pid(dir, &id);
+    assert!(Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    let t = Instant::now();
+    while status_of(dir, &id) != "stopped" {
+        assert!(t.elapsed() < Duration::from_secs(5), "row still {}", status_of(dir, &id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (c, v) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/start"), Some("{}"));
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(status_of(dir, &id), "running");
+    let (c, _) = api(dir, "POST", &format!("/api/v1/workspaces/{id}/stop"), Some("{}"));
+    assert_eq!(c, 200);
+}
+
+/// A daemon restarted after its VMs died (host reboot) settles the rows
+/// before it serves: no poll needed (the interval here is an hour).
+#[test]
+fn a_restarted_daemon_does_not_list_dead_vms_running() {
+    let mut d = start_env(&[("MSKSD_EVENT_POLL_S", "3600".into())]);
+    let id = plain_workspace(d.dir.path(), "reboot", false);
+    let (c, v) = api(d.dir.path(), "POST", &format!("/api/v1/workspaces/{id}/start"), Some("{}"));
+    assert_eq!(c, 200, "{v}");
+    let pid = vmm_pid(d.dir.path(), &id);
+    // The host goes down: daemon and VMM die without a stop.
+    let _ = d.child.kill();
+    let _ = d.child.wait();
+    assert!(Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(200));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::mem::replace(&mut d.dir, tmp);
+    let _ = std::fs::remove_file(dir.path().join("s.sock"));
+    let d2 = start_in(dir, &[("MSKSD_EVENT_POLL_S", "3600".into())]);
+    // The CA file is left from the first daemon, so start_in's wait proves
+    // less here: wait until the API answers. With an hour between polls only
+    // the startup pass can have settled the row.
+    let t = Instant::now();
+    while api(d2.dir.path(), "GET", "/api/v1/health", None).0 != 200 {
+        assert!(t.elapsed() < Duration::from_secs(10), "the restarted daemon never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(status_of(d2.dir.path(), &id), "stopped");
+}
+
 const PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator@laptop";
 
 /// A kernel stub and a small qcow2 base in the daemon's directory (made once).
@@ -2050,7 +2129,7 @@ fn shell_runs_commands_through_the_guest_agent() {
     let (code, _, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"");
     assert_ne!(code, 0);
     assert!(err.contains("no session"), "{err}");
-    let _ = std::process::Command::new("pkill").args(["-x", "fake-ch"]).status();
+    kill_vmms_of(dir);
 }
 
 #[test]
@@ -2845,7 +2924,7 @@ fn suspend_and_resume_through_snapshot() {
     let (_, v) = api(dir, "POST", &url("stop"), None);
     assert!(v.get("suspended").is_none(), "{v}");
     assert!(!snap.exists());
-    let _ = Command::new("pkill").args(["-x", "fake-ch"]).status();
+    kill_vmms_of(dir);
 }
 
 #[test]

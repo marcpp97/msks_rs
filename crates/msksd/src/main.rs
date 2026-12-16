@@ -30,6 +30,7 @@ mod swapstream;
 mod tls;
 mod upstream;
 mod volumes;
+mod watcher;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -292,6 +293,7 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
         hub,
         consent,
         proxies: Default::default(),
+        in_flight: Default::default(),
         host_tools: Arc::new(host_tools::HostTools::load(&vmm.state_dir)),
         secrets,
         store,
@@ -312,6 +314,8 @@ async fn serve(env: &msks_core::settings::Env, cli_config: Option<String>) -> Re
     upstream::install(up);
     secrets::seed_probe(&state).await;
     secrets::spawn_sweep(&state);
+    watcher::scan_once(&state).await;
+    watcher::spawn(&state);
     lifecycle::spawn(&state);
     stats::spawn(&state);
     interceptor.spawn();
