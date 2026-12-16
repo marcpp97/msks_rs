@@ -331,7 +331,9 @@ impl Guard {
     }
     fn resume(&mut self) {
         self.0 = Some(RawTty::enter());
-        write_out("\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h");
+        // The child (an agent with its own full-screen UI) may have left the
+        // alternate screen: enter it again.
+        write_out("\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h");
     }
 }
 
