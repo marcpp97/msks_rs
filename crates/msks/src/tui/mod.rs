@@ -333,7 +333,10 @@ impl Guard {
         self.0 = Some(RawTty::enter());
         // The child (an agent with its own full-screen UI) may have left the
         // alternate screen: enter it again.
-        write_out("\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h");
+        // Whatever it printed on the normal screen on its way out (an
+        // agent's "resume this session" line) is erased: back to the cursor
+        // saved on entering, clear below, and enter again.
+        write_out("\x1b[?1049l\x1b[?1048l\x1b[J\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h");
     }
 }
 
