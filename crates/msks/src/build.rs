@@ -323,7 +323,8 @@ async fn exec(c: &Client, ws: &str, script: &str, verbose: bool) -> Result<()> {
     let o = session::Opts {
         user: Some("root".into()),
         tty: Some(false),
-        command: vec!["sh".into(), "-lc".into(), script.into()],
+        // `session` already wraps one command line in `sh -lc`.
+        command: vec![script.into()],
         ..Default::default()
     };
     let code = session::run(c, ws, &o).await;
