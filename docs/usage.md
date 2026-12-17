@@ -49,7 +49,6 @@ msks ls                         # list; also: info, stop, reset, rename, clone, 
 msks shell <name>                 # a shell in the workspace (guest agent over vsock, no ssh)
 msks agent <name> [-a agent] [args]   # open the image's agent (dev: claude) or the one named with -a
 msks cp ./f <name>:/dst         # copy in or out (docker cp style; trailing / = contents)
-msks console <name>             # serial console
 msks logs <name> [-n 50] [-f]   # what the guest printed on the console (saved; works after it stopped)
 msks uninstall                  # remove what `msksd setup` added (asks first; --dry-run)
 msks proxy ...                  # -R / -L port proxies
@@ -260,7 +259,7 @@ firewalld puts every new interface in its default zone, which drops DHCP (udp 67
 
 ### Console history
 
-`msksd` keeps its own connection to each VM's serial port from before the boot and saves what the guest prints (`<state>/vms/<id>/console.log`, the last 256 KiB). `msks console <name>` replays the last 64 KiB first, so a guest that boots without a network or without sshd can still be diagnosed after the fact; several consoles may attach at once. The websocket console goes through the same socket. `msks logs <name>` prints that file without attaching (`-n N` the last N lines, `-f` keeps following it).
+`msksd` keeps its own connection to each VM's serial port from before the boot and saves what the guest prints (`<state>/vms/<id>/console.log`, the last 256 KiB). `msks logs <name>` shows it, so a guest that boots without a network or without sshd can still be diagnosed after the fact; several consoles may attach at once. The websocket console goes through the same socket. `msks logs <name>` prints that file without attaching (`-n N` the last N lines, `-f` keeps following it).
 
 ### Tab completion
 

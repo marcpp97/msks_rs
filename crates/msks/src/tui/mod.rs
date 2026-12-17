@@ -354,6 +354,8 @@ pub async fn run(c: &Client) -> Result<()> {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let mut app = App::new(cwd);
+    // Only the operator may read the global rules (the daemon answers 403 to the rest).
+    app.operator = get(c, "/api/v1/policy").await.is_some();
     let mut prev = Prev(HashMap::new());
     let mut guard = Guard::enter();
     let mut shown: Option<screen::Screen> = None;
@@ -1041,7 +1043,7 @@ mod tests {
         assert!(matches!(a.mode, Mode::Confirm(_)));
         assert_eq!(keys(&mut a, b"x"), [Action::None]);
         assert_eq!(a.mode, Mode::Normal);
-        assert_eq!(keys(&mut a, b"d"), [Action::None]);
+        assert_eq!(keys(&mut a, b"r"), [Action::None]);
         assert_eq!(keys(&mut a, b"y"), [Action::Remove("claude-proj".into())]);
         assert_eq!(keys(&mut a, b"\x03"), [Action::Quit]);
     }

@@ -452,9 +452,6 @@ enum Cmd {
     },
     /// Full-screen view of the sandboxes (what plain `msks` opens on a terminal).
     Tui,
-    /// Attach to the workspace's serial console (Ctrl-] then q to leave).
-    #[command(hide = true)]
-    Console { workspace: String },
     /// What the guest printed on its serial console, also after it stopped.
     Logs {
         workspace: String,
@@ -1158,6 +1155,12 @@ async fn run(mut cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
+        if f == Some("settings") {
+            for k in settings::KEYS {
+                println!("{}", k.0);
+            }
+            return Ok(());
+        }
         if f == Some("agents") {
             for a in sbx::AGENTS {
                 println!("{}", a.name);
@@ -1469,13 +1472,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         Cmd::Schedule(t) => return timers::run_schedule(&c, t, as_json()).await,
         other => cli.cmd = other,
     }
-    if let Cmd::Console { workspace } = &cli.cmd {
-        use std::io::IsTerminal;
-        if std::io::stderr().is_terminal() {
-            eprintln!("Console of {workspace}. Leave with Ctrl-] then q.");
-        }
-        return forward::console(c, ws(workspace, "/console")).await;
-    }
     if let Cmd::Forward {
         workspace,
         port,
@@ -1519,7 +1515,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         | Cmd::Version
         | Cmd::Names { .. }
         | Cmd::Tui
-        | Cmd::Console { .. }
         | Cmd::Logs { .. } => {
             unreachable!()
         }
@@ -2437,6 +2432,8 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
                 && first.as_deref() == Some("agent")
             {
                 out.push((path.clone(), "agents"));
+            } else if prefix == "settings" && first.as_deref() == Some("key") {
+                out.push((path.clone(), "settings"));
             } else if prefix == "kit" && matches!(first.as_deref(), Some("name" | "names")) {
                 out.push((path.clone(), "kits"));
             } else if prefix == "template"
@@ -2458,7 +2455,7 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
                 .is_some_and(|p| p.get_id() == "workspace")
             {
                 let filter = match path.as_str() {
-                    "stop" | "suspend" | "console" | "shell" | "exec" => "active",
+                    "stop" | "suspend" | "shell" | "exec" => "active",
                     "start" | "resume" => "stopped",
                     _ => "",
                 };
@@ -2478,7 +2475,7 @@ const ZSH_DYNAMIC: &str = r#"
 _msks_ws() {
     local f=
     case $words[2] in
-        stop|suspend|console|shell|exec) f=active ;;
+        stop|suspend|shell|exec) f=active ;;
         start|resume) f=stopped ;;
     esac
     local -a names

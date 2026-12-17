@@ -240,6 +240,8 @@ pub struct App {
     pub global_sel: usize,
     pub mode: Mode,
     pub msg: String,
+    /// Whether this user may manage the global network rules (operator).
+    pub operator: bool,
     pub spin: usize,
     pub cwd: String,
     pub version: String,
@@ -277,6 +279,7 @@ impl App {
             global_sel: 0,
             mode: Mode::Normal,
             msg: String::new(),
+            operator: true,
             cwd,
             version: env!("CARGO_PKG_VERSION").into(),
             cols: 80,
@@ -380,6 +383,9 @@ impl App {
                     field: 0,
                 });
             }
+            Key::Char('n') if !self.operator => {
+                self.msg = "global network rules are for the operator (root)".into();
+            }
             Key::Char('n') => {
                 self.mode = Mode::Global;
                 return Action::Refresh;
@@ -423,7 +429,7 @@ impl App {
                 Key::Enter => return self.press(self.btn),
                 Key::Char('s') => return self.press(Some(0)),
                 Key::Char('e') => return self.press(Some(1)),
-                Key::Char('d') | Key::Char('r') => return self.press(Some(2)),
+                Key::Char('r') => return self.press(Some(2)),
                 Key::Char('i') => return self.press(Some(3)),
                 _ => {}
             }

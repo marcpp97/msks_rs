@@ -761,3 +761,4 @@ F7: clippy de `msks`/`msksd` sin avisos propios (quedan 2 de `msks-vmm`: demasia
 - Comprobado: tests unitarios de `msks` (113) y e2e `port_publish`, `agent`, `shell`, `completion`, `console`, `sbx_verbs`; completado bash simulado con `COMP_WORDS`.
 - NO comprobado: `volumes.dir` con virtiofs en otra ruta; login real; TUI en terminal real; `agent` entrando en el directorio con Claude real.
 - Scripts tocados: `scripts/real-vm-test.sh`, `real-image-test.sh` (solo nombres de verbos). No hay que reconstruir imágenes.
+- (17/12, 2.ª tanda) `console` borrado (verbo y e2e; el websocket `/console` de la API sigue); TUI: `d` ya no borra, solo `r`; `n` solo para el operador (la TUI sondea `/api/v1/policy` al abrir; sin permiso no muestra la tecla y avisa); `daemon status` solo da la memoria del demonio (VmRSS); Tab de `settings get|set|unset`. Comprobado: unit (113) y e2e filtrados (19).

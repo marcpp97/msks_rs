@@ -84,61 +84,6 @@ pub async fn run(c: Client, path: String, listen: Option<String>) -> Result<()> 
     }
 }
 
-/// Interactive console: stdin in raw mode, escape `Ctrl-]` then `q`.
-pub async fn console(c: Client, path: String) -> Result<()> {
-    let raw = RawTty::enter();
-    let (mut tx, mut rx) = c.websocket(&path).await?.split();
-    let mut out = tokio::io::stdout();
-    let mut inp = tokio::io::stdin();
-    let up = async {
-        let mut buf = [0u8; 1024];
-        let mut armed = false;
-        loop {
-            let n = inp.read(&mut buf).await?;
-            if n == 0 {
-                return anyhow::Ok(());
-            }
-            let mut send = Vec::with_capacity(n);
-            for &b in &buf[..n] {
-                if armed {
-                    armed = false;
-                    if b == b'q' {
-                        return Ok(());
-                    }
-                    send.push(0x1d);
-                }
-                if b == 0x1d {
-                    armed = true;
-                } else {
-                    send.push(b);
-                }
-            }
-            if !send.is_empty() {
-                tx.send(Message::Binary(send.into())).await?;
-            }
-        }
-    };
-    let down = async {
-        while let Some(m) = rx.next().await {
-            match m? {
-                Message::Binary(b) => {
-                    out.write_all(&b).await?;
-                    out.flush().await?;
-                }
-                Message::Close(Some(f)) if u16::from(f.code) >= 4000 => {
-                    bail!("console refused ({}): {}", u16::from(f.code), f.reason)
-                }
-                Message::Close(_) => break,
-                _ => {}
-            }
-        }
-        anyhow::Ok(())
-    };
-    let r = tokio::select! { r = up => r, r = down => r };
-    drop(raw);
-    r
-}
-
 /// Puts the terminal on stdin in raw mode (no echo) and restores it on drop.
 /// Nothing happens when stdin is not a terminal.
 pub(crate) struct RawTty(Option<libc::termios>);

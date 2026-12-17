@@ -1195,7 +1195,8 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             v.extend([("Tab", "cards"), ("o", "overview"), ("q", "quit")]);
             v
         }
-        Mode::Normal => vec![
+        Mode::Normal => {
+            let mut v = vec![
             ("↑↓", "navigate"),
             ("←→", "button"),
             ("Enter", "run"),
@@ -1205,7 +1206,12 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             ("o", "overview"),
             ("n", "network"),
             ("q", "quit"),
-        ],
+            ];
+            if !app.operator {
+                v.retain(|k| k.0 != "n");
+            }
+            v
+        }
         _ => vec![("Esc", "cancel")],
     }
 }
