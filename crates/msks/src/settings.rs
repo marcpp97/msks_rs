@@ -12,8 +12,8 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("agent.image", "MSKSC_AGENT_IMAGE", "image `run` creates workspaces from (default alpine-dev)"),
     ("agent.ask", "MSKSC_AGENT_ASK", "1: agents ask for permissions instead of running automatic"),
     ("agent.user", "MSKSC_AGENT_USER", "guest user the agents run as (default root)"),
-    ("volumes.dir", "MSKSC_VOLUMES_DIR", "folder for named volumes, absolute (default ~/.local/state/msks/volumes); old ones stay"),
-    ("ssh.retries", "MSKSC_SSH_RETRIES", "retries after a rejected key"),
+    ("data.dir", "MSKSC_STATE_DIR", "where the client keeps volumes, skills and sessions, absolute (default ~/.local/state/msks); old data stays"),
+    ("volumes.dir", "MSKSC_VOLUMES_DIR", "folder for named volumes, absolute; overrides data.dir (default <data.dir>/volumes)"),
 ];
 
 #[derive(Subcommand)]
@@ -86,16 +86,18 @@ pub fn run(c: SettingsCmd, json_out: bool) -> Result<()> {
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
+                let val = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
+                let kw = KEYS.iter().map(|x| x.0.len()).max().unwrap_or(0);
+                let vw = KEYS.iter().map(|x| val(x.0).len()).max().unwrap_or(0);
                 for (k, _, d) in KEYS {
-                    let v = m.get(*k).and_then(Value::as_str).unwrap_or("-");
-                    println!("{k:<14} {v:<16} {d}");
+                    println!("{k:<kw$}  {:<vw$}  {d}", val(k));
                 }
             }
         }
         SettingsCmd::Set { key, value } => {
             known(&key)?;
-            if key == "volumes.dir" && !value.starts_with('/') {
-                bail!("volumes.dir wants an absolute path (got {value:?})");
+            if matches!(key.as_str(), "volumes.dir" | "data.dir") && !value.starts_with('/') {
+                bail!("{key} wants an absolute path (got {value:?})");
             }
             m.insert(key, Value::String(value));
             save(&m)?;

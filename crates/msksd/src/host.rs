@@ -513,7 +513,16 @@ pub fn run_doctor(env: &Env) -> anyhow::Result<i32> {
 
 // ---- setup ----------------------------------------------------------------------------------
 
-pub fn unit_text(msksd: &str, uplink: Option<&str>) -> String {
+/// The data folder of the unit already installed, so a re-run of `setup` keeps it.
+pub fn installed_data_dir() -> Option<String> {
+    let t = std::fs::read_to_string(UNIT_PATH).ok()?;
+    t.lines()
+        .find_map(|l| l.trim().strip_prefix("Environment=MSKSD_STATE_DIR="))
+        .map(|d| d.trim().to_string())
+        .filter(|d| d.starts_with('/'))
+}
+
+pub fn unit_text(msksd: &str, uplink: Option<&str>, state_dir: &str) -> String {
     let mut s = format!(
         "[Unit]\n\
          Description=msks daemon (workspaces as cloud-hypervisor microvms)\n\
@@ -533,11 +542,13 @@ pub fn unit_text(msksd: &str, uplink: Option<&str>) -> String {
     if let Some(u) = uplink {
         s.push_str(&format!("Environment=MSKSD_EGRESS_UPLINK={u}\n"));
     }
+    // systemd makes (and owns) /var/lib/msksd; a custom folder is made by setup.
+    let state_directory = if state_dir == DAEMON_HOME { "StateDirectory=msksd\n" } else { "" };
     s.push_str(&format!(
         "Environment=MSKSD_SOCKET={SOCKET_PATH}\n\
          Environment=MSKSD_SOCKET_GROUP={ACCESS_GROUP}\n\
-         Environment=MSKSD_STATE_DIR={DAEMON_HOME}\n\
-         StateDirectory=msksd\n\
+         Environment=MSKSD_STATE_DIR={state_dir}\n\
+         {state_directory}\
          RuntimeDirectory=msks\n\
          KillMode=mixed\n\
          Restart=always\n\
@@ -585,6 +596,8 @@ pub struct SetupOpts {
     /// The account that gets the `msks` and `kvm` groups.
     pub user: Option<String>,
     pub uplink: Option<String>,
+    /// Where the daemon keeps workspaces, images and its database (default `/var/lib/msksd`).
+    pub data_dir: Option<String>,
     /// Where the daemon binary lands (`/usr/local/bin/msksd`).
     pub install_dir: String,
 }
@@ -664,11 +677,20 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
             )));
         }
         if o.keep_data {
+            let kept = o.data_dir.as_deref().unwrap_or(DAEMON_HOME);
             v.push(Step::Note(format!(
-                "kept: {DAEMON_HOME} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the `{ACCESS_GROUP}` group"
+                "kept: {kept} (workspaces), {CONFIG_FILE}, the {DAEMON_USER} account and the `{ACCESS_GROUP}` group"
             )));
         } else {
             v.push(sh(&format!("rm -rf {DAEMON_HOME} /etc/msks /run/msks")));
+            // A custom data folder: only a plain absolute path of depth 2 or more.
+            if let Some(d) = o.data_dir.as_deref().filter(|d| {
+                *d != DAEMON_HOME
+                    && d.matches('/').count() >= 2
+                    && !d.contains(|c: char| c.is_whitespace() || "'\"$`\\;&|*?".contains(c))
+            }) {
+                v.push(sh(&format!("rm -rf '{d}'")));
+            }
             v.push(sh(&format!("userdel {DAEMON_USER} 2>/dev/null || true; groupdel {DAEMON_USER} 2>/dev/null || true")));
             // Deleting the group drops every member at once.
             v.push(sh(&format!("groupdel {ACCESS_GROUP} 2>/dev/null || true")));
@@ -825,9 +847,13 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(sh(&format!("modprobe {m} || true")));
     }
     if !o.no_service {
+        let state_dir = o.data_dir.as_deref().unwrap_or(DAEMON_HOME);
+        if state_dir != DAEMON_HOME {
+            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0750", state_dir]));
+        }
         v.push(Step::Write {
             path: UNIT_PATH.into(),
-            content: unit_text(&dest, o.uplink.as_deref()),
+            content: unit_text(&dest, o.uplink.as_deref(), state_dir),
             mode: 0o644,
             keep_existing: false,
         });
@@ -1434,6 +1460,20 @@ mod tests {
         assert!(plan(&h, &o, &exe.to_string_lossy(), true).iter().any(
             |s| matches!(s, Step::Run(a) if a.iter().any(|x| x.contains("--realpath 0 -- /") && x.contains("old or broken")))
         ));
+    }
+
+    #[test]
+    fn a_custom_data_dir_goes_into_the_unit_and_is_created_for_the_daemon() {
+        let u = unit_text("/usr/local/bin/msksd", None, "/mnt/big/msks");
+        assert!(u.contains("MSKSD_STATE_DIR=/mnt/big/msks") && !u.contains("StateDirectory="));
+        assert!(unit_text("/usr/local/bin/msksd", None, DAEMON_HOME).contains("StateDirectory=msksd"));
+        let o = SetupOpts {
+            data_dir: Some("/mnt/big/msks".into()),
+            install_dir: "/usr/local/bin".into(),
+            ..Default::default()
+        };
+        let steps = plan(&Fake::default(), &o, "/x/msksd", true);
+        assert!(steps.iter().any(|s| matches!(s, Step::Run(a) if a[0] == "install" && a.contains(&"/mnt/big/msks".to_string()))));
     }
 
     #[test]

@@ -132,7 +132,7 @@ Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code ac
 
 ### Agent skills
 
-`msks skills` follows `sbx skills`: one **store on the host** (`~/.local/state/msks/agent-skills`, `MSKSC_SKILLS_STORE` overrides), shared by all workspaces.
+`msks skills` follows `sbx skills`: one **store on the host** (`<data.dir>/agent-skills`, `~/.local/state/msks/agent-skills` by default; `MSKSC_SKILLS_STORE` overrides), shared by all workspaces.
 - `add REPOSITORY [-s NAME]… [-f]`: skills from a git repository (`owner/repo` or an https/ssh URL; needs `git` on the host) or from a local directory; every `SKILL.md` directory found (depth ≤ 4) unless `-s`. Replacing asks, or `-f`. The origin is remembered for `update`.
 - `import [--dry-run] [-f] [-v]`: from `~/.agents/skills`, `~/.claude/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, `~/.cursor/skills`, `~/.factory/skills` (first copy wins; dot names and links inside a skill are skipped).
 - `ls` (`-q`, `--json`), `rm SKILL… [-f]`, `update [SKILL…]` (replaces the stored copy, local edits included).
@@ -141,7 +141,7 @@ Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (b
 
 ## Named volumes
 
-`msks volume create|ls|inspect|rm` manage directories in `~/.local/state/msks/volumes/<name>` (`MSKSC_VOLUMES_DIR`). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
+`msks volume create|ls|inspect|rm` manage directories in `<data.dir>/volumes/<name>` (`~/.local/state/msks/volumes` by default; `settings set volumes.dir` or `MSKSC_VOLUMES_DIR` override). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
 
 ## TTL and scheduled commands
 
@@ -255,7 +255,7 @@ firewalld puts every new interface in its default zone, which drops DHCP (udp 67
 
 ### Uninstall
 
-`msks uninstall` (it runs `sudo msksd setup --uninstall`, passing `-y`, `--keep-data` and `--dry-run` through) shows what it will remove and asks you to type `yes` (`-y` skips it, `--dry-run` only prints). It stops the service (which stops the VMs), deletes the `msks-*` nftables tables and taps, the unit, sysctl/modules files, the setuid helper, `/usr/local/bin/{msks,msksd}` and the pinned cloud-hypervisor build `setup` downloaded, then `/var/lib/msksd` (workspaces, images, CA), `/etc/msks`, the `msksd` account and the `msks` group (which drops every member at once). `--keep-data` keeps workspaces, config, account and group. Not undone: packages installed by dnf/apt, `ip_forward` until reboot, and each user's `~/.config/msks`. Binaries under `/usr/bin` (a package) are left to the package manager.
+`msks uninstall` (it runs `sudo msksd setup --uninstall`, passing `-y`, `--keep-data` and `--dry-run` through) shows what it will remove and asks you to type `yes` (`-y` skips it, `--dry-run` only prints). It stops the service (which stops the VMs), deletes the `msks-*` nftables tables and taps, the unit, sysctl/modules files, the setuid helper, `/usr/local/bin/{msks,msksd}` and the pinned cloud-hypervisor build `setup` downloaded, then `/var/lib/msksd` or the `--data-dir` folder (workspaces, images, CA), `/etc/msks`, the `msksd` account and the `msks` group (which drops every member at once). `--keep-data` keeps workspaces, config, account and group. Not undone: packages installed by dnf/apt, `ip_forward` until reboot, and each user's `~/.config/msks`. Binaries under `/usr/bin` (a package) are left to the package manager.
 
 ### Console history
 

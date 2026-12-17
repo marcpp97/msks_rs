@@ -87,6 +87,9 @@ enum Cmd {
         /// Uplink interface for guest egress (default: the default route's).
         #[arg(long)]
         uplink: Option<String>,
+        /// Folder for workspaces, images and the database, absolute (default /var/lib/msksd; setup keeps the one already installed). Existing data is not moved.
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<String>,
     },
     /// Drive one microVM directly (debug; reads MSKSD_* settings).
     Vm {
@@ -156,7 +159,13 @@ async fn main() -> Result<()> {
             yes,
             user,
             uplink,
+            data_dir,
         }) => {
+            if let Some(d) = &data_dir
+                && !d.starts_with('/')
+            {
+                anyhow::bail!("--data-dir wants an absolute path (got {d:?})");
+            }
             // SAFETY: plain identity query.
             if root.is_none() && !dry_run && unsafe { libc::geteuid() } != 0 {
                 anyhow::bail!("msksd setup must run as root (sudo), or use --dry-run / --root DIR");
@@ -175,6 +184,7 @@ async fn main() -> Result<()> {
                     &host::regular_users(),
                 ),
                 uplink: uplink.or_else(host::detect_uplink),
+                data_dir: data_dir.or_else(|| if root.is_none() { host::installed_data_dir() } else { None }),
                 // Run from a system bin directory (package, install.sh): stay there.
                 install_dir: match std::path::Path::new(&exe).parent().and_then(|p| p.to_str()) {
                     Some(d @ ("/usr/bin" | "/usr/local/bin")) => d.into(),

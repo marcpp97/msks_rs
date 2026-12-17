@@ -52,11 +52,7 @@ pub fn volumes_dir() -> Result<PathBuf> {
     {
         return Ok(d.into());
     }
-    let base = match std::env::var("XDG_STATE_HOME") {
-        Ok(x) if !x.is_empty() => PathBuf::from(x),
-        _ => PathBuf::from(std::env::var("HOME").context("HOME is not set")?).join(".local/state"),
-    };
-    Ok(base.join("msks/volumes"))
+    Ok(crate::sshsessions::state_dir().join("volumes"))
 }
 
 fn dir_of(root: &Path, name: &str) -> Result<PathBuf> {
