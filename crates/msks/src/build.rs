@@ -244,7 +244,12 @@ async fn build_in(
     }
     .await;
     spin.stop();
-    up?;
+    up.with_context(|| {
+        format!(
+            "the guest of {} did not answer: its image has no msks agent (an image from before msks-guestd, e.g. an imported original alpine-base). Rebuild it with scripts/publish-images.sh and import it again",
+            plan.from
+        )
+    })?;
     let mut env: Vec<(String, String)> = Vec::new();
     let mut copy_i = 0;
     let total = plan.steps.len();
