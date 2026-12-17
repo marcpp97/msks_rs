@@ -61,6 +61,18 @@ fn remember(t: &mut Table, ws: &str, host: &str, port: Option<u16>, ttl: f64) {
     *e = e.max(now() + ttl);
 }
 
+/// What a decider's verdict did to a hold.
+#[derive(Debug)]
+pub enum Resolved {
+    /// No such hold for this workspace (already resolved, timed out, never held).
+    NotHeld,
+    /// The hold was popped but no decision was committed: it was denied
+    /// (`gone`), as the original answers.
+    Gone,
+    /// The decision was committed.
+    Decided,
+}
+
 pub struct ConsentEngine {
     store: Store,
     hub: Arc<EventHub>,
@@ -327,21 +339,17 @@ impl ConsentEngine {
         let _ = self.store.consent_clear_tilrestart(ws);
     }
 
-    /// A decider's verdict. `None` when the hold is gone or not this workspace's.
-    pub fn resolve(
-        &self,
-        ws: &str,
-        rid: &str,
-        allow: bool,
-        by: &str,
-        duration: &str,
-    ) -> Option<Value> {
+    /// A decider's verdict on a hold of this workspace (see [`Resolved`]).
+    pub fn resolve(&self, ws: &str, rid: &str, allow: bool, by: &str, duration: &str) -> Resolved {
         let hold = {
             let mut s = self.st();
             if s.holds.get(rid).is_none_or(|h| h.ws != ws) {
-                return None;
+                return Resolved::NotHeld;
             }
-            s.holds.remove(rid)?
+            match s.holds.remove(rid) {
+                Some(h) => h,
+                None => return Resolved::NotHeld,
+            }
         };
         hold.timeout.abort();
         let decision = if allow { "allowed" } else { "denied" };
@@ -370,6 +378,14 @@ impl ConsentEngine {
             let table = if allow { &mut s.allows } else { &mut s.denies };
             remember(table, ws, host, port, t);
         }
+        if row.is_none() {
+            // No committed decision backs this hold (a racing timeout won
+            // the row, or the write failed). Expire it now, as the
+            // original: with the hold popped and its timeout aborted
+            // nothing else would, and a pending row blocks the
+            // destination's dedup slot until the startup reaper.
+            let _ = self.store.consent_expire_pending(rid);
+        }
         let _ = hold.tx.send(verdict);
         self.publish(
             "egress.resolved",
@@ -381,7 +397,11 @@ impl ConsentEngine {
             hold.owner,
         );
         self.broadcast_rules(ws);
-        row.map(|r| public(&r))
+        if row.is_some() {
+            Resolved::Decided
+        } else {
+            Resolved::Gone
+        }
     }
 
     /// Revoke an in-effect verdict: flip the row, forget the memory, clear the kernel.
@@ -553,8 +573,14 @@ mod engine_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         // A decision for another workspace's hold is refused.
-        assert!(e.resolve("other", &rid, true, "t", "5m").is_none());
-        assert!(e.resolve("w", &rid, true, "t", "5m").is_some());
+        assert!(matches!(
+            e.resolve("other", &rid, true, "t", "5m"),
+            Resolved::NotHeld
+        ));
+        assert!(matches!(
+            e.resolve("w", &rid, true, "t", "5m"),
+            Resolved::Decided
+        ));
         assert_eq!(t.await.unwrap(), Verdict::Allow { ttl: 300.0 });
         assert!(matches!(
             port.remembered("w", Some("b.test"), 443),
@@ -563,6 +589,34 @@ mod engine_tests {
         assert!(port.remembered("w", Some("b.test"), 80).is_none());
         e.on_workspace_stop("w");
         assert!(port.remembered("w", Some("b.test"), 443).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_hold_whose_row_was_lost_is_gone_and_denied() {
+        let (e, _d) = engine(30.0);
+        e.register_decider(e.new_client(), "w");
+        let p2 = e.port();
+        let t = tokio::spawn(async move { p2.hold("w", "d.test", 443).await });
+        let rid = loop {
+            if let Some(id) = e.st().holds.keys().next().cloned() {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        // A racing timeout won the row: it is no longer pending.
+        assert!(e.store.consent_expire_pending(&rid).unwrap());
+        assert!(matches!(
+            e.resolve("w", &rid, true, "t", "5m"),
+            Resolved::Gone
+        ));
+        assert!(matches!(t.await.unwrap(), Verdict::Deny { .. }));
+        assert!(e.st().holds.is_empty());
+        assert!(e.port().remembered("w", Some("d.test"), 443).is_none());
+        // Nothing left to decide.
+        assert!(matches!(
+            e.resolve("w", &rid, true, "t", "5m"),
+            Resolved::NotHeld
+        ));
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::api::{ApiError, ApiResult, Shared, db, workspace_or_404};
 use crate::auth::Scoped;
+use crate::consent::Resolved;
 
 pub async fn get_egress(
     State(st): Shared,
@@ -198,24 +199,27 @@ pub async fn decide(
         b.decision == "allow",
         b.duration.clone(),
     );
-    let row =
+    let resolved =
         tokio::task::spawn_blocking(move || st2.consent.resolve(&id, &rid2, allow, "token", &dur))
             .await
             .map_err(ApiError::internal)?;
-    if row.is_none() {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "no held request with that id",
-        ));
-    }
-    Ok(Json(json!({
-        "id": rid,
-        "verdict": {
+    // As the original: a hold popped without a committed decision was
+    // denied for this once (`gone`), and the decider is told so.
+    let verdict = match resolved {
+        Resolved::NotHeld => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "no held request with that id",
+            ));
+        }
+        Resolved::Gone => json!({"decision": "deny", "reason": "gone", "duration": "once"}),
+        Resolved::Decided => json!({
             "decision": b.decision,
             "reason": "decided",
             "duration": b.duration,
-        },
-    })))
+        }),
+    };
+    Ok(Json(json!({"id": rid, "verdict": verdict})))
 }
 
 pub async fn revoke(
