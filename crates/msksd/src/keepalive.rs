@@ -27,7 +27,11 @@ impl Keepalive {
     pub fn new(interval: Duration, timeout: Duration) -> Keepalive {
         let mut tick = tokio::time::interval_at(Instant::now() + interval, interval);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        Keepalive { tick, timeout, awaiting: None }
+        Keepalive {
+            tick,
+            timeout,
+            awaiting: None,
+        }
     }
 
     pub fn from_settings(s: &ServerSettings) -> Keepalive {
