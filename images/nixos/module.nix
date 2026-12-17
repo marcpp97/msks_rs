@@ -67,7 +67,8 @@ in
       restartIfChanged = false;
       environment.MSKS_GUESTD_PATH = "${cfg.package}/bin/msks-guestd";
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/msks-guestd";
+        # Commands wait for msks-seed's marker (shares mounted, keys planted).
+        ExecStart = "${cfg.package}/bin/msks-guestd --seed-gate /run/msks/seed-done";
         Restart = "always";
         RestartSec = 1;
         KillMode = "process";
