@@ -141,7 +141,7 @@ Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (b
 
 ## Named volumes
 
-`msks volume create|ls|inspect|rm` manage directories in `<data.dir>/volumes/<name>` (`~/.local/state/msks/volumes` by default; `settings set volumes.dir` or `MSKSC_VOLUMES_DIR` override). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
+`msks volume create|ls|inspect|rm` manage directories in `<data.dir>/volumes/<name>` (`~/.local/state/msks/volumes` by default; `MSKSC_VOLUMES_DIR` overrides). `msks create|run --volume NAME:/guest/path[:ro|rw]` shares one into the workspace over virtiofs (it is made on first use). A volume outlives `msks rm` and several workspaces can mount it. No quota, and as with every share a workspace with mounts cannot be suspended. `volume rm` refuses while a workspace mounts it unless `-f`.
 
 ## TTL and scheduled commands
 

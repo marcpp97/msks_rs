@@ -56,7 +56,7 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `port ls/publish/unpublish` | `msks port ls/publish/unpublish`, misma sintaxis `[[IP:]PUERTO:]PUERTO_SANDBOX[/tcp]`; sin puerto de host usa el mismo número; solo tcp | ✔ |
 | `template ls/inspect/rm/load/save` | `msks template ls/info/rm/import/save` (`save`: el disco raíz de un workspace parado, aplanado, pasa a ser una imagen; el home no entra) | ✔ |
 | `template prune` | `msks template prune [--dry-run]` (quita las imágenes que ningún workspace usa y que no son la predeterminada) | ✔ (F1b) |
-| `settings get/ls/set/unset` | `msks settings …` (`~/.config/msks/settings.json`: `agent.image`, `agent.ask`, `agent.user`, `data.dir`, `volumes.dir`) | ✔ |
+| `settings get/ls/set/unset` | `msks settings …` (`~/.config/msks/settings.json`: `agent.image`, `agent.ask`, `agent.user`, `data.dir`) | ✔ |
 | `daemon status/start/stop/restart/logs`, `log-level` | `msks daemon …` (systemctl y journalctl; sin `log-level`) | ◐ |
 | `policy allow/deny/check/ls/rm` | `msks policy …` | ✔ |
 | `policy approval ls/inspect/respond` | `msks policy approval ls/respond/watch <ws>` (= `egress ls/decide/watch`; `--option allow\|deny`) | ✔ (F1b; `inspect` = `ls --json`) |
