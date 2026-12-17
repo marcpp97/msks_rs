@@ -71,14 +71,20 @@ fn start_in(dir: tempfile::TempDir, extra: &[(&str, String)]) -> Daemon {
 }
 
 /// A public key file for the client: a create without one refuses.
+/// Written once per process: tests run in parallel, and rewriting the file
+/// on every call (truncate, then write) let a reader see it empty.
 fn test_pubkey() -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!("msks-e2e-{}.pub", std::process::id()));
-    std::fs::write(
-        &p,
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl e2e\n",
-    )
-    .unwrap();
-    p
+    static P: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let p = std::env::temp_dir().join(format!("msks-e2e-{}.pub", std::process::id()));
+        std::fs::write(
+            &p,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl e2e\n",
+        )
+        .unwrap();
+        p
+    })
+    .clone()
 }
 
 /// The client with `--json`, so tests read the daemon's answers as data.
