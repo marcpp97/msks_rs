@@ -12,6 +12,7 @@ mod forward;
 mod help;
 mod host_tool;
 mod identity;
+mod build;
 mod kit;
 mod login;
 mod mcp;
@@ -643,6 +644,22 @@ enum Cmd {
 enum ImageCmd {
     /// List the images (reference, origin, size, default).
     Ls,
+    /// Build an image from a Msksfile (FROM, RUN, COPY, ENV, AGENT): a throwaway
+    /// sandbox runs the steps and its disk is saved as the image. No layer cache.
+    Build {
+        /// The file (default: ./Msksfile).
+        #[arg(short = 'f', long = "file", default_value = "Msksfile")]
+        file: String,
+        /// Name of the image: `name` or `name:version`.
+        #[arg(short = 't', long = "tag")]
+        tag: String,
+        /// Let the build sandbox reach any host (the default is the `balanced` list).
+        #[arg(long)]
+        open_network: bool,
+        /// Show what each step prints, not only when it fails.
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Save a stopped workspace's root disk as a new image (sbx template save).
     Save {
         workspace: String,
@@ -1969,6 +1986,23 @@ async fn run(mut cli: Cli) -> Result<()> {
                     )
                     .await?
                 }
+            }
+            ImageCmd::Build {
+                file,
+                tag,
+                open_network,
+                verbose,
+            } => {
+                build::run(
+                    &c,
+                    build::Args {
+                        file: file.into(),
+                        tag,
+                        open_network,
+                        verbose,
+                    },
+                )
+                .await?
             }
             ImageCmd::Save {
                 workspace,

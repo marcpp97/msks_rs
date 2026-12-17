@@ -83,3 +83,30 @@ rootfs.
 
 These recipes have not been booted yet; see `PLAN-RUST.md` (phase 12) for
 what has been verified.
+
+## Build an image from a Msksfile
+
+`msks template build -t mi-imagen[:version] [-f Msksfile]` makes an image without Docker:
+a throwaway sandbox boots from the `FROM` image, runs the steps as root through the guest
+agent, and its root disk is saved like `msks template save`. Then
+`msks create NAME --image mi-imagen`.
+
+```
+# Msksfile
+FROM alpine-base:3.22
+RUN apk add --no-cache git ripgrep nodejs npm
+COPY ./dotfiles/ /home/msks/
+ENV EDITOR=nano
+AGENT claude
+```
+
+- `FROM image[:version]` (first, once), `RUN command`, `COPY src dst`, `ENV KEY=VALUE`,
+  `AGENT name` (writes `/etc/msks/agent`). `#` comments; `\` continues a line.
+- `COPY` sources must sit inside the Msksfile's folder; `dst` is an absolute guest path
+  (files arrive owned by root: `RUN chown` if needed). A trailing `/` copies the contents.
+- `ENV` applies to the following `RUN`s and is kept in `/etc/profile.d/99-msks-env.sh`.
+- The build sandbox uses the default network list (`balanced`: Alpine, npm, GitHub…).
+  `--open-network` lets it reach any host; `--verbose` prints each step's output
+  (otherwise only the last lines of a failing step).
+- No layer cache: each build starts from the `FROM` image. A failed build removes its sandbox.
+- Not verified on KVM yet (unit tests cover the parser only).
