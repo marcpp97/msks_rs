@@ -17,16 +17,76 @@ pub struct Agent {
 }
 
 pub const AGENTS: &[Agent] = &[
-    Agent { name: "claude", package: None, command: "claude", auto: "--dangerously-skip-permissions", script: None },
-    Agent { name: "codex", package: Some("@openai/codex"), command: "codex", auto: "--dangerously-bypass-approvals-and-sandbox", script: None },
-    Agent { name: "gemini", package: Some("@google/gemini-cli"), command: "gemini", auto: "--yolo", script: None },
-    Agent { name: "opencode", package: Some("opencode-ai"), command: "opencode", auto: "", script: None },
-    Agent { name: "copilot", package: Some("@github/copilot"), command: "copilot", auto: "--allow-all-tools", script: None },
-    Agent { name: "cursor", package: None, command: "cursor-agent", auto: "--force", script: Some("https://cursor.com/install") },
-    Agent { name: "kiro", package: None, command: "kiro-cli", auto: "", script: Some("https://cli.kiro.dev/install") },
-    Agent { name: "droid", package: None, command: "droid", auto: "", script: Some("https://app.factory.ai/cli") },
-    Agent { name: "devin", package: None, command: "devin", auto: "", script: Some("https://cli.devin.ai/install.sh") },
-    Agent { name: "shell", package: None, command: "bash -l", auto: "", script: None },
+    Agent {
+        name: "claude",
+        package: None,
+        command: "claude",
+        auto: "--dangerously-skip-permissions",
+        script: None,
+    },
+    Agent {
+        name: "codex",
+        package: Some("@openai/codex"),
+        command: "codex",
+        auto: "--dangerously-bypass-approvals-and-sandbox",
+        script: None,
+    },
+    Agent {
+        name: "gemini",
+        package: Some("@google/gemini-cli"),
+        command: "gemini",
+        auto: "--yolo",
+        script: None,
+    },
+    Agent {
+        name: "opencode",
+        package: Some("opencode-ai"),
+        command: "opencode",
+        auto: "",
+        script: None,
+    },
+    Agent {
+        name: "copilot",
+        package: Some("@github/copilot"),
+        command: "copilot",
+        auto: "--allow-all-tools",
+        script: None,
+    },
+    Agent {
+        name: "cursor",
+        package: None,
+        command: "cursor-agent",
+        auto: "--force",
+        script: Some("https://cursor.com/install"),
+    },
+    Agent {
+        name: "kiro",
+        package: None,
+        command: "kiro-cli",
+        auto: "",
+        script: Some("https://cli.kiro.dev/install"),
+    },
+    Agent {
+        name: "droid",
+        package: None,
+        command: "droid",
+        auto: "",
+        script: Some("https://app.factory.ai/cli"),
+    },
+    Agent {
+        name: "devin",
+        package: None,
+        command: "devin",
+        auto: "",
+        script: Some("https://cli.devin.ai/install.sh"),
+    },
+    Agent {
+        name: "shell",
+        package: None,
+        command: "bash -l",
+        auto: "",
+        script: None,
+    },
 ];
 
 /// The command line that starts the agent. By default agents run in their
@@ -35,7 +95,11 @@ pub const AGENTS: &[Agent] = &[
 /// `MSKSC_AGENT_ASK=1` starts them in their normal, asking mode.
 pub fn launch(a: &Agent) -> String {
     let ask = std::env::var("MSKSC_AGENT_ASK").is_ok_and(|v| !v.is_empty() && v != "0");
-    if ask || a.auto.is_empty() { a.command.to_string() } else { format!("{} {}", a.command, a.auto) }
+    if ask || a.auto.is_empty() {
+        a.command.to_string()
+    } else {
+        format!("{} {}", a.command, a.auto)
+    }
 }
 
 /// What makes an agent pick up its last conversation (unverified for all but
@@ -69,7 +133,15 @@ pub fn session_args(line: &str, detach_key: &str) -> Result<Vec<String>> {
     crate::session::detach_byte(detach_key)?;
     let mut a = ssh_agent_args(line.to_string());
     // After `-l user -t`, before the command.
-    a.splice(3..3, ["--session".into(), SESSION.into(), "--detach-keys".into(), detach_key.into()]);
+    a.splice(
+        3..3,
+        [
+            "--session".into(),
+            SESSION.into(),
+            "--detach-keys".into(),
+            detach_key.into(),
+        ],
+    );
     Ok(a)
 }
 
@@ -78,14 +150,23 @@ pub fn attach_args(detach_key: &str) -> Result<Vec<String>> {
     crate::session::detach_byte(detach_key)?;
     let mut a = ssh_agent_args(String::new());
     a.pop();
-    a.extend(["--session".into(), SESSION.into(), "--attach-only".into(), "--detach-keys".into(), detach_key.into()]);
+    a.extend([
+        "--session".into(),
+        SESSION.into(),
+        "--attach-only".into(),
+        "--detach-keys".into(),
+        detach_key.into(),
+    ]);
     Ok(a)
 }
 
 /// Guest user the agents run as: root by default (the microVM is the
 /// sandbox). `MSKSC_AGENT_USER=msks` runs them as the unprivileged user.
 pub fn ssh_agent_args(line: String) -> Vec<String> {
-    let user = std::env::var("MSKSC_AGENT_USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "root".into());
+    let user = std::env::var("MSKSC_AGENT_USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "root".into());
     // Claude Code refuses its no-prompt mode as root unless told it is in a sandbox.
     let line = format!("export IS_SANDBOX=1; {line}");
     vec!["-l".into(), user, "-t".into(), line]
@@ -165,11 +246,21 @@ pub fn sandbox_name(agent: &str, dir: &str) -> String {
     let clean: String = format!("{agent}-{base}")
         .to_ascii_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let t = clean.trim_matches(|c| c == '-' || c == '.');
     let t: String = t.chars().take(63).collect();
-    if t.len() < 2 { format!("{agent}-sandbox") } else { t }
+    if t.len() < 2 {
+        format!("{agent}-sandbox")
+    } else {
+        t
+    }
 }
 
 /// Guest roots a mount may not sit at or under (the daemon refuses them).
@@ -179,7 +270,11 @@ const RESERVED_GUEST: [&str; 4] = ["/proc", "/sys", "/dev", "/run"];
 /// user's home are reserved only as exact paths: anything below them is fine.
 pub fn reserved_guest_root(guest: &str) -> Option<&'static str> {
     let g = guest.trim_end_matches('/');
-    if let Some(h) = msks_core::mounts::HOME_GUEST_EXACT.iter().copied().find(|h| g == *h) {
+    if let Some(h) = msks_core::mounts::HOME_GUEST_EXACT
+        .iter()
+        .copied()
+        .find(|h| g == *h)
+    {
         return Some(h);
     }
     RESERVED_GUEST
@@ -193,10 +288,19 @@ pub fn alternate_guest_path(host: &str) -> String {
     let base = host.rsplit('/').find(|s| !s.is_empty()).unwrap_or("work");
     let clean: String = base
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let clean = clean.trim_matches('.');
-    format!("/workspace/{}", if clean.is_empty() { "work" } else { clean })
+    format!(
+        "/workspace/{}",
+        if clean.is_empty() { "work" } else { clean }
+    )
 }
 
 /// Where `msks run` mounts `dir` in the guest: the same path (also under
@@ -208,7 +312,10 @@ pub fn guest_dir_for(dir: &str) -> (String, Option<String>) {
     let warn = "WARNING: this is your whole home directory (ssh keys, tokens...): \
                 run from a project directory to share less";
     match reserved_guest_root(dir) {
-        None => (dir.to_string(), whole_home.then(|| format!("mounted at the same path; {warn}"))),
+        None => (
+            dir.to_string(),
+            whole_home.then(|| format!("mounted at the same path; {warn}")),
+        ),
         Some(r) => {
             let alt = alternate_guest_path(dir);
             let mut note = format!("mounted at {alt} because {r} is reserved in the guest");
@@ -245,6 +352,66 @@ pub fn wait_mounted(path: &str) -> String {
     )
 }
 
+/// A one-line spinner on stderr for steps that take a moment. Silent when
+/// stderr is not a terminal (the caller prints plain text then).
+pub struct Spinner {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Spinner {
+    pub fn start(msg: &str) -> Self {
+        use std::io::{IsTerminal, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        if !std::io::stderr().is_terminal() {
+            return Self { stop, thread: None };
+        }
+        let (flag, msg) = (stop.clone(), msg.to_string());
+        let thread = std::thread::spawn(move || {
+            let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let mut i = 0;
+            while !flag.load(Ordering::Relaxed) {
+                eprint!("\r\x1b[K{} {msg}", frames[i % frames.len()]);
+                std::io::stderr().flush().ok();
+                i += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            eprint!("\r\x1b[K");
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.thread.is_some()
+    }
+
+    pub fn stop(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// The daemon accepts only letters, digits and `_` in a secret name.
+fn secret_name(svc: &str) -> String {
+    svc.replace('-', "_")
+}
+
 const SERVICES: &[&str] = &["anthropic", "openai", "github", "google"];
 
 fn cache_path() -> std::path::PathBuf {
@@ -278,7 +445,7 @@ async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
         let key = format!("{ws_id}/{svc}");
         let mut sentinel = cache[&key].as_str().map(str::to_string);
         if sentinel.is_none() {
-            let body = json!({"name": svc, "dests": dests, "value": val.trim(), "workspaces": [ws_id]});
+            let body = json!({"name": secret_name(svc), "dests": dests, "value": val.trim(), "workspaces": [ws_id]});
             match call(c, Method::POST, "/api/v1/secrets", Some(body)).await {
                 Ok(row) => {
                     sentinel = row["sentinel"].as_str().map(str::to_string);
@@ -335,17 +502,27 @@ fn install_part(a: &Agent) -> String {
 }
 
 /// Where vendor installers put their binaries.
-const SCRIPT_PATH: &str = "export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HOME/.cursor/bin:$PATH\"; ";
+const SCRIPT_PATH: &str =
+    "export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HOME/.cursor/bin:$PATH\"; ";
 
 /// The command `run` sends: install the agent when missing, go to the
 /// workspace directory and start it.
 pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
     let mut s = install_part(a);
-    let target = if dir == CLONE_DIR { format!("\"{dir}\"") } else { quote(dir) };
+    let target = if dir == CLONE_DIR {
+        format!("\"{dir}\"")
+    } else {
+        quote(dir)
+    };
     if dir != CLONE_DIR {
         s.push_str(&wait_mounted(dir));
     }
-    s.push_str(&format!("{}cd {target} && {}exec {}", seed_for(a, &target), crate::mcp::setup_line(a.name), launch(a)));
+    s.push_str(&format!(
+        "{}cd {target} && {}exec {}",
+        seed_for(a, &target),
+        crate::mcp::setup_line(a.name),
+        launch(a)
+    ));
     for e in extra {
         s.push(' ');
         s.push_str(&quote(e));
@@ -370,7 +547,9 @@ pub const AGENT_FILE: &str = "/etc/msks/agent";
 /// `/etc/msks/agent`. Without that file (or with an unknown name) it prints a
 /// notice and exits: nothing is installed and no agent is guessed.
 pub fn agent_line(exports: &str, cont: bool) -> String {
-    let mut s = format!("{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; ");
+    let mut s = format!(
+        "{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; "
+    );
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
         s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {s}{m}exec {l};; ", s = seed_for(a, "\"$HOME\""), n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
@@ -387,6 +566,17 @@ mod tests {
             .status()
             .unwrap()
             .success()
+    }
+
+    #[test]
+    fn every_service_has_a_name_the_daemon_accepts() {
+        for svc in super::SERVICES.iter().chain(&["claude-oauth"]) {
+            let n = super::secret_name(svc);
+            assert!(
+                n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "{n}"
+            );
+        }
     }
 
     #[test]
@@ -415,7 +605,10 @@ mod tests {
         let a = super::session_args(&super::agent_line("", false), "ctrl-q").unwrap();
         let o = crate::session::parse(&a).unwrap();
         assert_eq!(o.session.as_deref(), Some("msks-agent"));
-        assert_eq!((o.user.as_deref(), o.tty, o.detach, o.attach_only), (Some("root"), Some(true), Some(0x11), false));
+        assert_eq!(
+            (o.user.as_deref(), o.tty, o.detach, o.attach_only),
+            (Some("root"), Some(true), Some(0x11), false)
+        );
         assert_eq!(o.command.len(), 1);
         assert!(syntax_ok(&o.command[0]), "{}", o.command[0]);
         let o = crate::session::parse(&super::attach_args("C-\\").unwrap()).unwrap();
@@ -433,23 +626,51 @@ mod tests {
     #[test]
     fn agent_line_follows_the_image_and_installs_only_what_it_names() {
         let l = super::agent_line("export K=v; ", false);
-        assert!(l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"), "{l}");
+        assert!(
+            l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"),
+            "{l}"
+        );
         assert!(l.contains("claude) command -v claude"));
-        assert!(l.contains("exec claude --dangerously-skip-permissions;;"), "{l}");
+        assert!(
+            l.contains("exec claude --dangerously-skip-permissions;;"),
+            "{l}"
+        );
         assert!(l.contains("codex) command -v codex"));
         // The image names the agent, so a missing one is installed on demand (npm or vendor script); claude needs nothing.
-        assert!(l.contains("codex) command -v codex >/dev/null 2>&1 || { command -v npm"), "{l}");
-        assert!(l.contains("cursor) export PATH=") && l.contains("curl -fsSL https://cursor.com/install | sh"), "{l}");
+        assert!(
+            l.contains("codex) command -v codex >/dev/null 2>&1 || { command -v npm"),
+            "{l}"
+        );
+        assert!(
+            l.contains("cursor) export PATH=")
+                && l.contains("curl -fsSL https://cursor.com/install | sh"),
+            "{l}"
+        );
         assert!(l.contains("does not declare an agent"));
         let sh = |script: &str| {
-            std::process::Command::new("sh").args(["-c", script]).output().unwrap()
+            std::process::Command::new("sh")
+                .args(["-c", script])
+                .output()
+                .unwrap()
         };
-        assert!(sh(&format!("sh -n -c '{}'", l.replace('\'', "'\\''"))).status.success());
+        assert!(
+            sh(&format!("sh -n -c '{}'", l.replace('\'', "'\\''")))
+                .status
+                .success()
+        );
         // No agent file here (the tests run on a host without /etc/msks/agent): notice, exit 1.
         if !std::path::Path::new("/etc/msks/agent").exists() {
-            let o = std::process::Command::new("sh").args(["-c", &l]).env("HOME", "/").output().unwrap();
+            let o = std::process::Command::new("sh")
+                .args(["-c", &l])
+                .env("HOME", "/")
+                .output()
+                .unwrap();
             assert_eq!(o.status.code(), Some(1));
-            assert!(String::from_utf8_lossy(&o.stderr).contains("does not declare an agent"), "{:?}", o);
+            assert!(
+                String::from_utf8_lossy(&o.stderr).contains("does not declare an agent"),
+                "{:?}",
+                o
+            );
         }
     }
 
@@ -457,7 +678,10 @@ mod tests {
     fn reserved_guest_paths_get_an_alternate() {
         assert_eq!(guest_dir_for("/srv/proj"), ("/srv/proj".to_string(), None));
         // Under /home the path is kept (the guest mounts it after the home volume).
-        assert_eq!(guest_dir_for("/home/marc/my proj"), ("/home/marc/my proj".to_string(), None));
+        assert_eq!(
+            guest_dir_for("/home/marc/my proj"),
+            ("/home/marc/my proj".to_string(), None)
+        );
         assert_eq!(guest_dir_for("/home/marc").0, "/home/marc");
         // The guest user's own home and /home itself are taken.
         let (g, n) = guest_dir_for("/home/msks");
@@ -477,7 +701,10 @@ mod tests {
     fn clone_mode_line() {
         let a = agent("shell").unwrap();
         let l = format!("{}{}", clone_line(), run_line(a, CLONE_DIR, &[]));
-        assert!(l.contains("git clone -q /run/sandbox/source $HOME/workspace"), "{l}");
+        assert!(
+            l.contains("git clone -q /run/sandbox/source $HOME/workspace"),
+            "{l}"
+        );
         assert!(l.contains("cd \"$HOME/workspace\" && exec"), "{l}");
     }
 
@@ -516,13 +743,21 @@ mod tests {
 
     #[test]
     fn names_and_agents() {
-        assert_eq!(sandbox_name("claude", "/home/me/My Project/"), "claude-my-project");
+        assert_eq!(
+            sandbox_name("claude", "/home/me/My Project/"),
+            "claude-my-project"
+        );
         assert_eq!(sandbox_name("codex", "/"), "codex-work");
         assert!(sandbox_name("claude", &"x".repeat(200)).len() <= 63);
         assert!(agent("claude").is_ok());
         assert!(agent("nope").is_err());
         let l = run_line(agent("codex").unwrap(), "/w", &["--help".into()]);
-        assert!(l.contains("sudo npm install -g @openai/codex") && l.ends_with("cd /w && exec codex --dangerously-bypass-approvals-and-sandbox --help"));
+        assert!(
+            l.contains("sudo npm install -g @openai/codex")
+                && l.ends_with(
+                    "cd /w && exec codex --dangerously-bypass-approvals-and-sandbox --help"
+                )
+        );
         // Node first (only if npm is missing), then the agent's npm package, only if the agent is missing.
         let (agent_check, node, npm) = (
             l.find("command -v codex").unwrap(),
@@ -533,13 +768,23 @@ mod tests {
         assert!(l.contains("sudo apk add --no-cache nodejs npm"));
         assert!(l.contains("sudo apt-get install -y nodejs npm"));
         assert!(l.contains("sudo dnf install -y nodejs npm"));
-        let ok = std::process::Command::new("sh").args(["-n", "-c", &l]).status().unwrap();
+        let ok = std::process::Command::new("sh")
+            .args(["-n", "-c", &l])
+            .status()
+            .unwrap();
         assert!(ok.success(), "the line is not valid shell: {l}");
         // Claude and shell need no Node.
         assert!(!run_line(agent("claude").unwrap(), "/w", &[]).contains("nodejs"));
         let c = run_line(agent("claude").unwrap(), "/w", &[]);
-        assert!(c.contains("mountpoint -q /w") && c.ends_with("cd /w && exec claude --dangerously-skip-permissions"), "{c}");
-        let ok = std::process::Command::new("sh").args(["-c", &format!("{}true", wait_mounted("/"))]).status().unwrap();
+        assert!(
+            c.contains("mountpoint -q /w")
+                && c.ends_with("cd /w && exec claude --dangerously-skip-permissions"),
+            "{c}"
+        );
+        let ok = std::process::Command::new("sh")
+            .args(["-c", &format!("{}true", wait_mounted("/"))])
+            .status()
+            .unwrap();
         assert!(ok.success());
     }
 }
@@ -579,7 +824,9 @@ async fn list_sessions(c: &Client, only: Option<&str>) -> Result<Cmd> {
     let mut out = Vec::new();
     for w in rows.as_array().into_iter().flatten() {
         let name = w["name"].as_str().or(w["id"].as_str()).unwrap_or("?");
-        if w["status"] != "running" || only.is_some_and(|o| o != name && Some(o) != w["id"].as_str()) {
+        if w["status"] != "running"
+            || only.is_some_and(|o| o != name && Some(o) != w["id"].as_str())
+        {
             continue;
         }
         for r in crate::session::list(c, name).await.unwrap_or_default() {
@@ -603,21 +850,50 @@ fn finish(v: &Value) -> ! {
 /// `run --detach` finish here.
 pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
     match cmd {
-        Cmd::Exec { workspace, user, workdir, env, env_file, tty, cmd, .. } => {
+        Cmd::Exec {
+            workspace,
+            user,
+            workdir,
+            env,
+            env_file,
+            tty,
+            cmd,
+            ..
+        } => {
             let env = env_from_args(&env_file, &env)?;
             let args = exec_ssh_args(user.as_deref(), workdir.as_deref(), &env, tty, &cmd);
             Ok(Cmd::Ssh { workspace, args })
         }
-        Cmd::Attach { workspace, detach_keys } => {
-            Ok(Cmd::Ssh { workspace, args: attach_args(&detach_keys)? })
-        }
-        Cmd::Agent { workspace, target, cont, detach_keys } if workspace == "ls" => {
+        Cmd::Attach {
+            workspace,
+            detach_keys,
+        } => Ok(Cmd::Ssh {
+            workspace,
+            args: attach_args(&detach_keys)?,
+        }),
+        Cmd::Agent {
+            workspace,
+            target,
+            cont,
+            detach_keys,
+        } if workspace == "ls" => {
             let _ = (cont, detach_keys);
             list_sessions(c, target.as_deref()).await
         }
-        Cmd::Agent { workspace, cont, detach_keys, .. } => {
-            let id = call(c, Method::GET, &format!("/api/v1/workspaces/{workspace}"), None)
-                .await?["id"]
+        Cmd::Agent {
+            workspace,
+            cont,
+            detach_keys,
+            ..
+        } => {
+            crate::session::DROP_RESUME_HINT.store(true, std::sync::atomic::Ordering::Relaxed);
+            let id = call(
+                c,
+                Method::GET,
+                &format!("/api/v1/workspaces/{workspace}"),
+                None,
+            )
+            .await?["id"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
@@ -628,7 +904,11 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 args: session_args(&agent_line(&exports, cont), &detach_keys)?,
             })
         }
-        Cmd::Prune { dry_run, force, all } => {
+        Cmd::Prune {
+            dry_run,
+            force,
+            all,
+        } => {
             let rows = call(c, Method::GET, "/api/v1/workspaces", None).await?;
             let stale: Vec<Value> = rows
                 .as_array()
@@ -637,15 +917,40 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 .into_iter()
                 .filter(|w| all || matches!(w["status"].as_str(), Some("stopped" | "created")))
                 .collect();
-            let name = |w: &Value| w["name"].as_str().or(w["id"].as_str()).unwrap_or("?").to_string();
+            let name = |w: &Value| {
+                w["name"]
+                    .as_str()
+                    .or(w["id"].as_str())
+                    .unwrap_or("?")
+                    .to_string()
+            };
             let names: Vec<String> = stale.iter().map(name).collect();
+            if (dry_run || names.is_empty()) && !crate::as_json() {
+                if names.is_empty() {
+                    println!("Nothing to remove.");
+                } else {
+                    println!(
+                        "Would remove {} workspace{} (dry run):",
+                        names.len(),
+                        if names.len() == 1 { "" } else { "s" }
+                    );
+                    for w in &stale {
+                        println!("  {}  ({})", name(w), w["status"].as_str().unwrap_or("?"));
+                    }
+                    println!("Run `msks prune` to remove them.");
+                }
+                std::process::exit(0);
+            }
             if dry_run || names.is_empty() {
                 finish(&json!({"would_remove": names}));
             }
             if !force {
                 use std::io::{BufRead, IsTerminal, Write};
                 if !std::io::stdin().is_terminal() {
-                    bail!("refusing to remove {} workspaces without --force", names.len());
+                    bail!(
+                        "refusing to remove {} workspaces without --force",
+                        names.len()
+                    );
                 }
                 eprint!("Remove {}? [y/N] ", names.join(", "));
                 std::io::stderr().flush().ok();
@@ -659,34 +964,69 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             for w in &stale {
                 let id = w["id"].as_str().unwrap_or_default();
                 if !matches!(w["status"].as_str(), Some("stopped" | "created" | "absent")) {
-                    call(c, Method::POST, &format!("/api/v1/workspaces/{id}/stop"), None).await?;
+                    call(
+                        c,
+                        Method::POST,
+                        &format!("/api/v1/workspaces/{id}/stop"),
+                        None,
+                    )
+                    .await?;
                 }
                 call(c, Method::DELETE, &format!("/api/v1/workspaces/{id}"), None).await?;
                 removed.push(name(w));
             }
             finish(&json!({"removed": removed}));
         }
-        Cmd::Run { agent: a, path, name, image, cpus, mem_mib, env, clone, skills, volumes, ttl, kits, detach, agent_args } => {
+        Cmd::Run {
+            agent: a,
+            path,
+            name,
+            image,
+            cpus,
+            mem_mib,
+            env,
+            clone,
+            skills,
+            volumes,
+            ttl,
+            kits,
+            detach,
+            agent_args,
+        } => {
             let ag = agent(&a)?;
+            crate::session::DROP_RESUME_HINT.store(true, std::sync::atomic::Ordering::Relaxed);
             let dir = std::fs::canonicalize(path.as_deref().unwrap_or("."))?
                 .to_string_lossy()
                 .into_owned();
             let name = name.unwrap_or_else(|| sandbox_name(ag.name, &dir));
             let (gdir, gnote) = guest_dir_for(&dir);
-            let row = match call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None).await {
+            let row = match call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None).await
+            {
                 Ok(r) => Some(r),
                 Err(e) if e.to_string().contains("404") => None,
                 Err(e) => return Err(e),
             };
             if row.is_none() {
-                match &gnote {
-                    Some(n) => eprintln!("== creating {name} from {image}, {dir} {n}"),
-                    None => eprintln!("== creating {name} from {image}, {dir} mounted at the same path"),
+                let spin = Spinner::start(&format!("Creating {name}…"));
+                if !spin.active() {
+                    match &gnote {
+                        Some(n) => eprintln!("== creating {name} from {image}, {dir} {n}"),
+                        None => eprintln!(
+                            "== creating {name} from {image}, {dir} mounted at the same path"
+                        ),
+                    }
                 }
                 let mut args = vec![
-                    "create".to_string(), name.clone(), "--image".into(), image,
+                    "create".to_string(),
+                    name.clone(),
+                    "--image".into(),
+                    image,
                     "--share".into(),
-                    if clone { format!("{dir}:{CLONE_SOURCE}:ro") } else { format!("{dir}:{gdir}:rw") },
+                    if clone {
+                        format!("{dir}:{CLONE_SOURCE}:ro")
+                    } else {
+                        format!("{dir}:{gdir}:rw")
+                    },
                 ];
                 for v in &volumes {
                     args.extend(["--volume".to_string(), v.clone()]);
@@ -698,18 +1038,29 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                     args.extend(["--ttl".to_string(), t.clone()]);
                 }
                 if skills != "off" {
-                    args.extend(["--skills".to_string(), skills.clone(), "--agent".into(), ag.name.to_string()]);
+                    args.extend([
+                        "--skills".to_string(),
+                        skills.clone(),
+                        "--agent".into(),
+                        ag.name.to_string(),
+                    ]);
                 }
                 for (flag, v) in [("--cpus", cpus), ("--mem-mib", mem_mib)] {
                     if let Some(v) = v {
                         args.extend([flag.to_string(), v.to_string()]);
                     }
                 }
-                let st = std::process::Command::new(std::env::current_exe()?)
-                    .args(&args)
-                    .stdout(std::process::Stdio::null())
-                    .status()?;
-                if !st.success() {
+                let mut cmd = std::process::Command::new(std::env::current_exe()?);
+                cmd.args(&args).stdout(std::process::Stdio::null());
+                if spin.active() {
+                    // The spinner owns the line: show the child's words only if it fails.
+                    let o = cmd.stderr(std::process::Stdio::piped()).output()?;
+                    spin.stop();
+                    if !o.status.success() {
+                        eprint!("{}", String::from_utf8_lossy(&o.stderr));
+                        bail!("could not create {name}");
+                    }
+                } else if !cmd.status()?.success() {
                     bail!("could not create {name}");
                 }
             }
@@ -718,11 +1069,21 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 None => false,
             };
             if !running {
-                eprintln!("== starting {name}");
-                call(c, Method::POST, &format!("/api/v1/workspaces/{name}/start"), None).await?;
+                let spin = Spinner::start(&format!("Starting {name}…"));
+                if !spin.active() {
+                    eprintln!("== starting {name}");
+                }
+                let r = call(
+                    c,
+                    Method::POST,
+                    &format!("/api/v1/workspaces/{name}/start"),
+                    None,
+                )
+                .await;
+                spin.stop();
+                r?;
             }
-            let id = call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None)
-                .await?["id"]
+            let id = call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None).await?["id"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
@@ -741,7 +1102,10 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 gdir
             };
             line.push_str(&run_line(ag, &wd, &agent_args));
-            Ok(Cmd::Ssh { workspace: name, args: ssh_agent_args(line) })
+            Ok(Cmd::Ssh {
+                workspace: name,
+                args: ssh_agent_args(line),
+            })
         }
         other => Ok(other),
     }

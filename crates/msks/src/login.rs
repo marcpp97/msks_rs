@@ -52,15 +52,22 @@ pub fn save(d: &std::path::Path, token: &str) -> Result<()> {
     std::fs::create_dir_all(d)?;
     std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
     let f = d.join("claude.json");
-    std::fs::write(&f, serde_json::to_string_pretty(&json!({"token": token, "created": now()}))?)?;
+    std::fs::write(
+        &f,
+        serde_json::to_string_pretty(&json!({"token": token, "created": now()}))?,
+    )?;
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
 
 /// The stored token and the day it was stored.
 pub fn load(d: &std::path::Path) -> Option<(String, u64)> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(d.join("claude.json")).ok()?).ok()?;
-    Some((v["token"].as_str()?.to_string(), v["created"].as_u64().unwrap_or(0)))
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("claude.json")).ok()?).ok()?;
+    Some((
+        v["token"].as_str()?.to_string(),
+        v["created"].as_u64().unwrap_or(0),
+    ))
 }
 
 /// The token workspaces use: the host variable, else the stored login.
@@ -73,7 +80,10 @@ pub fn claude_token() -> Option<String> {
 }
 
 fn valid_token(t: &str) -> bool {
-    t.starts_with("sk-ant-") && t.len() > 20 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    t.starts_with("sk-ant-")
+        && t.len() > 20
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Remove escape sequences (CSI, OSC) and CR; keep `\n`.
@@ -91,7 +101,8 @@ pub fn strip_ansi(b: &[u8]) -> String {
             }
             0x1b if b.get(i + 1) == Some(&b']') => {
                 i += 2;
-                while i < b.len() && b[i] != 0x07 && !(b[i] == 0x1b && b.get(i + 1) == Some(&b'\\')) {
+                while i < b.len() && b[i] != 0x07 && !(b[i] == 0x1b && b.get(i + 1) == Some(&b'\\'))
+                {
                     i += 1;
                 }
                 i += if b.get(i) == Some(&0x07) { 1 } else { 2 };
@@ -109,7 +120,12 @@ pub fn strip_ansi(b: &[u8]) -> String {
 
 /// From `start`, the run of `ok` characters, continuing across a line break
 /// only when the line was as wide as the terminal (a wrapped line).
-fn grab(text: &str, start: usize, cols: usize, ok: impl Fn(char) -> bool) -> Option<(String, bool)> {
+fn grab(
+    text: &str,
+    start: usize,
+    cols: usize,
+    ok: impl Fn(char) -> bool,
+) -> Option<(String, bool)> {
     let mut s = String::new();
     let mut line = 0usize;
     let mut chars = text[start..].chars().peekable();
@@ -129,15 +145,21 @@ fn grab(text: &str, start: usize, cols: usize, ok: impl Fn(char) -> bool) -> Opt
 /// The OAuth link in the output, and whether it is complete (followed by
 /// something that is not part of it).
 pub fn find_url(text: &str, cols: usize) -> Option<(String, bool)> {
-    let at = text.find("https://claude.ai/oauth/authorize").or_else(|| text.find("https://claude.com/cai/oauth/authorize"))
+    let at = text
+        .find("https://claude.ai/oauth/authorize")
+        .or_else(|| text.find("https://claude.com/cai/oauth/authorize"))
         .or_else(|| text.find("https://platform.claude.com/oauth/authorize"))?;
-    grab(text, at, cols, |c| c.is_ascii_graphic() && c != '"' && c != '\'')
+    grab(text, at, cols, |c| {
+        c.is_ascii_graphic() && c != '"' && c != '\''
+    })
 }
 
 /// The token printed by `claude setup-token`.
 pub fn find_token(text: &str, cols: usize) -> Option<String> {
     let at = text.find("sk-ant-o")?;
-    let (t, done) = grab(text, at, cols, |c| c.is_ascii_alphanumeric() || c == '-' || c == '_')?;
+    let (t, done) = grab(text, at, cols, |c| {
+        c.is_ascii_alphanumeric() || c == '-' || c == '_'
+    })?;
     (done && valid_token(&t)).then_some(t)
 }
 
@@ -167,7 +189,9 @@ fn status() -> Value {
             }
             v
         }
-        None if std::env::var(TOKEN_VAR).is_ok() => json!({"agent": "claude", "logged_in": true, "source": TOKEN_VAR}),
+        None if std::env::var(TOKEN_VAR).is_ok() => {
+            json!({"agent": "claude", "logged_in": true, "source": TOKEN_VAR})
+        }
         None => json!({"agent": "claude", "logged_in": false}),
     }
 }
@@ -194,7 +218,9 @@ pub async fn run_login(c: &Client, a: LoginArgs) -> Result<()> {
         bail!("that is not a Claude token (it starts with sk-ant-)");
     }
     save(&dir(), &token)?;
-    eprintln!("Logged in. New `msks run claude` and `msks agent` sessions use this token; it never enters the VM.");
+    eprintln!(
+        "Logged in. New `msks run claude` and `msks agent` sessions use this token; it never enters the VM."
+    );
     Ok(())
 }
 
@@ -212,24 +238,56 @@ pub fn run_logout() -> Result<()> {
 /// its screen. The workspace is removed afterwards.
 async fn interactive(c: &Client, browser: bool) -> Result<String> {
     let name = format!("login-claude-{}", std::process::id());
-    eprintln!("== creating a temporary workspace ({name})");
-    let st = std::process::Command::new(std::env::current_exe()?)
+    let spin = crate::sbx::Spinner::start("Preparing a temporary sandbox for the login…");
+    if !spin.active() {
+        eprintln!("== creating a temporary workspace ({name})");
+    }
+    let o = std::process::Command::new(std::env::current_exe()?)
         .args(["create", &name, "--image", "alpine-dev"])
         .stdout(std::process::Stdio::null())
-        .status()?;
-    if !st.success() {
+        .stderr(std::process::Stdio::piped())
+        .output()?;
+    spin.stop();
+    if !o.status.success() {
+        eprint!("{}", String::from_utf8_lossy(&o.stderr));
         bail!("could not create {name}");
     }
     let r = login_in(c, &name, browser).await;
-    let _ = call(c, Method::POST, &format!("/api/v1/workspaces/{name}/stop"), None).await;
-    let _ = call(c, Method::DELETE, &format!("/api/v1/workspaces/{name}"), None).await;
+    let _ = call(
+        c,
+        Method::POST,
+        &format!("/api/v1/workspaces/{name}/stop"),
+        None,
+    )
+    .await;
+    let _ = call(
+        c,
+        Method::DELETE,
+        &format!("/api/v1/workspaces/{name}"),
+        None,
+    )
+    .await;
     r
 }
 
 async fn login_in(c: &Client, name: &str, browser: bool) -> Result<String> {
-    call(c, Method::POST, &format!("/api/v1/workspaces/{name}/start"), None).await?;
-    session::wait_agent(c, name, None).await?;
-    let cols = crate::forward::terminal_size().map(|(_, c)| c as usize).unwrap_or(80);
+    let spin = crate::sbx::Spinner::start("Starting the sandbox…");
+    let up = async {
+        call(
+            c,
+            Method::POST,
+            &format!("/api/v1/workspaces/{name}/start"),
+            None,
+        )
+        .await?;
+        session::wait_agent(c, name, None).await
+    }
+    .await;
+    spin.stop();
+    up?;
+    let cols = crate::forward::terminal_size()
+        .map(|(_, c)| c as usize)
+        .unwrap_or(80);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let (s2, mut opened) = (seen.clone(), false);
     *session::TAP.lock().unwrap() = Some(Box::new(move |b: &[u8]| {
@@ -237,11 +295,20 @@ async fn login_in(c: &Client, name: &str, browser: bool) -> Result<String> {
         if g.len() < 1 << 20 {
             g.extend_from_slice(b);
         }
-        if browser && !opened
-            && let Some((u, true)) = find_url(&strip_ansi(&g), cols)
-        {
+        if !opened && let Some((u, true)) = find_url(&strip_ansi(&g), cols) {
             opened = true;
-            open_browser(&u);
+            if browser {
+                open_browser(&u);
+            }
+            eprint!(
+                "\r\x1b[K{}\r\n\r\nSign in in your browser, copy the code it shows, paste it here and press Enter.\r\n",
+                if browser {
+                    "Your browser should have opened. If not, open this link:"
+                } else {
+                    "Open this link in your browser:"
+                }
+            );
+            eprint!("{u}\r\n\r\n");
         }
     }));
     let o = session::Opts {
@@ -249,7 +316,9 @@ async fn login_in(c: &Client, name: &str, browser: bool) -> Result<String> {
         command: vec!["claude".into(), "setup-token".into()],
         ..Default::default()
     };
+    session::HIDE.store(true, std::sync::atomic::Ordering::Relaxed);
     let code = session::run(c, name, &o).await;
+    session::HIDE.store(false, std::sync::atomic::Ordering::Relaxed);
     *session::TAP.lock().unwrap() = None;
     let code = code?;
     let text = strip_ansi(&seen.lock().unwrap());
@@ -293,7 +362,13 @@ pub fn host_settings() -> Value {
 
 pub fn pick(v: &Value) -> Value {
     let mut o = serde_json::Map::new();
-    for k in ["theme", "editorMode", "verbose", "diffTool", "preferredNotifChannel"] {
+    for k in [
+        "theme",
+        "editorMode",
+        "verbose",
+        "diffTool",
+        "preferredNotifChannel",
+    ] {
         if let Some(x) = v.get(k) {
             o.insert(k.into(), x.clone());
         }
@@ -312,7 +387,10 @@ mod tests {
         // Lines of 56 and 12 chars: wrapped when the terminal is 57 wide.
         let (u, done) = find_url(&t, 57).unwrap();
         assert!(done);
-        assert_eq!(u, "https://claude.ai/oauth/authorize?code=true&client_id=abcd&scope=x");
+        assert_eq!(
+            u,
+            "https://claude.ai/oauth/authorize?code=true&client_id=abcd&scope=x"
+        );
         let (u, _) = find_url(&t, 200).unwrap();
         assert_eq!(u, "https://claude.ai/oauth/authorize?code=true&client_id=a");
     }
@@ -326,10 +404,16 @@ mod tests {
     #[test]
     fn token_is_taken_whole_and_only_when_finished() {
         let t = "Your token:\nsk-ant-oat01-AbC_d-123456789012345\n\nStore it";
-        assert_eq!(find_token(t, 80).unwrap(), "sk-ant-oat01-AbC_d-123456789012345");
+        assert_eq!(
+            find_token(t, 80).unwrap(),
+            "sk-ant-oat01-AbC_d-123456789012345"
+        );
         assert!(find_token("sk-ant-oat01-AbC_d-123456789012345", 80).is_none());
         let w = "sk-ant-oat01-AbC_d-\n123456789012345\nnext";
-        assert_eq!(find_token(w, 20).unwrap(), "sk-ant-oat01-AbC_d-123456789012345");
+        assert_eq!(
+            find_token(w, 20).unwrap(),
+            "sk-ant-oat01-AbC_d-123456789012345"
+        );
         assert!(find_token("no token here\n", 80).is_none());
     }
 
@@ -339,8 +423,18 @@ mod tests {
         let d = std::env::temp_dir().join(format!("msks-login-{}", std::process::id()));
         save(&d, "sk-ant-oat01-abcdefghijklmnopqrstuv").unwrap();
         assert_eq!(load(&d).unwrap().0, "sk-ant-oat01-abcdefghijklmnopqrstuv");
-        assert_eq!(std::fs::metadata(d.join("claude.json")).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(d.join("claude.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         std::fs::remove_file(d.join("claude.json")).unwrap();
         std::fs::remove_dir(&d).unwrap();
         assert!(!valid_token("hello"));
@@ -355,23 +449,46 @@ mod tests {
     #[test]
     fn seed_is_valid_shell_and_edits_the_files() {
         let l = seed_line(&crate::sbx::quote("/work/x y"), &json!({"theme":"light"}));
-        assert!(std::process::Command::new("sh").args(["-n", "-c", &l]).status().unwrap().success());
-        if std::process::Command::new("jq").arg("--version").output().is_err() {
+        assert!(
+            std::process::Command::new("sh")
+                .args(["-n", "-c", &l])
+                .status()
+                .unwrap()
+                .success()
+        );
+        if std::process::Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             return;
         }
         let home = std::env::temp_dir().join(format!("msks-seed-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join(".claude.json"), r#"{"userID":"keep","projects":{"/other":{"a":1}}}"#).unwrap();
-        let st = std::process::Command::new("sh").args(["-c", &l]).env("HOME", &home).status().unwrap();
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"userID":"keep","projects":{"/other":{"a":1}}}"#,
+        )
+        .unwrap();
+        let st = std::process::Command::new("sh")
+            .args(["-c", &l])
+            .env("HOME", &home)
+            .status()
+            .unwrap();
         assert!(st.success());
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap())
+                .unwrap();
         assert_eq!(v["userID"], "keep");
         assert_eq!(v["theme"], "light");
         assert_eq!(v["hasCompletedOnboarding"], true);
         assert_eq!(v["bypassPermissionsModeAccepted"], true);
         assert_eq!(v["projects"]["/work/x y"]["hasTrustDialogAccepted"], true);
         assert_eq!(v["projects"]["/other"]["a"], 1);
-        let s: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude/settings.json")).unwrap()).unwrap();
+        let s: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(s["skipDangerousModePermissionPrompt"], true);
         std::fs::remove_file(home.join(".claude.json")).unwrap();
         std::fs::remove_file(home.join(".claude/settings.json")).unwrap();

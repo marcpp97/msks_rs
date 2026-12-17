@@ -42,7 +42,8 @@ pub fn valid_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 63
         && !n.starts_with(['.', '-'])
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 pub fn volumes_dir() -> Result<PathBuf> {
@@ -72,7 +73,7 @@ pub fn ensure(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(d)
 }
 
-fn names(root: &Path) -> Vec<String> {
+pub(crate) fn names(root: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -109,7 +110,11 @@ fn human(b: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", U[i]) }
+    if i == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 /// `NAME:GUEST[:ro|rw]` as the `HOST:GUEST[:mode]` share text (creating the
@@ -119,7 +124,9 @@ pub fn share_text(spec: &str) -> Result<String> {
         .split_once(':')
         .with_context(|| format!("a volume mount is NAME:GUEST_PATH[:ro|rw], got {spec:?}"))?;
     if rest.is_empty() || !rest.starts_with('/') {
-        bail!("a volume mount is NAME:GUEST_PATH[:ro|rw] with an absolute guest path, got {spec:?}");
+        bail!(
+            "a volume mount is NAME:GUEST_PATH[:ro|rw] with an absolute guest path, got {spec:?}"
+        );
     }
     let d = ensure(&volumes_dir()?, name)?;
     Ok(format!("{}:{rest}", d.display()))
@@ -139,11 +146,11 @@ async fn users_of(c: Option<&Client>, dir: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|w| {
-            w["mounts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|m| m["host"].as_str().is_some_and(|h| h.trim_end_matches('/') == want))
+            w["mounts"].as_array().into_iter().flatten().any(|m| {
+                m["host"]
+                    .as_str()
+                    .is_some_and(|h| h.trim_end_matches('/') == want)
+            })
         })
         .filter_map(|w| w["name"].as_str().map(String::from))
         .collect()
@@ -175,19 +182,34 @@ pub async fn run(cmd: VolumeCmd, json_out: bool) -> Result<()> {
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else if quiet {
-                rows.iter().for_each(|r| println!("{}", r["name"].as_str().unwrap_or("")));
+                rows.iter()
+                    .for_each(|r| println!("{}", r["name"].as_str().unwrap_or("")));
             } else if rows.is_empty() {
                 println!("No volumes found in {}", root.display());
             } else {
-                let w = rows.iter().map(|r| r["name"].as_str().unwrap_or("").len()).max().unwrap_or(4).max(4);
+                let w = rows
+                    .iter()
+                    .map(|r| r["name"].as_str().unwrap_or("").len())
+                    .max()
+                    .unwrap_or(4)
+                    .max(4);
                 println!("{:w$}  {:>10}  USED BY", "NAME", "SIZE");
                 for r in &rows {
-                    let used: Vec<&str> = r["used_by"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+                    let used: Vec<&str> = r["used_by"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect();
                     println!(
                         "{:w$}  {:>10}  {}",
                         r["name"].as_str().unwrap_or(""),
                         human(r["size"].as_u64().unwrap_or(0)),
-                        if used.is_empty() { "-".to_string() } else { used.join(", ") }
+                        if used.is_empty() {
+                            "-".to_string()
+                        } else {
+                            used.join(", ")
+                        }
                     );
                 }
             }
@@ -202,8 +224,16 @@ pub async fn run(cmd: VolumeCmd, json_out: bool) -> Result<()> {
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
-                println!("Name:    {name}\nPath:    {}\nSize:    {}\nUsed by: {}", d.display(), human(size_of(&d)),
-                    if used.is_empty() { "-".to_string() } else { used.join(", ") });
+                println!(
+                    "Name:    {name}\nPath:    {}\nSize:    {}\nUsed by: {}",
+                    d.display(),
+                    human(size_of(&d)),
+                    if used.is_empty() {
+                        "-".to_string()
+                    } else {
+                        used.join(", ")
+                    }
+                );
             }
         }
         VolumeCmd::Rm { names, force } => {
@@ -214,7 +244,10 @@ pub async fn run(cmd: VolumeCmd, json_out: bool) -> Result<()> {
                 }
                 let used = users_of(client.as_ref(), &d).await;
                 if !used.is_empty() && !force {
-                    bail!("volume {n} is mounted by {}; remove those workspaces or pass --force", used.join(", "));
+                    bail!(
+                        "volume {n} is mounted by {}; remove those workspaces or pass --force",
+                        used.join(", ")
+                    );
                 }
             }
             for n in &names {

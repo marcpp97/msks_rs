@@ -12,6 +12,8 @@ mod forward;
 mod help;
 mod host_tool;
 mod identity;
+mod kit;
+mod login;
 mod mcp;
 mod policy;
 mod sbx;
@@ -19,13 +21,11 @@ mod secret;
 mod session;
 mod settings;
 mod skills;
-mod kit;
-mod login;
-mod timers;
-mod volume;
 mod sshsessions;
 mod tabular;
+mod timers;
 mod tui;
+mod volume;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -92,6 +92,10 @@ enum ProxyCmd {
     /// daemon-side target).
     Add {
         workspace: String,
+        /// Docker style, `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT`: open a guest port on this PC
+        /// (127.0.0.1 unless HOST_IP is given). Same as `publish`.
+        #[arg(conflicts_with_all = ["local", "remote"])]
+        spec: Option<String>,
         #[arg(short = 'L', conflicts_with = "remote")]
         local: Option<String>,
         #[arg(short = 'R', id = "remote")]
@@ -106,8 +110,41 @@ enum ProxyCmd {
     Unpublish { workspace: String, spec: String },
     /// List proxies (of one workspace, or all).
     Ls { workspace: Option<String> },
-    /// Remove a proxy by its id.
-    Rm { workspace: String, id: i64 },
+    /// Remove a proxy by its id (from `port ls`) or by the spec you added (`8080:8080`).
+    Rm { workspace: String, target: String },
+}
+
+fn ws_path(w: &str, tail: &str) -> String {
+    format!("/api/v1/workspaces/{w}{tail}")
+}
+
+async fn publish_port(c: &Client, workspace: &str, spec: &str) -> Result<Value> {
+    let (bind, host, sb) = parse_publish(spec)?;
+    let mut body =
+        json!({"direction": "forward", "listen_port": host, "target_port": sb, "label": "publish"});
+    if let Some(b) = bind {
+        body["listen_host"] = json!(b);
+    }
+    call(c, Method::POST, &ws_path(workspace, "/proxies"), Some(body)).await
+}
+
+async fn unpublish_port(c: &Client, workspace: &str, spec: &str) -> Result<Value> {
+    let (_, host, sb) = parse_publish(spec)?;
+    let rows = call(c, Method::GET, &ws_path(workspace, "/proxies"), None).await?;
+    let id = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["direction"] == "forward" && r["listen_port"] == host && r["target_port"] == sb)
+        .and_then(|r| r["id"].as_i64())
+        .ok_or_else(|| anyhow::anyhow!("no published port {host}:{sb} on {workspace}"))?;
+    call(
+        c,
+        Method::DELETE,
+        &ws_path(workspace, &format!("/proxies/{id}")),
+        None,
+    )
+    .await
 }
 
 /// One port field: 1-65535 (the original's one-line refusals).
@@ -233,7 +270,8 @@ enum Cmd {
         #[arg(long)]
         listen: Option<String>,
     },
-    /// Shell or command in a workspace through its agent: `msks ssh ws [-l user] [-t|-T] [-- cmd]`.
+    /// Shell or command in a workspace through its agent: `msks shell ws [-l user] [-t|-T] [-- cmd]`.
+    #[command(name = "shell", visible_alias = "ssh")]
     Ssh {
         workspace: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -242,7 +280,7 @@ enum Cmd {
     /// Open the workspace's agent (claude, codex, gemini...) in a terminal
     /// session in its home. The image names its agent in `/etc/msks/agent`
     /// (the `dev` image: claude); without it nothing opens and nothing is
-    /// installed. Use `msks ssh` for a plain shell.
+    /// installed. Use `msks shell` for a plain shell.
     ///
     /// The agent runs in a persistent session (kept by the workspace's agent, no extra software): closing
     /// the terminal leaves it running and the next `msks agent` reattaches.
@@ -544,14 +582,13 @@ enum Cmd {
         #[arg(long)]
         cold: bool,
     },
-    /// Stop a workspace (sbx stop); `--suspend` snapshots it instead.
+    /// Stop a workspace (sbx stop). To keep its memory, use `suspend`.
     Stop {
         workspace: String,
-        /// Snapshot instead of shutting down (like `suspend`; `start` resumes).
-        #[arg(long)]
+        /// Same as the `suspend` command (kept so old scripts work).
+        #[arg(long, hide = true)]
         suspend: bool,
-        /// With --suspend: drop the guest's page cache first (smaller snapshot, ~3 s slower).
-        #[arg(long, requires = "suspend")]
+        #[arg(long, requires = "suspend", hide = true)]
         trim: bool,
     },
     /// Pause a running workspace into a snapshot and stop its VM; `start`
@@ -689,6 +726,33 @@ static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static JSON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// `--json` was given: answers print as JSON instead of a table.
+/// The saved console holds the guest's questions to its terminal (cursor
+/// position `ESC[6n`, status `ESC[5n`, device attributes `ESC[c`). Replayed
+/// on the user's terminal they get answered, and the answer lands in the
+/// shell as typed text. Drop the questions; keep everything else.
+pub(crate) fn strip_terminal_queries(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('\x1b') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let q = [
+            "\x1b[6n", "\x1b[5n", "\x1b[0c", "\x1b[c", "\x1b[>c", "\x1bZ", "\x1b[?6n",
+        ]
+        .iter()
+        .find(|q| tail.starts_with(**q));
+        match q {
+            Some(q) => rest = &tail[q.len()..],
+            None => {
+                out.push('\x1b');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(crate) fn as_json() -> bool {
     JSON.get().copied().unwrap_or(false)
 }
@@ -1090,6 +1154,14 @@ async fn run(mut cli: Cli) -> Result<()> {
             return Ok(());
         };
         let f = filter.as_deref();
+        if f == Some("volumes") {
+            if let Ok(d) = volume::volumes_dir() {
+                for n in volume::names(&d) {
+                    println!("{n}");
+                }
+            }
+            return Ok(());
+        }
         let path = match f {
             Some("images") => "/api/v1/images",
             Some("secrets") => "/api/v1/secrets",
@@ -1138,6 +1210,12 @@ async fn run(mut cli: Cli) -> Result<()> {
         let out = match pc {
             ProxyCmd::Add {
                 workspace,
+                spec: Some(spec),
+                ..
+            } => publish_port(&c, &workspace, &spec).await?,
+            ProxyCmd::Add {
+                workspace,
+                spec: None,
                 local,
                 remote,
                 label,
@@ -1149,37 +1227,9 @@ async fn run(mut cli: Cli) -> Result<()> {
                 };
                 call(&c, Method::POST, &ws(&workspace, "/proxies"), Some(body)).await?
             }
-            ProxyCmd::Publish { workspace, spec } => {
-                let (bind, host, sb) = parse_publish(&spec)?;
-                let mut body = json!({"direction": "forward", "listen_port": host, "target_port": sb, "label": "publish"});
-                if let Some(b) = bind {
-                    body["listen_host"] = json!(b);
-                }
-                call(&c, Method::POST, &ws(&workspace, "/proxies"), Some(body)).await?
-            }
+            ProxyCmd::Publish { workspace, spec } => publish_port(&c, &workspace, &spec).await?,
             ProxyCmd::Unpublish { workspace, spec } => {
-                let (_, host, sb) = parse_publish(&spec)?;
-                let rows = call(&c, Method::GET, &ws(&workspace, "/proxies"), None).await?;
-                let id = rows
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|r| {
-                        r["direction"] == "forward"
-                            && r["listen_port"] == host
-                            && r["target_port"] == sb
-                    })
-                    .and_then(|r| r["id"].as_i64())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("no published port {host}:{sb} on {workspace}")
-                    })?;
-                call(
-                    &c,
-                    Method::DELETE,
-                    &ws(&workspace, &format!("/proxies/{id}")),
-                    None,
-                )
-                .await?
+                unpublish_port(&c, &workspace, &spec).await?
             }
             ProxyCmd::Ls { workspace } => {
                 let v = match workspace {
@@ -1195,7 +1245,13 @@ async fn run(mut cli: Cli) -> Result<()> {
                 }
                 v
             }
-            ProxyCmd::Rm { workspace, id } => {
+            ProxyCmd::Rm { workspace, target } if target.contains(':') => {
+                unpublish_port(&c, &workspace, &target).await?
+            }
+            ProxyCmd::Rm { workspace, target } => {
+                let id: i64 = target.parse().map_err(|_| {
+                    anyhow::anyhow!("{target:?} is neither a proxy id nor a HOST:SANDBOX port")
+                })?;
                 call(
                     &c,
                     Method::DELETE,
@@ -1258,7 +1314,10 @@ async fn run(mut cli: Cli) -> Result<()> {
         return mcp::run(mc, as_json());
     }
     if let Cmd::Skills(sc) = &cli.cmd
-        && !matches!(sc, skills::SkillsCmd::Load { .. } | skills::SkillsCmd::Unload { .. })
+        && !matches!(
+            sc,
+            skills::SkillsCmd::Load { .. } | skills::SkillsCmd::Unload { .. }
+        )
         && let Cmd::Skills(sc) = std::mem::replace(&mut cli.cmd, Cmd::Health)
     {
         return skills::run_host(sc, as_json());
@@ -1381,7 +1440,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             return Ok(());
         }
         let mut seen = v["log"].as_str().unwrap_or_default().to_string();
-        print!("{seen}");
+        print!("{}", strip_terminal_queries(&seen));
         if *follow {
             use std::io::Write;
             let full = ws(workspace, "/logs");
@@ -1392,7 +1451,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                     continue;
                 };
                 let now = v["log"].as_str().unwrap_or_default().to_string();
-                print!("{}", log_news(&seen, &now));
+                print!("{}", strip_terminal_queries(log_news(&seen, &now)));
                 // Remember only the end: the daemon trims the head of the file.
                 seen = now;
             }
@@ -1405,6 +1464,10 @@ async fn run(mut cli: Cli) -> Result<()> {
         other => cli.cmd = other,
     }
     if let Cmd::Console { workspace } = &cli.cmd {
+        use std::io::IsTerminal;
+        if std::io::stderr().is_terminal() {
+            eprintln!("Console of {workspace}. Leave with Ctrl-] then q.");
+        }
         return forward::console(c, ws(workspace, "/console")).await;
     }
     if let Cmd::Forward {
@@ -1498,8 +1561,13 @@ async fn run(mut cli: Cli) -> Result<()> {
             skills,
             agent,
         } => {
-            let kit = if kits.is_empty() { None } else { Some(kit::load_all(&kits)?) };
-            let (mut image, mut cpus, mut mem_mib, mut ttl, mut skills) = (image, cpus, mem_mib, ttl, skills);
+            let kit = if kits.is_empty() {
+                None
+            } else {
+                Some(kit::load_all(&kits)?)
+            };
+            let (mut image, mut cpus, mut mem_mib, mut ttl, mut skills) =
+                (image, cpus, mem_mib, ttl, skills);
             if let Some(k) = &kit {
                 image = image.or(k.image.clone());
                 cpus = cpus.or(k.cpus);
@@ -1508,14 +1576,27 @@ async fn run(mut cli: Cli) -> Result<()> {
                 if skills == "off" {
                     skills = k.skills.clone().unwrap_or(skills);
                 }
-                volumes.extend(k.volumes.iter().filter(|v| !volumes.contains(v)).cloned().collect::<Vec<_>>());
+                volumes.extend(
+                    k.volumes
+                        .iter()
+                        .filter(|v| !volumes.contains(v))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
             }
             let ttl_secs = match &ttl {
-                Some(t) => Some(msks_core::sched::parse_duration(t).map_err(anyhow::Error::msg)?.max(1)),
+                Some(t) => Some(
+                    msks_core::sched::parse_duration(t)
+                        .map_err(anyhow::Error::msg)?
+                        .max(1),
+                ),
                 None => None,
             };
             let mut m = serde_json::Map::new();
-            let mut list: Vec<Value> = shares.iter().map(|s| mount_spec(s)).collect::<Result<_>>()?;
+            let mut list: Vec<Value> = shares
+                .iter()
+                .map(|s| mount_spec(s))
+                .collect::<Result<_>>()?;
             for v in &volumes {
                 list.push(mount_spec(&volume::share_text(v)?)?);
             }
@@ -1578,14 +1659,24 @@ async fn run(mut cli: Cli) -> Result<()> {
             .await?;
             if let Some(secs) = ttl_secs {
                 let id = v["id"].as_str().unwrap_or_default();
-                call(&c, Method::PUT, &ws(id, "/ttl"), Some(json!({"seconds": secs, "action": "stop"}))).await?;
+                call(
+                    &c,
+                    Method::PUT,
+                    &ws(id, "/ttl"),
+                    Some(json!({"seconds": secs, "action": "stop"})),
+                )
+                .await?;
             }
             if let Some(k) = &kit {
                 let id = v["id"].as_str().unwrap_or_default().to_string();
                 let hosts = kit::hosts(k);
                 if !hosts.is_empty() {
                     egress::allow_hosts(&c, &id, &hosts).await?;
-                    eprintln!("msks: kit {} allows network access to {}", k.name, hosts.join(", "));
+                    eprintln!(
+                        "msks: kit {} allows network access to {}",
+                        k.name,
+                        hosts.join(", ")
+                    );
                 }
                 if kit::guest_script(k).is_some() {
                     // The guest script needs a running guest: boot, apply, stop again.
@@ -1755,7 +1846,14 @@ async fn run(mut cli: Cli) -> Result<()> {
             )
             .await?
         }
-        Cmd::Storage => call(&c, Method::GET, "/api/v1/storage", None).await?,
+        Cmd::Storage => {
+            let v = call(&c, Method::GET, "/api/v1/storage", None).await?;
+            if !as_json() {
+                println!("{}", tabular::pretty_df(&v));
+                return Ok(());
+            }
+            v
+        }
         Cmd::Image { cmd } => match cmd {
             ImageCmd::Check { .. } => unreachable!(),
             ImageCmd::Ls => {
@@ -2034,6 +2132,9 @@ fn main() {
         eprintln!("{}", friendly_error(&format!("{e:#}"), stderr_is_tty()));
         std::process::exit(1);
     }
+    // A finished session leaves a read of stdin pending in a blocking thread;
+    // dropping the runtime would wait for the next Enter. Do not wait.
+    rt.shutdown_background();
 }
 
 /// Run `msksd <pre…> <args…>` as root (through sudo when needed); exits with its status.
@@ -2278,6 +2379,10 @@ mod proxy_spec_tests {
     }
 
     #[test]
+    fn logs_drop_terminal_queries() {
+        assert_eq!(strip_terminal_queries("a\x1b[6nb\x1b[31mc"), "ab\x1b[31mc");
+    }
+    #[test]
     fn log_news_prints_only_what_is_new() {
         assert_eq!(log_news("", "abc"), "abc");
         assert_eq!(log_news("abc", "abc"), "");
@@ -2327,13 +2432,20 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
                     .is_some_and(|p| p.get_id() == "reference")
             {
                 out.push((path.clone(), "images"));
+            } else if prefix == "volume"
+                && s.get_name() != "create"
+                && s.get_positionals()
+                    .next()
+                    .is_some_and(|p| matches!(p.get_id().as_str(), "name" | "names"))
+            {
+                out.push((path.clone(), "volumes"));
             } else if s
                 .get_positionals()
                 .next()
                 .is_some_and(|p| p.get_id() == "workspace")
             {
                 let filter = match path.as_str() {
-                    "stop" | "suspend" | "console" | "ssh" | "exec" => "active",
+                    "stop" | "suspend" | "console" | "ssh" | "shell" | "exec" => "active",
                     "start" | "resume" => "stopped",
                     _ => "",
                 };
@@ -2353,7 +2465,7 @@ const ZSH_DYNAMIC: &str = r#"
 _msks_ws() {
     local f=
     case $words[2] in
-        stop|suspend|console|ssh|exec) f=active ;;
+        stop|suspend|console|ssh|shell|exec) f=active ;;
         start|resume) f=stopped ;;
     esac
     local -a names

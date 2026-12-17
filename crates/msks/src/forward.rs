@@ -177,4 +177,3 @@ pub(crate) fn terminal_size() -> Option<(u16, u16)> {
     }?;
     (ws.ws_row > 0 && ws.ws_col > 0).then_some((ws.ws_row, ws.ws_col))
 }
-

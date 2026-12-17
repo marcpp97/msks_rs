@@ -290,7 +290,10 @@ pub fn pretty_ls(rows: &[Value]) -> String {
             [
                 display_name(w),
                 s_of(w, "status").unwrap_or_else(|| "-".into()),
-                w["cpus"].as_u64().map(|n| n.to_string()).unwrap_or("-".into()),
+                w["cpus"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .unwrap_or("-".into()),
                 w["mem_mib"].as_u64().map(mem_text).unwrap_or("-".into()),
                 s_of(w, "id").unwrap_or_else(|| "-".into()),
             ]
@@ -348,7 +351,9 @@ fn dotted(heads: &[&str], rows: &[Vec<String>], dots: &[Option<&str>]) -> String
             .trim_end()
     )];
     for (r, d) in rows.iter().zip(dots) {
-        let dot = d.map(|c| format!("{c}●{RESET}")).unwrap_or_else(|| " ".into());
+        let dot = d
+            .map(|c| format!("{c}●{RESET}"))
+            .unwrap_or_else(|| " ".into());
         let cells: Vec<String> = r
             .iter()
             .enumerate()
@@ -375,17 +380,28 @@ pub fn pretty_images(rows: &[Value]) -> String {
                     s_of(i, "version").unwrap_or_default()
                 ),
                 s_of(i, "arch").unwrap_or_else(|| "-".into()),
-                s_of(i, "hash").unwrap_or_default().chars().take(12).collect(),
+                s_of(i, "hash")
+                    .unwrap_or_default()
+                    .chars()
+                    .take(12)
+                    .collect(),
             ]
         })
         .collect();
     let dots: Vec<Option<&str>> = rows
         .iter()
-        .map(|i| i["default"].as_bool().unwrap_or(false).then_some("\x1b[32m"))
+        .map(|i| {
+            i["default"]
+                .as_bool()
+                .unwrap_or(false)
+                .then_some("\x1b[32m")
+        })
         .collect();
     let mut t = dotted(&["IMAGE", "ARCH", "HASH"], &body, &dots);
     if dots.iter().any(Option::is_some) {
-        t.push_str(&format!("\n{DIM}  ● default: what `msks create` uses without --image{RESET}"));
+        t.push_str(&format!(
+            "\n{DIM}  ● default: what `msks create` uses without --image{RESET}"
+        ));
     }
     t
 }
@@ -419,7 +435,11 @@ pub fn pretty_proxies(rows: &[Value]) -> String {
         .iter()
         .map(|r| Some(status_color(r["status"].as_str().unwrap_or(""))))
         .collect();
-    let mut t = dotted(&["ID", "WORKSPACE", "DIRECTION", "LISTEN → TARGET", "LABEL"], &body, &dots);
+    let mut t = dotted(
+        &["ID", "WORKSPACE", "DIRECTION", "LISTEN → TARGET", "LABEL"],
+        &body,
+        &dots,
+    );
     for r in rows {
         if let (Some(st), Some(why)) = (s_of(r, "status"), s_of(r, "reason"))
             && st == "failed"
@@ -442,14 +462,20 @@ pub fn pretty_info(w: &Value) -> String {
         rows.push(("resources", format!("{c} CPUs · {}", mem_text(m))));
     }
     if let (Some(r), Some(h)) = (w["root_mib"].as_u64(), w["home_mib"].as_u64()) {
-        rows.push(("disks", format!("root {} · home {}", mem_text(r), mem_text(h))));
+        rows.push((
+            "disks",
+            format!("root {} · home {}", mem_text(r), mem_text(h)),
+        ));
     }
     if let Some(h) = s_of(w, "image_hash") {
         rows.push(("image", h.chars().take(12).collect()));
     }
     if let Some(m) = s_of(w, "egress_mode") {
         let on = w["egress"].as_bool().unwrap_or(false);
-        rows.push(("network", format!("{m}{}", if on { "" } else { " (egress off)" })));
+        rows.push((
+            "network",
+            format!("{m}{}", if on { "" } else { " (egress off)" }),
+        ));
     }
     if let Some(n) = w["mounts"].as_array().filter(|a| !a.is_empty()) {
         rows.push(("mounts", n.len().to_string()));
@@ -467,9 +493,14 @@ pub fn pretty_info(w: &Value) -> String {
         out.push(format!("  {DIM}{}{RESET}  {v}", pad(k, kw)));
     }
     for line in w["warnings"].as_array().into_iter().flatten() {
-        out.push(format!("  \x1b[33m!{RESET} {}", line.as_str().unwrap_or("")));
+        out.push(format!(
+            "  \x1b[33m!{RESET} {}",
+            line.as_str().unwrap_or("")
+        ));
     }
-    out.push(format!("{DIM}  everything else: msks --json info {name}{RESET}"));
+    out.push(format!(
+        "{DIM}  everything else: msks --json info {name}{RESET}"
+    ));
     out.join("\n")
 }
 
@@ -480,7 +511,9 @@ fn pretty_generic(v: &Value, width: Option<usize>) -> String {
             Value::Object(m) => Value::Object(
                 m.iter()
                     .map(|(k, x)| match (k.as_str(), x) {
-                        ("status", Value::String(s)) => (k.clone(), Value::String(format!("● {s}"))),
+                        ("status", Value::String(s)) => {
+                            (k.clone(), Value::String(format!("● {s}")))
+                        }
                         _ => (k.clone(), x.clone()),
                     })
                     .collect(),
@@ -493,8 +526,20 @@ fn pretty_generic(v: &Value, width: Option<usize>) -> String {
     }
     let mut t = render(&mark(v), width);
     for s in [
-        "running", "ok", "ready", "starting", "stopping", "suspending", "resuming", "suspended",
-        "pending", "failed", "error", "dead", "stopped", "created",
+        "running",
+        "ok",
+        "ready",
+        "starting",
+        "stopping",
+        "suspending",
+        "resuming",
+        "suspended",
+        "pending",
+        "failed",
+        "error",
+        "dead",
+        "stopped",
+        "created",
     ] {
         t = t.replace(&format!("● {s}"), &status_cell(s));
     }
@@ -517,12 +562,23 @@ mod tests {
         assert!(info.contains("4 CPUs · 4 GiB") && info.contains("--json info w1"));
         let g = pretty_generic(&serde_json::json!({"id": "x", "status": "stopped"}), None);
         assert!(g.contains("\x1b[90m●"), "{g}");
-        let im = pretty_images(&[serde_json::json!({"name": "alpine-base", "version": "3.22",
-            "arch": "x86_64", "hash": "0123456789abcdef", "default": true})]);
-        assert!(im.contains("alpine-base:3.22") && im.contains("0123456789ab") && im.contains("\x1b[32m●"));
-        let px = pretty_proxies(&[serde_json::json!({"id": 3, "workspace_id": "w1", "direction": "forward",
-            "listen_port": 2201, "target_port": 22, "status": "failed", "reason": "port busy"})]);
-        assert!(px.contains("localhost:2201 → localhost:22") && px.contains("port busy"), "{px}");
+        let im = pretty_images(
+            &[serde_json::json!({"name": "alpine-base", "version": "3.22",
+            "arch": "x86_64", "hash": "0123456789abcdef", "default": true})],
+        );
+        assert!(
+            im.contains("alpine-base:3.22")
+                && im.contains("0123456789ab")
+                && im.contains("\x1b[32m●")
+        );
+        let px = pretty_proxies(&[
+            serde_json::json!({"id": 3, "workspace_id": "w1", "direction": "forward",
+            "listen_port": 2201, "target_port": 22, "status": "failed", "reason": "port busy"}),
+        ]);
+        assert!(
+            px.contains("localhost:2201 → localhost:22") && px.contains("port busy"),
+            "{px}"
+        );
     }
 
     fn rows(r: &[&[&str]]) -> Vec<Vec<String>> {
@@ -654,5 +710,133 @@ mod tests {
         assert_eq!(o2.lines().next().unwrap(), "name  n");
         assert_eq!(render(&serde_json::json!(["a", "b"]), None), "a\nb");
         assert_eq!(render(&serde_json::json!("x"), None), "x");
+    }
+}
+
+/// Bytes as `812 B`, `1.5 KB`, `20 MB`, `1.6 GB`, `2.0 TB` (1024 steps).
+pub fn human_bytes(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 || v >= 100.0 {
+        format!("{v:.0} {}", U[i])
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
+}
+
+/// `msks df`: one section per kind (images, workspaces), a total for each,
+/// the host disk, and a grand total of what msks itself holds.
+pub fn pretty_df(v: &Value) -> String {
+    let n = |x: &Value, k: &str| x[k].as_u64().unwrap_or(0);
+    let section = |title: &str, items: Vec<(String, u64)>| -> (String, u64) {
+        let total: u64 = items.iter().map(|i| i.1).sum();
+        let w = items.iter().map(|i| i.0.chars().count()).max().unwrap_or(0);
+        let mut out = format!(
+            "{BOLD}{title}{RESET}  {DIM}{} · {}{RESET}",
+            items.len(),
+            human_bytes(total)
+        );
+        for (name, b) in &items {
+            out.push_str(&format!("\n  {}  {:>9}", pad(name, w), human_bytes(*b)));
+        }
+        if items.is_empty() {
+            out.push_str(&format!("\n  {DIM}none{RESET}"));
+        }
+        (out, total)
+    };
+    let images = v["images"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|i| {
+                    (
+                        format!(
+                            "{}:{}",
+                            i["name"].as_str().unwrap_or("?"),
+                            i["version"].as_str().unwrap_or("?")
+                        ),
+                        n(i, "bytes"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let works = v["workspaces"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|w| {
+                    (
+                        w["name"]
+                            .as_str()
+                            .or(w["id"].as_str())
+                            .unwrap_or("?")
+                            .to_string(),
+                        n(w, "home_bytes") + n(w, "root_bytes"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (a, ta) = section("Images", images);
+    let (b, tb) = section("Workspaces", works);
+    let st = &v["state"];
+    let pressure = st["pressure"].as_str().unwrap_or("?");
+    let mut out = format!("{a}\n\n{b}\n\n{BOLD}Host disk{RESET}  {DIM}{pressure}{RESET}\n");
+    out.push_str(&format!(
+        "  used {} of {} · {} free",
+        human_bytes(n(st, "used")),
+        human_bytes(n(st, "total")),
+        human_bytes(n(st, "free"))
+    ));
+    out.push_str(&format!(
+        "\n\n{BOLD}Total msks{RESET}  {}",
+        human_bytes(ta + tb)
+    ));
+    if !color_on() {
+        out = plain_ansi(&out);
+    }
+    out
+}
+
+fn plain_ansi(s: &str) -> String {
+    let mut o = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            for d in it.by_ref() {
+                if d == 'm' {
+                    break;
+                }
+            }
+        } else {
+            o.push(c);
+        }
+    }
+    o
+}
+
+#[cfg(test)]
+mod df_tests {
+    use super::*;
+    #[test]
+    fn units_scale() {
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(20 * 1024 * 1024), "20.0 MB");
+        assert_eq!(human_bytes(1_677_492_224), "1.6 GB");
+    }
+    #[test]
+    fn df_has_sections_and_total() {
+        let v = serde_json::json!({"images":[{"name":"a","version":"1","bytes":1048576}],
+          "state":{"pressure":"ok","used":2048,"total":4096,"free":2048},
+          "workspaces":[{"name":"w","home_bytes":1048576,"root_bytes":1048576}]});
+        let t = plain_ansi(&pretty_df(&v));
+        assert!(t.contains("Images  1 · 1.0 MB") && t.contains("Workspaces  1 · 2.0 MB"));
+        assert!(t.contains("Total msks  3.0 MB"));
     }
 }
