@@ -336,9 +336,11 @@ pub fn resolve(reference: &str, state_dir: &Path) -> Result<Option<ImageRecord>,
             .find(|i| i.hash == digest && i.name == name));
     }
     if let Some((name, version)) = reference.split_once(':') {
+        // Several images can share a reference; the newest import wins.
         return Ok(images
             .into_iter()
-            .find(|i| i.name == name && i.version == version));
+            .filter(|i| i.name == name && i.version == version)
+            .max_by_key(|i| i.imported));
     }
     let rank = |i: &ImageRecord| {
         (

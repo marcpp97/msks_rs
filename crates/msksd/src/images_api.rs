@@ -321,7 +321,35 @@ async fn import_path(
     .await
     .map_err(blocking_err)?
     .map_err(image_err)?;
+    supersede(st, &rec).await;
     Ok((StatusCode::CREATED, Json(short(&rec))))
+}
+
+/// An import replaces older images with the same `name:version` (same
+/// reference, new content), unless a workspace still boots from them.
+async fn supersede(st: &AppState, rec: &ImageRecord) {
+    let sd = st.vmm.state_dir.clone();
+    let s = st.store.clone();
+    let rec = rec.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let rows = s.list_workspaces(msks_store::Viewer::Daemon).unwrap_or_default();
+        for old in msks_images::list_images(&sd) {
+            if old.hash == rec.hash || (&old.name, &old.version) != (&rec.name, &rec.version) {
+                continue;
+            }
+            let prefix = format!(
+                "{}/",
+                old.kernel.parent().map(|p| p.display().to_string()).unwrap_or_default()
+            );
+            let used = rows
+                .iter()
+                .any(|w| w.image_hash.as_deref() == Some(&old.hash) || w.kernel.starts_with(&prefix));
+            if !used {
+                msks_images::remove(&old.hash, &sd);
+            }
+        }
+    })
+    .await;
 }
 
 #[derive(Deserialize)]
