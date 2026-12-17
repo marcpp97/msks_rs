@@ -1538,6 +1538,7 @@ dependencies = [
  "msks-agent-proto",
  "msks-core",
  "msks-images",
+ "msks-store",
  "rustls",
  "serde",
  "serde_json",

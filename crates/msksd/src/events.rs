@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+
+use crate::keepalive::{Beat, Keepalive};
 use axum::response::Response;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -130,6 +132,7 @@ async fn serve(st: Arc<AppState>, caller: Caller, mut socket: WebSocket) {
     let sub = st.hub.subscribe((!bypass).then_some(caller.0));
     let client = st.consent.new_client();
     st.secrets.plain.operator_connected();
+    let mut ka = Keepalive::from_settings(&st.server);
     loop {
         tokio::select! {
             frame = sub.next() => {
@@ -137,12 +140,24 @@ async fn serve(st: Arc<AppState>, caller: Caller, mut socket: WebSocket) {
                     break;
                 }
             }
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                Some(Ok(Message::Text(t))) => {
-                    register_decider(&st, &caller, client, &mut socket, t.as_str()).await;
+            incoming = socket.recv() => {
+                ka.heard();
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Text(t))) => {
+                        register_decider(&st, &caller, client, &mut socket, t.as_str()).await;
+                    }
+                    Some(Ok(_)) => {}
                 }
-                Some(Ok(_)) => {}
+            }
+            beat = ka.beat() => match beat {
+                Beat::Ping => {
+                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
+                // Gone without a FIN: drop it so its decider registration goes.
+                Beat::Dead => break,
             },
         }
     }
@@ -169,22 +184,24 @@ async fn register_decider(
         return;
     };
     let (store, r, viewer) = (st.store.clone(), reference.to_string(), caller.viewer());
-    let found = tokio::task::spawn_blocking(move || store.resolve(&r, viewer))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .flatten();
+    let found = tokio::task::spawn_blocking(move || store.resolve(&r, viewer)).await;
     let send = |event: &str, data: Value| {
         Message::Text(json!({"event": event, "data": data}).to_string().into())
     };
-    let Some(w) = found else {
-        let _ = socket
-            .send(send(
-                "egress.decider_rejected",
-                json!({"reason": "unknown workspace"}),
-            ))
-            .await;
-        return;
+    // As the original: a name more than one owner holds is refused with the
+    // ambiguity and its by-id remedy, anything else unfound reads unknown.
+    let w = match found {
+        Ok(Ok(Some(w))) => w,
+        other => {
+            let reason = match other {
+                Ok(Err(e @ msks_store::StoreError::Ambiguous(..))) => e.to_string(),
+                _ => "unknown workspace".to_string(),
+            };
+            let _ = socket
+                .send(send("egress.decider_rejected", json!({"reason": reason})))
+                .await;
+            return;
+        }
     };
     st.consent.register_decider(client, &w.id);
     if let Some(rules) = st.consent.rules_frame(&w.id) {

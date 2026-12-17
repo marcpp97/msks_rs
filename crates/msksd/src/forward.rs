@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{ApiError, AppState, workspace_or_404};
 use crate::auth::Caller;
 use crate::events::close_with;
+use crate::keepalive::{Beat, Keepalive};
 
 /// Which side ended a pump.
 #[derive(Debug, PartialEq, Eq)]
@@ -26,9 +27,10 @@ pub enum Ended {
     Cancelled,
 }
 
-/// Raw bytes both ways until either side ends or `cancel` fires.
+/// Raw bytes both ways until either side ends or `cancel` fires, or the
+/// client stops answering pings (`Ended::Socket`).
 /// Backpressure is websocket/TCP flow control: nothing is queued.
-pub async fn pump<S>(socket: &mut WebSocket, stream: S, cancel: &CancellationToken) -> Ended
+pub async fn pump<S>(socket: &mut WebSocket, stream: S, cancel: &CancellationToken, mut ka: Keepalive) -> Ended
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -37,15 +39,26 @@ where
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return Ended::Cancelled,
-            msg = socket.recv() => match msg {
-                Some(Ok(Message::Binary(b))) => {
-                    if wr.write_all(&b).await.is_err() { return Ended::Stream; }
+            msg = socket.recv() => {
+                ka.heard();
+                match msg {
+                    Some(Ok(Message::Binary(b))) => {
+                        if wr.write_all(&b).await.is_err() { return Ended::Stream; }
+                    }
+                    Some(Ok(Message::Text(t))) => {
+                        if wr.write_all(t.as_bytes()).await.is_err() { return Ended::Stream; }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ended::Socket,
+                    Some(Ok(_)) => {}
                 }
-                Some(Ok(Message::Text(t))) => {
-                    if wr.write_all(t.as_bytes()).await.is_err() { return Ended::Stream; }
+            }
+            beat = ka.beat() => match beat {
+                Beat::Ping => {
+                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        return Ended::Socket;
+                    }
                 }
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ended::Socket,
-                Some(Ok(_)) => {}
+                Beat::Dead => return Ended::Socket,
             },
             n = rd.read(&mut buf) => match n {
                 Ok(0) | Err(_) => return Ended::Stream,
@@ -99,7 +112,7 @@ pub async fn forward_ws(
         let frame = json!({"id": w.id, "port": port});
         st.hub
             .publish("forward.opened", frame.clone(), Some(w.owner_uid));
-        let ended = pump(&mut socket, stream, &cancel).await;
+        let ended = pump(&mut socket, stream, &cancel, Keepalive::from_settings(&st.server)).await;
         st.hub.publish("forward.closed", frame, Some(w.owner_uid));
         if ended != Ended::Socket {
             close_with(socket, 1000, "").await;
@@ -128,7 +141,7 @@ pub async fn console_ws(
             Ok(s) => s,
             Err(e) => return close_with(socket, 4501, &e.to_string()).await,
         };
-        let ended = pump(&mut socket, stream, &CancellationToken::new()).await;
+        let ended = pump(&mut socket, stream, &CancellationToken::new(), Keepalive::from_settings(&st.server)).await;
         if ended == Ended::Stream {
             close_with(socket, 1000, "").await;
         }
@@ -156,7 +169,7 @@ pub async fn exec_ws(
             Ok(s) => s,
             Err(e) => return close_with(socket, 4501, &e.to_string()).await,
         };
-        let ended = pump(&mut socket, stream, &CancellationToken::new()).await;
+        let ended = pump(&mut socket, stream, &CancellationToken::new(), Keepalive::from_settings(&st.server)).await;
         if ended == Ended::Stream {
             close_with(socket, 1000, "").await;
         }
@@ -194,7 +207,8 @@ mod tests {
                 async move {
                     ws.on_upgrade(move |mut sock| async move {
                         let s = tokio::net::TcpStream::connect(echo_addr).await.unwrap();
-                        let ended = pump(&mut sock, s, &c).await;
+                        let ka = Keepalive::new(Duration::from_secs(3600), Duration::from_secs(3600));
+                        let ended = pump(&mut sock, s, &c, ka).await;
                         if ended == Ended::Cancelled {
                             close_with(sock, 4502, "torn down").await;
                         }
@@ -225,5 +239,59 @@ mod tests {
             Some(Ok(M::Close(Some(f)))) => assert_eq!(u16::from(f.code), 4502),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A pump whose client answers pings (any read does) stays up; one
+    /// that goes silent is dropped after interval + timeout.
+    async fn keepalive_pump(silent: bool) -> (Ended, std::time::Duration) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+        let app = axum::Router::new().route(
+            "/f",
+            get(move |ws: WebSocketUpgrade| {
+                let tx = tx.clone();
+                async move {
+                    ws.on_upgrade(move |mut sock| async move {
+                        // A peer that never sends: only the keepalive ends the pump.
+                        let (peer, _keep) = tokio::io::duplex(64);
+                        let ka = Keepalive::new(Duration::from_millis(100), Duration::from_millis(100));
+                        let t0 = std::time::Instant::now();
+                        let ended = tokio::time::timeout(Duration::from_secs(2), pump(&mut sock, peer, &CancellationToken::new(), ka)).await;
+                        let ended = ended.unwrap_or(Ended::Cancelled);
+                        if let Some(tx) = tx.lock().unwrap().take() {
+                            let _ = tx.send((ended, t0.elapsed()));
+                        }
+                    })
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/f"))
+            .await
+            .unwrap();
+        if !silent {
+            // Reading answers each ping with a pong.
+            tokio::spawn(async move { while let Some(Ok(_)) = ws.next().await {} });
+            return rx.await.unwrap();
+        }
+        // Connected but never reads again: no pongs, as a peer gone without a FIN.
+        let r = rx.await.unwrap();
+        drop(ws);
+        r
+    }
+
+    #[tokio::test]
+    async fn a_silent_client_is_dropped() {
+        let (ended, took) = keepalive_pump(true).await;
+        assert_eq!(ended, Ended::Socket);
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_answers_pings_stays() {
+        let (ended, took) = keepalive_pump(false).await;
+        assert_eq!(ended, Ended::Cancelled, "dropped after {took:?}");
     }
 }
