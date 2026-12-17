@@ -95,7 +95,7 @@ agent, and its root disk is saved like `msks template save`. Then
 # Msksfile
 FROM alpine-base:3.22
 RUN apk add --no-cache git ripgrep nodejs npm
-COPY ./dotfiles/ /home/msks/
+COPY ./dotfiles/ /etc/profile.d/
 ENV EDITOR=nano
 AGENT claude
 ```
@@ -109,4 +109,7 @@ AGENT claude
   `--open-network` lets it reach any host; `--verbose` prints each step's output
   (otherwise only the last lines of a failing step).
 - No layer cache: each build starts from the `FROM` image. A failed build removes its sandbox.
-- Not verified on KVM yet (unit tests cover the parser only).
+- `/home` is a separate disk mounted over the image's, so files copied under `/home` do not
+  show up in a sandbox: put them in `/etc` (e.g. `/etc/profile.d/`).
+- Verified on KVM (user, Fedora): `apk add`, `COPY`, `ENV` and a custom file in the saved image.
+  Not verified: `AGENT`, `--open-network`.

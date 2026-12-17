@@ -3,8 +3,8 @@ FROM alpine-base:3.22
 
 RUN apk add --no-cache git ripgrep jq nano
 
-COPY ./dotfiles/ /home/msks/
-RUN chown -R msks:msks /home/msks/ 2>/dev/null || true
+# /home es un disco aparte que tapa el de la imagen: los ficheros van a /etc.
+COPY ./dotfiles/ /etc/profile.d/
 
 ENV EDITOR=nano
 RUN echo "construida con msks template build" > /etc/msks-build-info
