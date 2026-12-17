@@ -334,7 +334,8 @@ async fn exec(c: &Client, ws: &str, script: &str, verbose: bool) -> Result<()> {
         let out = String::from_utf8_lossy(&seen.lock().unwrap()).to_string();
         let lines: Vec<&str> = out.lines().collect();
         let tail = lines[lines.len().saturating_sub(30)..].join("\n");
-        bail!("exit {code}{}", if tail.is_empty() { String::new() } else { format!("\n{tail}") });
+        let shown = if verbose { format!("\ncommand: {script}") } else { String::new() };
+        bail!("exit {code}{}{shown}", if tail.is_empty() { String::new() } else { format!("\n{tail}") });
     }
     Ok(())
 }
