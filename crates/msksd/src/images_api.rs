@@ -438,13 +438,21 @@ async fn delete_image(
     let sd = st.vmm.state_dir.clone();
     let d = digest.clone();
     let rec = tokio::task::spawn_blocking(move || {
-        msks_images::list_images(&sd)
-            .into_iter()
-            .find(|i| i.hash == d)
+        let all = msks_images::list_images(&sd);
+        // The full hash, or a unique prefix of at least 6 characters.
+        if let Some(i) = all.iter().find(|i| i.hash == d) {
+            return Some(i.clone());
+        }
+        let mut m = all.into_iter().filter(|i| d.len() >= 6 && i.hash.starts_with(&d));
+        match (m.next(), m.next()) {
+            (Some(i), None) => Some(i),
+            _ => None,
+        }
     })
     .await
     .map_err(blocking_err)?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, NO_SUCH_IMAGE))?;
+    let digest = rec.hash.clone();
     let prefix = format!(
         "{}/",
         rec.kernel
