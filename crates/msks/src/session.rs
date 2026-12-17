@@ -1,5 +1,5 @@
 //! A command or shell in a guest through the daemon's `exec` websocket and the
-//! guest agent (no ssh). `msks ssh`/`exec`/`agent`/`run` all come here.
+//! guest agent (no ssh). `msks shell`/`exec`/`agent`/`run` all come here.
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -101,7 +101,7 @@ pub fn detach_byte(k: &str) -> Result<u8> {
     })
 }
 
-/// The arguments `msks ssh <workspace>` takes: `-l user`, `-t`, `-T`, then
+/// The arguments `msks shell <workspace>` takes: `-l user`, `-t`, `-T`, then
 /// the command (after an optional `--`). Anything else was ssh's and is
 /// refused: there is no ssh any more.
 pub fn parse(args: &[String]) -> Result<Opts> {
@@ -321,7 +321,7 @@ async fn drive(
                         return Ok(true);
                     }
                     if HIDE.load(std::sync::atomic::Ordering::Relaxed) && n > 1 {
-                        eprint!("\r\x1b[K  code received ({} characters); press Enter if it is not sent yet", n.saturating_sub(1));
+                        eprint!("\r\x1b[K  code received ({} characters), signing in…", n.saturating_sub(1));
                     }
                     tx.send(Message::Binary(Frame::new(Kind::Stdin, &buf[..n]).encode().into())).await?;
                 }

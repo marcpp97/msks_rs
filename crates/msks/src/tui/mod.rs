@@ -1031,13 +1031,13 @@ mod tests {
         assert_eq!(
             keys(&mut a, b"e"),
             [Action::Child(vec![
-                "ssh".into(),
+                "shell".into(),
                 "claude-proj".into(),
                 "-t".into()
             ])]
         );
         assert_eq!(keys(&mut a, b"s"), [Action::Stop("claude-proj".into())]);
-        assert_eq!(keys(&mut a, b"d"), [Action::None]);
+        assert_eq!(keys(&mut a, b"r"), [Action::None]);
         assert!(matches!(a.mode, Mode::Confirm(_)));
         assert_eq!(keys(&mut a, b"x"), [Action::None]);
         assert_eq!(a.mode, Mode::Normal);

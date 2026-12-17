@@ -7,7 +7,7 @@
 #                                            # any image archive: the boot pass of `msks image check`
 #
 # Imports .cache/images/workspace-<name>-<version>.tar[.zst] into a throwaway
-# msksd, creates a workspace from it, waits for the guest agent (`msks ssh`, no sshd), then reports:
+# msksd, creates a workspace from it, waits for the guest agent (`msks shell`, no sshd), then reports:
 #   PERF image-agent-ready-s, rss, guest memory (free), tools present, stop time.
 # Env: MSKSD_BALLOON (default true), IMAGE_TOOLS ("cmd cmd ..." to check in the guest).
 set -euo pipefail
@@ -124,7 +124,7 @@ msks start imgtest | grep -q running || fail "start"
 T1=$(now)
 OK=0
 for _ in $(seq 1 600); do
-  if timeout 5 "$BIN/msks" ssh imgtest -- true >/dev/null 2>"$WORK/ssh.err"; then OK=1; break; fi
+  if timeout 5 "$BIN/msks" shell imgtest -- true >/dev/null 2>"$WORK/ssh.err"; then OK=1; break; fi
   sleep 0.2
 done
 T2=$(now)
@@ -132,7 +132,7 @@ if [ "$OK" != 1 ]; then
   gip=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/msksd.log" | grep -o 'guest="*[0-9.]*' | head -n1 | tr -d 'guest="')
   ip addr show 2>&1 | grep -E "^[0-9]+: msks|inet 172" >&2 || true
   ip neigh show 2>&1 | head -n 5 >&2 || true
-  echo "---- last 'msks ssh' stderr" >&2; tail -n 40 "$WORK/ssh.err" >&2 || true
+  echo "---- last 'msks shell' stderr" >&2; tail -n 40 "$WORK/ssh.err" >&2 || true
   # The guest's serial shell is root: ask it what the seed left behind.
   echo "---- guest diagnostics (typed on its console)" >&2
   mark=$(wc -c <"$WORK/console.log")
@@ -146,10 +146,10 @@ if [ "$OK" != 1 ]; then
   } >>"$WORK/console-in"
   for _ in $(seq 1 20); do tail -c +$((mark + 1)) "$WORK/console.log" | grep -q '^DIAG-END' && break; sleep 0.5; done
   tail -c +$((mark + 1)) "$WORK/console.log" >&2 || true
-  fail "msks ssh (guest agent over vsock) never worked within 120 s"
+  fail "msks shell (guest agent over vsock) never worked within 120 s"
 fi
 echo "PERF image-start-call-s=$(elapsed "$T1" "$T0") image-agent-ready-s=$(elapsed "$T2" "$T0") (${IMAGE_MEM_MIB:-256} MiB, 1 vCPU, balloon=${MSKSD_BALLOON:-true})"
-sh_() { timeout 900 "$BIN/msks" ssh imgtest -- "$@"; }
+sh_() { timeout 900 "$BIN/msks" shell imgtest -- "$@"; }
 echo "guest: $(sh_ 'uname -r; hostname')"
 echo "PERF guest-free-MiB: $(sh_ "free -m | awk '/^Mem:/ {print \"total=\" \$2 \" used=\" \$3 \" free=\" \$4 \" available=\" \$7}'")"
 echo "PERF guest-rootfs: $(sh_ "df -m / | awk 'NR==2 {print \"size=\" \$2 \"MiB used=\" \$3 \"MiB\"}'")"
@@ -272,8 +272,8 @@ msks create sharetest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")"
   --share "$SHARE:/workspace/share:rw" --share "$HSHARE:/home/work/share:rw" \
   --volume "vol1:/mnt/vol1" --skills readonly >/dev/null || fail "create with --share, --volume and --skills readonly"
 msks start sharetest | grep -q running || fail "start sharetest"
-for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
-sh2() { timeout 60 "$BIN/msks" ssh sharetest -- "$@"; }
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" shell sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+sh2() { timeout 60 "$BIN/msks" shell sharetest -- "$@"; }
 # The seed mounts the share at the end of boot: give it a moment.
 for _ in $(seq 1 60); do sh2 'mountpoint -q /workspace/share' >/dev/null 2>&1 && break; sleep 0.5; done
 sh2 'mountpoint -q /workspace/share' || { tail -n 20 "$WORK/console.log" >&2 || true; fail "the share is not mounted at /workspace/share (no systemd: seed per-boot mounter)"; }
@@ -294,7 +294,7 @@ sh2 'echo home-guest > /home/work/share/g.txt && sync' || fail "the share under 
 echo "ok: share under /home mounted over the home volume"
 msks stop sharetest >/dev/null || fail "stop sharetest"
 msks start sharetest | grep -q running || fail "restart sharetest"
-for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" shell sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
 for _ in $(seq 1 60); do home_share_ok >/dev/null 2>&1 && break; sleep 0.5; done
 home_share_ok || fail "after a restart the share under /home is gone"
 [ "$(sh2 'cat /workspace/share/host.txt')" = from-host ] || fail "after a restart the other share is gone"
@@ -306,7 +306,7 @@ sh2 'echo vol-guest > /mnt/vol1/g.txt && sync' || fail "the named volume is not 
 echo "ok: named volume mounted and writable"
 # Skills store mounted read-only on the agent's directory (claude, user root). /root is 0700,
 # so these checks must run as root, not as the default user msks.
-shr() { timeout 60 "$BIN/msks" ssh sharetest -l root -- "$@"; }
+shr() { timeout 60 "$BIN/msks" shell sharetest -l root -- "$@"; }
 for _ in $(seq 1 30); do shr 'mountpoint -q /root/.claude/skills' >/dev/null 2>&1 && break; sleep 0.5; done
 shr 'mountpoint -q /root/.claude/skills' || { shr 'cat /etc/msks/mounts.list; mount | grep -E "virtiofs|skills"; ls -la /root /root/.claude 2>&1' >&2 || true; fail "the skills store is not mounted at /root/.claude/skills"; }
 shr 'test -f /root/.claude/skills/demo/SKILL.md' || { shr 'ls -la /root/.claude/skills' >&2 || true; fail "the skills store is mounted but demo/SKILL.md is not visible"; }
@@ -318,7 +318,7 @@ for _ in $(seq 1 60); do msks info sharetest | grep -Eq '"status": *"stopped"' &
 msks info sharetest | grep -Eq '"status": *"stopped"' || fail "the TTL did not stop sharetest"
 echo "ok: ttl stopped the workspace"
 msks start sharetest | grep -q running || fail "start sharetest after the ttl"
-for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" shell sharetest -- true >/dev/null 2>&1 && break; sleep 0.2; done
 # Schedule: run-now through the guest agent.
 msks schedule add sharetest --every 1h -- 'echo sched-ok' >/dev/null || fail "schedule add"
 msks schedule run sharetest 1 | grep -q sched-ok || fail "schedule run did not return the command's output"
@@ -329,9 +329,9 @@ printf 'name: smoke\nsetup: ["echo kit-ok > /etc/kit-marker"]\nenv: {KIT_VAR: he
 msks kit add "$WORK/smoke-kit.yaml" >/dev/null || fail "kit add"
 msks create kittest --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" --kit smoke >/dev/null || fail "create --kit"
 msks start kittest | grep -q running || fail "start kittest"
-for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest -- true >/dev/null 2>&1 && break; sleep 0.2; done
-[ "$(timeout 30 "$BIN/msks" ssh kittest -- 'cat /etc/kit-marker')" = kit-ok ] || fail "the kit's setup did not run in the guest"
-[ "$(timeout 30 "$BIN/msks" ssh kittest -- 'echo $KIT_VAR')" = hello ] || fail "the kit's env is not in login shells"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" shell kittest -- true >/dev/null 2>&1 && break; sleep 0.2; done
+[ "$(timeout 30 "$BIN/msks" shell kittest -- 'cat /etc/kit-marker')" = kit-ok ] || fail "the kit's setup did not run in the guest"
+[ "$(timeout 30 "$BIN/msks" shell kittest -- 'echo $KIT_VAR')" = hello ] || fail "the kit's env is not in login shells"
 msks egress show kittest | grep -q example.org || fail "the kit's host is not in the allow-list"
 msks stop kittest >/dev/null; msks rm kittest >/dev/null
 echo "ok: kit applied (setup, env, allow-list)"
@@ -340,20 +340,20 @@ printf 'name: pkgs\npackages: [tree]\npresets: [packages]\n' > "$WORK/pkgs-kit.y
 msks kit add "$WORK/pkgs-kit.yaml" >/dev/null || fail "kit add pkgs"
 msks create kittest2 --image "$NAME:$VERSION" --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" --kit pkgs >/dev/null || { "$BIN/msks" create kittest2 --kit pkgs >&2 || true; fail "create --kit with packages (apk add tree failed in the guest?)"; }
 msks start kittest2 | grep -q running || fail "start kittest2"
-for _ in $(seq 1 300); do timeout 5 "$BIN/msks" ssh kittest2 -l root -- true >/dev/null 2>&1 && break; sleep 0.2; done
-timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'command -v tree' >/dev/null || fail "the kit's package (tree) is not installed"
+for _ in $(seq 1 300); do timeout 5 "$BIN/msks" shell kittest2 -l root -- true >/dev/null 2>&1 && break; sleep 0.2; done
+timeout 30 "$BIN/msks" shell kittest2 -l root -- 'command -v tree' >/dev/null || fail "the kit's package (tree) is not installed"
 echo "ok: kit packages installed"
 # skills load / unload over the agent (store from MSKSC_SKILLS_STORE; this workspace has no ro mount).
 "$BIN/msks" skills load kittest2 demo >/dev/null || fail "skills load"
-timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'test -f /root/.claude/skills/demo/SKILL.md' || { timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'cat /etc/msks/agent; ls -la /root/.claude/skills' >&2 || true; fail "skills load did not put demo/SKILL.md where the agent reads it"; }
+timeout 30 "$BIN/msks" shell kittest2 -l root -- 'test -f /root/.claude/skills/demo/SKILL.md' || { timeout 30 "$BIN/msks" shell kittest2 -l root -- 'cat /etc/msks/agent; ls -la /root/.claude/skills' >&2 || true; fail "skills load did not put demo/SKILL.md where the agent reads it"; }
 "$BIN/msks" skills unload kittest2 demo >/dev/null || fail "skills unload"
-if timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'test -e /root/.claude/skills/demo'; then fail "skills unload left demo behind"; fi
+if timeout 30 "$BIN/msks" shell kittest2 -l root -- 'test -e /root/.claude/skills/demo'; then fail "skills unload left demo behind"; fi
 echo "ok: skills load/unload"
 # A schedule runs by itself (every 1m: the CLI's floor; the daemon checks every 15 s).
 msks schedule add kittest2 --every 1m -- 'date +%s >> /tmp/sched-ticks' >/dev/null || fail "schedule add --every"
 for _ in $(seq 1 160); do msks schedule ls kittest2 | grep -Eq '"last_status": *"ok"' && break; sleep 1; done
 msks schedule ls kittest2 | grep -Eq '"last_status": *"ok"' || { msks schedule ls kittest2 >&2 || true; fail "the schedule never ran by itself (last_status is not ok)"; }
-[ "$(timeout 30 "$BIN/msks" ssh kittest2 -l root -- 'wc -l < /tmp/sched-ticks')" -ge 1 ] || fail "the scheduled command left no trace in the guest"
+[ "$(timeout 30 "$BIN/msks" shell kittest2 -l root -- 'wc -l < /tmp/sched-ticks')" -ge 1 ] || fail "the scheduled command left no trace in the guest"
 echo "ok: schedule ran on its own"
 msks stop kittest2 >/dev/null; msks rm kittest2 >/dev/null
 # A closed workspace (static + the balanced preset) must resolve every login host.
@@ -370,7 +370,7 @@ msks stop sharetest >/dev/null; msks rm sharetest >/dev/null
 fi
 
 step "template: mark the root disk, stop, save as a template (NOT yet run on KVM)"
-timeout 60 "$BIN/msks" ssh imgtest -l root -- 'echo tpl-marker > /etc/msks-tpl-marker; sync' || fail "template: cannot write the marker"
+timeout 60 "$BIN/msks" shell imgtest -l root -- 'echo tpl-marker > /etc/msks-tpl-marker; sync' || fail "template: cannot write the marker"
 step "graceful stop"
 TS=$(now)
 if ! msks stop imgtest 2>"$WORK/stop.err" | grep -q stopped; then
@@ -397,8 +397,8 @@ grep -q 'tplf1:1' "$WORK/tpl.json" || fail "template save: unexpected answer: $(
 msks create tplcopy --image tplf1 --ssh-key "$(cat "$WORK/id.pub")" --cpus 1 --mem-mib "${IMAGE_MEM_MIB:-256}" >/dev/null || fail "create from the template"
 TC=$(now)
 msks start tplcopy >/dev/null || fail "start from the template"
-for _ in $(seq 1 60); do [ "$(timeout 20 "$BIN/msks" ssh tplcopy -l root -- cat /etc/msks-tpl-marker 2>/dev/null)" = tpl-marker ] && break; sleep 1; done
-[ "$(timeout 20 "$BIN/msks" ssh tplcopy -l root -- cat /etc/msks-tpl-marker 2>/dev/null)" = tpl-marker ] || fail "template: the copy booted without the marker written before the save"
+for _ in $(seq 1 60); do [ "$(timeout 20 "$BIN/msks" shell tplcopy -l root -- cat /etc/msks-tpl-marker 2>/dev/null)" = tpl-marker ] && break; sleep 1; done
+[ "$(timeout 20 "$BIN/msks" shell tplcopy -l root -- cat /etc/msks-tpl-marker 2>/dev/null)" = tpl-marker ] || fail "template: the copy booted without the marker written before the save"
 echo "PERF template-copy-agent-ready-s=$(elapsed "$(now)" "$TC")"
 msks stop tplcopy >/dev/null; msks rm tplcopy >/dev/null
 msks image rm "$(grep -o '"hash": "[0-9a-f]*"' "$WORK/tpl.json" | grep -o '[0-9a-f]\{64\}')" >/dev/null || echo "note: could not remove the template image"

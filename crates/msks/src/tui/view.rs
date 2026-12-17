@@ -1199,6 +1199,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             ("↑↓", "navigate"),
             ("←→", "button"),
             ("Enter", "run"),
+            ("s e r", "start exec remove"),
             ("Tab", "pane"),
             ("c", "create"),
             ("o", "overview"),

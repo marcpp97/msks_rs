@@ -130,7 +130,7 @@ fn path_of(dir: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{name}.yaml")))
 }
 
-fn names(dir: &Path) -> Vec<String> {
+pub(crate) fn names(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()

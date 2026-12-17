@@ -93,7 +93,7 @@ enum ProxyCmd {
     Add {
         workspace: String,
         /// Docker style, `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT`: open a guest port on this PC
-        /// (127.0.0.1 unless HOST_IP is given). Same as `publish`.
+        /// (127.0.0.1 unless HOST_IP is given).
         #[arg(conflicts_with_all = ["local", "remote"])]
         spec: Option<String>,
         #[arg(short = 'L', conflicts_with = "remote")]
@@ -103,11 +103,6 @@ enum ProxyCmd {
         #[arg(long)]
         label: Option<String>,
     },
-    /// sbx syntax: publish a guest port on the host,
-    /// `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/tcp]` (host port defaults to the sandbox port).
-    Publish { workspace: String, spec: String },
-    /// Undo `publish`: `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/tcp]`.
-    Unpublish { workspace: String, spec: String },
     /// List proxies (of one workspace, or all).
     Ls { workspace: Option<String> },
     /// Remove a proxy by its id (from `port ls`) or by the spec you added (`8080:8080`).
@@ -271,7 +266,7 @@ enum Cmd {
         listen: Option<String>,
     },
     /// Shell or command in a workspace through its agent: `msks shell ws [-l user] [-t|-T] [-- cmd]`.
-    #[command(name = "shell", visible_alias = "ssh")]
+    #[command(name = "shell")]
     Ssh {
         workspace: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -458,6 +453,7 @@ enum Cmd {
     /// Full-screen view of the sandboxes (what plain `msks` opens on a terminal).
     Tui,
     /// Attach to the workspace's serial console (Ctrl-] then q to leave).
+    #[command(hide = true)]
     Console { workspace: String },
     /// What the guest printed on its serial console, also after it stopped.
     Logs {
@@ -1162,6 +1158,20 @@ async fn run(mut cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
+        if f == Some("agents") {
+            for a in sbx::AGENTS {
+                println!("{}", a.name);
+            }
+            return Ok(());
+        }
+        if f == Some("kits") {
+            if let Ok(d) = kit::kits_dir() {
+                for n in kit::names(&d) {
+                    println!("{n}");
+                }
+            }
+            return Ok(());
+        }
         let path = match f {
             Some("images") => "/api/v1/images",
             Some("secrets") => "/api/v1/secrets",
@@ -1226,10 +1236,6 @@ async fn run(mut cli: Cli) -> Result<()> {
                     _ => bail!("give exactly one of -L or -R"),
                 };
                 call(&c, Method::POST, &ws(&workspace, "/proxies"), Some(body)).await?
-            }
-            ProxyCmd::Publish { workspace, spec } => publish_port(&c, &workspace, &spec).await?,
-            ProxyCmd::Unpublish { workspace, spec } => {
-                unpublish_port(&c, &workspace, &spec).await?
             }
             ProxyCmd::Ls { workspace } => {
                 let v = match workspace {
@@ -2426,7 +2432,14 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
             } else {
                 format!("{prefix} {}", s.get_name())
             };
-            if prefix == "template"
+            let first = s.get_positionals().next().map(|p| p.get_id().to_string());
+            if matches!(path.as_str(), "run" | "login" | "logout")
+                && first.as_deref() == Some("agent")
+            {
+                out.push((path.clone(), "agents"));
+            } else if prefix == "kit" && matches!(first.as_deref(), Some("name" | "names")) {
+                out.push((path.clone(), "kits"));
+            } else if prefix == "template"
                 && s.get_positionals()
                     .next()
                     .is_some_and(|p| p.get_id() == "reference")
@@ -2445,7 +2458,7 @@ fn workspace_paths(cmd: &clap::Command) -> Vec<(String, &'static str)> {
                 .is_some_and(|p| p.get_id() == "workspace")
             {
                 let filter = match path.as_str() {
-                    "stop" | "suspend" | "console" | "ssh" | "shell" | "exec" => "active",
+                    "stop" | "suspend" | "console" | "shell" | "exec" => "active",
                     "start" | "resume" => "stopped",
                     _ => "",
                 };
@@ -2465,7 +2478,7 @@ const ZSH_DYNAMIC: &str = r#"
 _msks_ws() {
     local f=
     case $words[2] in
-        stop|suspend|console|ssh|shell|exec) f=active ;;
+        stop|suspend|console|shell|exec) f=active ;;
         start|resume) f=stopped ;;
     esac
     local -a names
@@ -2518,6 +2531,9 @@ _msks_dyn() {{
     done
     case ${{COMP_WORDS[COMP_CWORD-1]}} in
         --workspace) COMPREPLY=($(compgen -W "$(command msks __names 2>/dev/null)" -- "$cur")); return ;;
+        --image) COMPREPLY=($(compgen -W "$(command msks __names images 2>/dev/null)" -- "$cur")); return ;;
+        --volume) COMPREPLY=($(compgen -W "$(command msks __names volumes 2>/dev/null)" -- "$cur")); return ;;
+        --kit) COMPREPLY=($(compgen -W "$(command msks __names kits 2>/dev/null)" -- "$cur")); return ;;
         --name)
             case "${{w[*]}}" in
                 "secret revoke"|"secret rm"|"secret renew")

@@ -1,4 +1,4 @@
-//! Per-user records of interactive `msks ssh` sessions (original #858).
+//! Per-user records of interactive `msks shell` sessions (original #858).
 //!
 //! One small JSON file per session under `<state>/sessions/<workspace>/<pid>.json`,
 //! heartbeated while the session lives and removed at exit; a record whose

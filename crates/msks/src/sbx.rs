@@ -125,7 +125,7 @@ pub fn launch_with(a: &Agent, cont: bool) -> String {
 /// Name of the persistent session (in the guest agent) that holds the agent.
 pub const SESSION: &str = "msks-agent";
 
-/// Arguments for `msks ssh` that run `line` in the persistent agent session:
+/// Arguments for `msks shell` that run `line` in the persistent agent session:
 /// it is created, or taken over if it is already running (then `line` is not
 /// started again). Closing the terminal or pressing the detach key leaves it
 /// running.
@@ -202,7 +202,7 @@ pub fn env_pair(spec: &str) -> Result<(String, String)> {
     Ok((k.to_string(), v))
 }
 
-/// The arguments `msks ssh <workspace>` takes for an `exec`.
+/// The arguments `msks shell <workspace>` takes for an `exec`.
 pub fn exec_ssh_args(
     user: Option<&str>,
     workdir: Option<&str>,
@@ -546,15 +546,20 @@ pub const AGENT_FILE: &str = "/etc/msks/agent";
 /// the image's environment, the home directory, then the agent named in
 /// `/etc/msks/agent`. Without that file (or with an unknown name) it prints a
 /// notice and exits: nothing is installed and no agent is guessed.
-pub fn agent_line(exports: &str, cont: bool) -> String {
+pub fn agent_line(exports: &str, cont: bool, dir: Option<&str>) -> String {
+    // The workspace's mounted directory when it has one, else the home.
+    let start = match dir {
+        Some(d) => format!("cd {} 2>/dev/null || cd \"$HOME\" || exit 1; ", quote(d)),
+        None => "cd \"$HOME\" || exit 1; ".to_string(),
+    };
     let mut s = format!(
-        "{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; cd \"$HOME\" || exit 1; "
+        "{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; {start}D=$(pwd); "
     );
     s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
     for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {s}{m}exec {l};; ", s = seed_for(a, "\"$HOME\""), n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
+        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {s}{m}exec {l};; ", s = seed_for(a, "\"$D\""), n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
     }
-    s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks ssh' >&2; exit 1;; esac");
+    s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks shell' >&2; exit 1;; esac");
     s
 }
 
@@ -586,7 +591,7 @@ mod tests {
         assert!(super::launch_with(c, true).contains("claude --continue"));
         let x = super::agent("codex").unwrap();
         assert!(super::launch_with(x, true).contains("codex resume --last"));
-        assert!(super::agent_line("", true).contains("claude --continue"));
+        assert!(super::agent_line("", true, None).contains("claude --continue"));
         assert_eq!(super::resume_args("cursor"), None);
     }
 
@@ -602,7 +607,7 @@ mod tests {
 
     #[test]
     fn session_args_name_the_session_and_parse_back() {
-        let a = super::session_args(&super::agent_line("", false), "ctrl-q").unwrap();
+        let a = super::session_args(&super::agent_line("", false, None), "ctrl-q").unwrap();
         let o = crate::session::parse(&a).unwrap();
         assert_eq!(o.session.as_deref(), Some("msks-agent"));
         assert_eq!(
@@ -625,7 +630,7 @@ mod tests {
 
     #[test]
     fn agent_line_follows_the_image_and_installs_only_what_it_names() {
-        let l = super::agent_line("export K=v; ", false);
+        let l = super::agent_line("export K=v; ", false, None);
         assert!(
             l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"),
             "{l}"
@@ -887,21 +892,26 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             ..
         } => {
             crate::session::DROP_RESUME_HINT.store(true, std::sync::atomic::Ordering::Relaxed);
-            let id = call(
+            let row = call(
                 c,
                 Method::GET,
                 &format!("/api/v1/workspaces/{workspace}"),
                 None,
             )
-            .await?["id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            .await?;
+            let id = row["id"].as_str().unwrap_or_default().to_string();
+            let dir = row["mounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["mode"].as_str().unwrap_or("rw") == "rw")
+                .and_then(|m| m["guest"].as_str())
+                .map(str::to_string);
             // Same placeholders as `run`: the guest never sees the real keys.
             let exports = sentinel_exports(c, &id).await?;
             Ok(Cmd::Ssh {
                 workspace,
-                args: session_args(&agent_line(&exports, cont), &detach_keys)?,
+                args: session_args(&agent_line(&exports, cont, dir.as_deref()), &detach_keys)?,
             })
         }
         Cmd::Prune {

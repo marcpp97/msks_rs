@@ -46,7 +46,7 @@ msks image import <archive>     # an archive or a URL with --sha256
 msks create <name>              # new workspace
 msks start <name>
 msks ls                         # list; also: info, stop, reset, rename, clone, resize, rm
-msks ssh <name>                 # a shell in the workspace (guest agent over vsock, no ssh)
+msks shell <name>                 # a shell in the workspace (guest agent over vsock, no ssh)
 msks agent <name> [-a agent] [args]   # open the image's agent (dev: claude) or the one named with -a
 msks cp ./f <name>:/dst         # copy in or out (docker cp style; trailing / = contents)
 msks console <name>             # serial console
@@ -103,7 +103,7 @@ also keep their own `--json`. `events` streams JSON lines either way. Set
 
 ### Shells and commands: the guest agent, no ssh
 
-`msks ssh`, `exec`, `agent`, `run` and `cp` do not use ssh (nor rsync or tar). Each image
+`msks shell`, `exec`, `agent`, `run` and `cp` do not use ssh (nor rsync or tar). Each image
 carries `msks-guestd`, which listens on a vsock port (cloud-hypervisor exposes
 the guest's vsock as `<state>/vms/<id>/vsock.sock`); `msksd` bridges it to the
 client over the `/workspaces/{id}/exec` websocket. No sshd, no keys, no
@@ -111,8 +111,8 @@ client over the `/workspaces/{id}/exec` websocket. No sshd, no keys, no
 itself (it starts in the first seconds of boot; the client waits up to 15 s on a
 running workspace).
 
-- `msks ssh <name>`: a login shell as `msks` (a terminal when stdin is one, with
-  resize). `msks ssh <name> -- cmd args` runs one command; `-l user`, `-t` and
+- `msks shell <name>`: a login shell as `msks` (a terminal when stdin is one, with
+  resize). `msks shell <name> -- cmd args` runs one command; `-l user`, `-t` and
   `-T` are the only options kept (other ssh options are refused with a message).
 - `msks cp ./f name:/dst` and `msks cp name:/src ./`: msks builds and unpacks the tar
   stream itself on both ends (the agent does the guest side as the chosen user,
@@ -127,7 +127,7 @@ Agents start in their automatic mode, with no permission prompts: `claude
 `gemini --yolo`, `copilot --allow-all-tools` (opencode has no such flag). The
 microVM is the sandbox, and the egress allowlist and the interceptor bound what
 an agent can reach. `MSKSC_AGENT_ASK=1` starts them in their normal asking mode.
-Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code accepts its no-prompt mode); `MSKSC_AGENT_USER=msks` runs them as the unprivileged user. `msks ssh` still defaults to `msks`.
+Agents run as `root` inside the VM (`IS_SANDBOX=1` is exported so Claude Code accepts its no-prompt mode); `MSKSC_AGENT_USER=msks` runs them as the unprivileged user. `msks shell` still defaults to `msks`.
 - The `/ssh-key` endpoint and the key given to `create` remain for API
   compatibility; the client does not use them to enter a workspace.
 
@@ -252,7 +252,7 @@ until that workspace is restarted.
 
 ### firewalld (Fedora Workstation and others)
 
-firewalld puts every new interface in its default zone, which drops DHCP (udp 67): the guest boots but never gets an address and `msks ssh` times out ("could not reach 172.31.x.x:22"). When `firewall-cmd` exists, `msksd setup` writes a zone `msks` for the wildcard interface `msks-+` (only udp 67, 53, tcp 53, 853, 8643, 8644, 8770 open to the host) and a policy letting it forward outward, then reloads firewalld. `msks doctor` flags the zone's absence. `--uninstall` removes both files.
+firewalld puts every new interface in its default zone, which drops DHCP (udp 67): the guest boots but never gets an address and `msks shell` times out ("could not reach 172.31.x.x:22"). When `firewall-cmd` exists, `msksd setup` writes a zone `msks` for the wildcard interface `msks-+` (only udp 67, 53, tcp 53, 853, 8643, 8644, 8770 open to the host) and a policy letting it forward outward, then reloads firewalld. `msks doctor` flags the zone's absence. `--uninstall` removes both files.
 
 ### Uninstall
 

@@ -88,7 +88,7 @@ pub fn steps(e: &Env, dir: &Path, name: &str) -> Vec<Vec<String>> {
     }
     let mut out = vec![run];
     for p in &e.ports {
-        out.push(vec!["port".into(), "publish".into(), name.into(), p.clone()]);
+        out.push(vec!["port".into(), "add".into(), name.into(), p.clone()]);
     }
     for (i, cmd) in e.setup.iter().enumerate() {
         // Once per step text: the marker lives in the guest's root.
@@ -199,7 +199,7 @@ mod tests {
         let s = steps(&e, Path::new("/x/y"), &n);
         assert_eq!(s[0][..3], ["run", "claude", "/x/y"]);
         assert!(s[0].contains(&"--detach".to_string()) && s[0].contains(&"A=b".to_string()));
-        assert_eq!(s[1], ["port", "publish", "demo-app", "8080"]);
+        assert_eq!(s[1], ["port", "add", "demo-app", "8080"]);
         assert_eq!(s[2][..4], ["exec", "-u", "root", "demo-app"]);
         assert!(s[2][6].contains("apk add jq"));
     }

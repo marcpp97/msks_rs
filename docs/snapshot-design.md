@@ -96,7 +96,7 @@ First real run (5957546): suspend 0.85 s, snapshot 53 MiB after sparse (RAM 256)
 suspended time (6 s after 5 s).
 
 - Clock: after a resume `GET /api/v1/workspaces/{id}/clock-synced` says `{"stale": true}`;
-  the first `msks ssh` (and so `exec`, `run`, `cp`) sets the guest clock over ssh
+  the first `msks shell` (and so `exec`, `run`, `cp`) sets the guest clock over ssh
   (`date -s @epoch` as root or via `sudo -n`) and calls `POST .../clock-synced`. It never
   delays the resume itself. Guests without root/passwordless sudo keep the lag.
 - `msks stop --suspend` snapshots instead of shutting down; `MSKSD_SUSPEND_ON_STOP=true`

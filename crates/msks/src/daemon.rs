@@ -81,8 +81,26 @@ fn status() -> Result<()> {
         if pid != "0" && !pid.is_empty() {
             line.push_str(&format!(" · pid {pid}"));
         }
-        if let Ok(b) = get("MemoryCurrent").parse::<u64>() {
-            line.push_str(&format!(" · {}", crate::tabular::human_bytes(b)));
+        // The unit's cgroup also counts the VMs (cloud-hypervisor, virtiofsd)
+        // and their page cache, so show the daemon's own memory apart.
+        let own = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("VmRSS:"))
+                    .and_then(|r| r.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            })
+            .map(|k| k * 1024);
+        let unit = get("MemoryCurrent").parse::<u64>().ok();
+        match (own, unit) {
+            (Some(o), Some(u)) => line.push_str(&format!(
+                " · {} daemon, {} with its VMs",
+                crate::tabular::human_bytes(o),
+                crate::tabular::human_bytes(u)
+            )),
+            (Some(o), None) => line.push_str(&format!(" · {}", crate::tabular::human_bytes(o))),
+            (None, Some(u)) => line.push_str(&format!(" · {} with its VMs", crate::tabular::human_bytes(u))),
+            _ => {}
         }
     } else if active.is_empty() {
         line = format!("{mark} msksd is not installed (run: sudo msksd setup)");

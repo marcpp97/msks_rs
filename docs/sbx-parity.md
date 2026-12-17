@@ -15,7 +15,7 @@ KVM); lo que exige KVM o Docker lo lanza el coordinador (ver `PLAN-RUST.md`).
 | `ls` / `inspect` | `msks ls` (`list`) / `msks info` (`inspect`) (tabla; `--json` global) | hecho |
 | `stop` / `rm` / `prune` | `msks stop` / `rm` / `prune [--dry-run] [-f]` | hecho |
 | `reset` (borra todo) | `msks reset <ws>` devuelve un workspace a su imagen; para todo: `msks prune` + `rm` | parcial |
-| `exec -it -u -w -e --env-file` | `msks exec` (sobre ssh, con las mismas opciones) y `msks ssh` | hecho |
+| `exec -it -u -w -e --env-file` | `msks exec` y `msks shell` | hecho |
 | `cp` | `msks cp ./f ws:/dst` / `ws:/f ./` (tar propio por el agente, `-L`) | hecho |
 | `port publish/unpublish/ls` | `msks port add/rm/ls` (= `msks proxy …`) (`-L` host→guest, `-R`), `msks forward` | hecho (otro nombre) |
 | `df` | `msks df` (= `storage`) | hecho |
@@ -80,7 +80,7 @@ Fuente: `docs.docker.com/reference/cli/sbx/` (no hay `sbx` en el entorno de desa
 | `kit` | `msks kit add/ls/inspect/rm` + `create|run --kit` (formato YAML propio, ver docs/usage.md) | hecho (probado con fake-ch; el guest real, no) |
 | `skills add/import/ls/rm/update` | igual (store global en el host; `add` acepta además un directorio local) | igual |
 | `skills` en el sandbox (ro, vivo) | `create|run --skills off|readonly|readwrite`: share virtiofs del store sobre el directorio del agente (por defecto off); `skills load/unload` copian | igual (sin probar en VM) |
-| `ssh remove` | `msks ssh` no deja claves ni known_hosts | ✘ |
+| `ssh remove` | `msks shell` no deja claves ni known_hosts | ✘ |
 
 ## Qué se parece y qué no por dentro
 

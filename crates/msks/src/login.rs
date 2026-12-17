@@ -301,14 +301,13 @@ async fn login_in(c: &Client, name: &str, browser: bool) -> Result<String> {
                 open_browser(&u);
             }
             eprint!(
-                "\r\x1b[K{}\r\n\r\nSign in in your browser, copy the code it shows, paste it here and press Enter.\r\n",
+                "\r\x1b[K{}\r\n{u}\r\n\r\nThen copy the code the page shows, paste it here and press Enter.\r\n\r\n",
                 if browser {
                     "Your browser should have opened. If not, open this link:"
                 } else {
                     "Open this link in your browser:"
                 }
             );
-            eprint!("{u}\r\n\r\n");
         }
     }));
     let o = session::Opts {
@@ -321,6 +320,9 @@ async fn login_in(c: &Client, name: &str, browser: bool) -> Result<String> {
     session::HIDE.store(false, std::sync::atomic::Ordering::Relaxed);
     *session::TAP.lock().unwrap() = None;
     let code = code?;
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        eprintln!("\r\x1b[K");
+    }
     let text = strip_ansi(&seen.lock().unwrap());
     match find_token(&text, cols) {
         Some(t) => Ok(t),

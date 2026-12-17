@@ -423,7 +423,7 @@ impl App {
                 Key::Enter => return self.press(self.btn),
                 Key::Char('s') => return self.press(Some(0)),
                 Key::Char('e') => return self.press(Some(1)),
-                Key::Char('d') => return self.press(Some(2)),
+                Key::Char('d') | Key::Char('r') => return self.press(Some(2)),
                 Key::Char('i') => return self.press(Some(3)),
                 _ => {}
             }
@@ -450,7 +450,7 @@ impl App {
             }
             Some(0) if w.running() => Action::Stop(w.name),
             Some(0) => Action::Start(w.name),
-            Some(1) if w.running() => Action::Child(vec!["ssh".into(), w.name, "-t".into()]),
+            Some(1) if w.running() => Action::Child(vec!["shell".into(), w.name, "-t".into()]),
             Some(1) => {
                 self.msg = "stopped: press s to start it".into();
                 Action::None

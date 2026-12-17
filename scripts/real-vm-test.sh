@@ -18,7 +18,7 @@
 # Second guest (real5: Alpine + busybox-extras for an echo service + the
 # msks-guestd agent, no sshd): the interceptor's CA reaching the guest and a
 # sentinel swapped on the way to the built-in HTTPS probe, the LLM proxy against
-# a fake upstream (the guest never sees the key), `msks ssh/exec/cp`
+# a fake upstream (the guest never sees the key), `msks shell/exec/cp`
 # through the guest agent over vsock, a -L proxy to an echo service in the guest,
 # a -R proxy, and a virtiofs share
 # when a usable virtiofsd (>= 1.13) is installed. Parts that cannot run here
@@ -514,10 +514,10 @@ fi
 if [ "$SSH_GUEST" = 1 ]; then
   export HOME=$WORK/home; mkdir -p "$HOME"
   for _ in $(seq 1 20); do
-    SSHOUT=$(timeout 30 "$BIN/msks" ssh real5 -- echo AGENT-OK 2>"$WORK/ssh.err") && break; sleep 2; done
-  echo "$SSHOUT" | grep -q AGENT-OK || { cat "$WORK/ssh.err"; fail "msks ssh did not run a command through the guest agent"; }
-  [ "$(timeout 30 "$BIN/msks" ssh real5 -- id -un)" = msks ] || fail "msks ssh: the default user is not msks"
-  [ "$(timeout 30 "$BIN/msks" ssh real5 -l root -- id -un)" = root ] || fail "msks ssh -l root: not root"
+    SSHOUT=$(timeout 30 "$BIN/msks" shell real5 -- echo AGENT-OK 2>"$WORK/ssh.err") && break; sleep 2; done
+  echo "$SSHOUT" | grep -q AGENT-OK || { cat "$WORK/ssh.err"; fail "msks shell did not run a command through the guest agent"; }
+  [ "$(timeout 30 "$BIN/msks" shell real5 -- id -un)" = msks ] || fail "msks shell: the default user is not msks"
+  [ "$(timeout 30 "$BIN/msks" shell real5 -l root -- id -un)" = root ] || fail "msks shell -l root: not root"
   # stdout/stderr and the exit code come back; a pty is allocated with -t
   # exec takes an argv (each word is quoted), so a shell script goes through sh -c
   EXRC=0; timeout 30 "$BIN/msks" exec real5 sh -c 'echo out; echo err >&2; exit 7' >"$WORK/ex.out" 2>"$WORK/ex.err" || EXRC=$?
@@ -527,14 +527,14 @@ if [ "$SSH_GUEST" = 1 ]; then
   echo piped-stdin | timeout 30 "$BIN/msks" exec real5 cat | grep -qx piped-stdin || fail "msks exec: stdin not carried"
   mkdir -p "$WORK/cp-dir/sub"; echo dir-payload >"$WORK/cp-dir/sub/f"
   timeout 60 "$BIN/msks" cp "$WORK/cp-dir" real5:/tmp/ || fail "msks cp of a directory to the guest failed"
-  timeout 30 "$BIN/msks" ssh real5 -- cat /tmp/cp-dir/sub/f | grep -q dir-payload || fail "cp: the directory did not arrive"
+  timeout 30 "$BIN/msks" shell real5 -- cat /tmp/cp-dir/sub/f | grep -q dir-payload || fail "cp: the directory did not arrive"
   timeout 60 "$BIN/msks" cp real5:/tmp/cp-dir/ "$WORK/cp-out/" || fail "msks cp of a directory back failed"
   grep -q dir-payload "$WORK/cp-out/sub/f" || fail "cp: the directory did not come back"
   echo cp-payload >"$WORK/cp-src"
   timeout 60 "$BIN/msks" cp "$WORK/cp-src" real5:/tmp/cp-dst || fail "msks cp to the guest failed"
   timeout 60 "$BIN/msks" cp real5:/tmp/cp-dst "$WORK/cp-back" || fail "msks cp from the guest failed"
   grep -q cp-payload "$WORK/cp-back" || fail "msks cp: the file did not come back"
-  echo "ok: msks ssh/exec/cp worked through the guest agent (vsock), default user msks and -l root"
+  echo "ok: msks shell/exec/cp worked through the guest agent (vsock), default user msks and -l root"
   # -L proxy: daemon-host port -> an echo service in the guest (banner proves the bridge)
   msks proxy add real5 -L 7002:localhost:7003 | grep -q . || fail "proxy add -L"
   sleep 1
@@ -542,14 +542,14 @@ if [ "$SSH_GUEST" = 1 ]; then
   echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "-L proxy: no banner through the bridge (tcpsvd from busybox-extras): $BANNER"
   echo "ok: -L proxy bridged a daemon-host port to a guest service"
   # port publish (sbx syntax) is the same bridge: publish, reach the guest echo service, unpublish (NOT yet run on KVM)
-  msks port publish real5 127.0.0.1:7011:7003 >/dev/null || fail "port publish"
+  msks port add real5 127.0.0.1:7011:7003 >/dev/null || fail "port publish"
   sleep 1
   BANNER=$(exec 3<>/dev/tcp/127.0.0.1/7011 && timeout 5 head -n1 <&3) || true
   echo "$BANNER" | grep -q '^ECHO-BANNER' || fail "port publish: no banner: $BANNER"
-  msks port unpublish real5 127.0.0.1:7011:7003 >/dev/null || fail "port unpublish"
+  msks port rm real5 127.0.0.1:7011:7003 >/dev/null || fail "port unpublish"
   sleep 1
   if (exec 3<>/dev/tcp/127.0.0.1/7011) 2>/dev/null; then fail "port unpublish: 7011 still listens"; fi
-  echo "ok: port publish/unpublish (sbx syntax) bridged and closed a guest port"
+  echo "ok: port add/rm (sbx syntax) bridged and closed a guest port"
 fi
 
 # -- virtiofs share
@@ -576,10 +576,10 @@ fi
 # -- agent session (F4, NOT yet run on KVM): the guest agent keeps a pty session after the terminal
 # detaches (detach key 0x1c), `msks agent ls` lists it, and it is gone once its command ends.
 if [ "$SSH_GUEST" = 1 ]; then
-  printf 'x\034' | msks ssh real5 -l root -t --session rt --detach-keys 'C-\' -- sleep 300 2>"$WORK/detach.err" || fail "agent session: detach: $(cat "$WORK/detach.err")"
+  printf 'x\034' | msks shell real5 -l root -t --session rt --detach-keys 'C-\' -- sleep 300 2>"$WORK/detach.err" || fail "agent session: detach: $(cat "$WORK/detach.err")"
   grep -q detached "$WORK/detach.err" || fail "agent session: no detach message: $(cat "$WORK/detach.err")"
   msks agent ls real5 | grep -q rt || fail "agent session: msks agent ls does not list it"
-  msks ssh real5 -l root -- 'kill $(pidof sleep)' || true
+  msks shell real5 -l root -- 'kill $(pidof sleep)' || true
   sleep 1
   msks agent ls real5 | grep -q rt && fail "agent session: still listed after its command ended"
   echo "ok: agent session survives detach, is listed by msks agent ls and ends with its command"
@@ -592,7 +592,7 @@ if [ "$SSH_GUEST" = 1 ]; then
   VMKEY=$SSHKEY; VMEXTRA=""
   create_vm real6; ID6=$VMID; VMKEY=""
   export HOME=$WORK/home; mkdir -p "$HOME"
-  gssh() { timeout 30 "$BIN/msks" ssh real6 -l root -- "$@"; }
+  gssh() { timeout 30 "$BIN/msks" shell real6 -l root -- "$@"; }
   TC0=$(now)
   msks start real6 | grep -q '"resumed": false' || fail "real6: first start should be cold"
   for _ in $(seq 1 60); do gssh echo AGENT-OK 2>/dev/null | grep -q AGENT-OK && break; sleep 1; done

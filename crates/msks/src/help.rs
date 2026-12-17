@@ -25,7 +25,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("exec", "Run a command in a workspace"),
             (
                 "shell",
-                "Shell in a workspace (through its agent; alias: ssh)",
+                "Shell in a workspace (through its agent)",
             ),
             ("cp", "Copy files between the host and a workspace"),
             ("port", "Publish and list workspace ports"),
@@ -40,7 +40,6 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("mount", "Share a host path into a workspace"),
             ("umount", "Stop sharing a host path"),
             ("logs", "What the guest printed on its console"),
-            ("console", "Attach to the serial console"),
         ],
     ),
     (

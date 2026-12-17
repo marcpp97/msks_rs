@@ -2080,14 +2080,14 @@ fn shell_runs_commands_through_the_guest_agent() {
         )
     };
     // Stopped: the agent is unreachable and the error says so.
-    let (code, _, err) = run(&["ssh", "agentws", "-l", &me, "--", "true"]);
+    let (code, _, err) = run(&["shell", "agentws", "-l", &me, "--", "true"]);
     assert_ne!(code, 0);
     assert!(err.contains("guest agent"), "{err}");
     let (code, _, err) = run(&["start", "agentws"]);
     assert_eq!(code, 0, "{err}");
-    let (code, out, err) = run(&["ssh", "agentws", "-l", &me, "--", "echo", "hola;", "exit", "3"]);
+    let (code, out, err) = run(&["shell", "agentws", "-l", &me, "--", "echo", "hola;", "exit", "3"]);
     assert_eq!((code, out.as_str()), (3, "hola\n"), "{err}");
-    let (code, out, _) = run(&["ssh", "agentws", "-l", &me, "-T", "echo $HOME >&2; echo out"]);
+    let (code, out, _) = run(&["shell", "agentws", "-l", &me, "-T", "echo $HOME >&2; echo out"]);
     assert_eq!((code, out.as_str()), (0, "out\n"));
     // `msks cp` (docker cp style): tar built and unpacked by msks itself, the
     // agent doing its side as the named user. Guest and host share this
@@ -2115,7 +2115,7 @@ fn shell_runs_commands_through_the_guest_agent() {
     let (code, _, err) = run(&["cp", &ws(&dir.join("nope")), back.to_str().unwrap()]);
     assert_ne!(code, 0);
     assert!(err.contains("nope"), "{err}");
-    let (code, _, err) = run(&["ssh", "agentws", "-A", "ls"]);
+    let (code, _, err) = run(&["shell", "agentws", "-A", "ls"]);
     assert_ne!(code, 0);
     assert!(err.contains("no longer uses ssh"), "{err}");
     // `msks skills`: the store on the host, then `load` copies over the agent
@@ -2179,16 +2179,16 @@ fn shell_runs_commands_through_the_guest_agent() {
         let o = c.wait_with_output().unwrap();
         (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
-    let (code, _, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--detach-keys", "C-\\", "--", "cat"], b"hi\n\x1c");
+    let (code, _, err) = piped(&["shell", "agentws", "-l", &me, "-t", "--session", "e2e", "--detach-keys", "C-\\", "--", "cat"], b"hi\n\x1c");
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("detached"), "{err}");
     let (code, out, err) = run(&["agent", "ls"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("e2e"), "the session is still there: {out}");
-    let (code, out, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"there\n\x04");
+    let (code, out, err) = piped(&["shell", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"there\n\x04");
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("there"), "{out:?}");
-    let (code, _, err) = piped(&["ssh", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"");
+    let (code, _, err) = piped(&["shell", "agentws", "-l", &me, "-t", "--session", "e2e", "--attach-only"], b"");
     assert_ne!(code, 0);
     assert!(err.contains("no session"), "{err}");
     kill_vmms_of(dir);
@@ -3062,17 +3062,17 @@ fn port_publish_and_unpublish_use_the_sbx_syntax() {
     plain_workspace(dir, "pub-a", true);
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let spec = format!("127.0.0.1:{port}:8080");
-    let (ok, _, err) = run(&["port", "publish", "pub-a", &spec]);
+    let (ok, _, err) = run(&["port", "add", "pub-a", &spec]);
     assert!(ok, "{err}");
     let (_, out, _) = run(&["port", "ls", "pub-a"]);
     assert!(out.contains("8080") && out.contains(&port.to_string()), "{out}");
-    let (ok, _, err) = run(&["port", "unpublish", "pub-a", &spec]);
+    let (ok, _, err) = run(&["port", "rm", "pub-a", &spec]);
     assert!(ok, "{err}");
     let (_, out, _) = run(&["port", "ls", "pub-a"]);
     assert!(!out.contains(&port.to_string()), "{out}");
-    let (ok, _, err) = run(&["port", "unpublish", "pub-a", &spec]);
+    let (ok, _, err) = run(&["port", "rm", "pub-a", &spec]);
     assert!(!ok && err.contains("no published port"), "{err}");
-    let (ok, _, err) = run(&["port", "publish", "pub-a", "53/udp"]);
+    let (ok, _, err) = run(&["port", "add", "pub-a", "53/udp"]);
     assert!(!ok && err.contains("tcp"), "{err}");
 }
 

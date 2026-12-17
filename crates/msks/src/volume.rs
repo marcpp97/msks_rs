@@ -1,7 +1,7 @@
 //! `msks volume`: named volumes (sbx `volume create/inspect/ls/rm`).
 //!
 //! A volume is a directory under the user's state dir
-//! (`MSKSC_VOLUMES_DIR`, else `$XDG_STATE_HOME/msks/volumes`, i.e.
+//! (`msks settings set volumes.dir /path` or `MSKSC_VOLUMES_DIR`, else `$XDG_STATE_HOME/msks/volumes`, i.e.
 //! `~/.local/state/msks/volumes/<name>`), shared into workspaces over virtiofs
 //! like any host share: `msks create|run --volume NAME:/guest/path[:ro]`. It
 //! lives outside every workspace, so it survives `msks rm` and can be mounted
