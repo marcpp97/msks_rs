@@ -247,6 +247,19 @@ pub struct ServerSettings {
     /// Seconds between status scans: each workspace row against the VMM
     /// (`MSKSD_EVENT_POLL_S`, the original's `event_poll_s`).
     pub event_poll_s: f64,
+    /// Seconds between websocket pings (`MSKSD_WS_PING_INTERVAL_S`, 20 like
+    /// the original's uvicorn `ws_ping_interval`).
+    pub ws_ping_interval_s: f64,
+    /// Seconds a websocket may stay silent after a ping before it is dropped
+    /// as dead (`MSKSD_WS_PING_TIMEOUT_S`, 20 like uvicorn's `ws_ping_timeout`).
+    pub ws_ping_timeout_s: f64,
+}
+
+fn positive(env: &Env, name: &str, default: f64) -> Result<f64, String> {
+    match get_f64(env, name, default)? {
+        v if v > 0.0 => Ok(v),
+        v => Err(format!("{name} must be positive, got {v}")),
+    }
 }
 
 fn optional(env: &Env, name: &str) -> Option<String> {
@@ -298,6 +311,8 @@ impl ServerSettings {
                 v if v > 0.0 => v,
                 v => return Err(format!("MSKSD_EVENT_POLL_S must be positive, got {v}")),
             },
+            ws_ping_interval_s: positive(env, "MSKSD_WS_PING_INTERVAL_S", 20.0)?,
+            ws_ping_timeout_s: positive(env, "MSKSD_WS_PING_TIMEOUT_S", 20.0)?,
         })
     }
 }

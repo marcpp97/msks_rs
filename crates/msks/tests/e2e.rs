@@ -1930,11 +1930,14 @@ fn parity_proxy_api_duplicate_binds_and_delete() {
 // ---- test_console_api.py / test_forward_api.py: the websocket refusals.
 // ---- A bare RFC 6455 client over TCP (the token rides the Authorization header).
 
-/// Connect over TLS (the daemon's own CA), handshake, and return the first
-/// frame's close (code, reason).
-fn ws_close_of(d: &Daemon, path: &str, bearer: Option<&str>) -> (u16, String) {
+/// Connect over TLS (the daemon's own CA) and send the upgrade request.
+fn ws_connect(
+    d: &Daemon,
+    path: &str,
+    bearer: Option<&str>,
+) -> rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream> {
     use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
-    use std::io::{Read, Write};
+    use std::io::Write;
     let mut roots = rustls::RootCertStore::empty();
     for c in CertificateDer::pem_file_iter(d.dir.path().join("msks-ca.pem")).unwrap() {
         roots.add(c.unwrap()).unwrap();
@@ -1965,6 +1968,13 @@ fn ws_close_of(d: &Daemon, path: &str, bearer: Option<&str>) -> (u16, String) {
         d.port
     )
     .unwrap();
+    s
+}
+
+/// Connect, handshake, and return the first frame's close (code, reason).
+fn ws_close_of(d: &Daemon, path: &str, bearer: Option<&str>) -> (u16, String) {
+    use std::io::Read;
+    let mut s = ws_connect(d, path, bearer);
     let mut all = vec![];
     let mut buf = [0u8; 4096];
     let split = |all: &[u8]| all.windows(4).position(|w| w == b"\r\n\r\n");
@@ -1991,6 +2001,34 @@ fn ws_close_of(d: &Daemon, path: &str, bearer: Option<&str>) -> (u16, String) {
     let len = (f[1] & 0x7f) as usize;
     let code = u16::from_be_bytes([f[2], f[3]]);
     (code, String::from_utf8_lossy(&f[4..2 + len]).into_owned())
+}
+
+/// A client gone without a FIN never answers a ping: the daemon drops its
+/// events socket (and with it any egress decider registration) after the
+/// ping interval plus the timeout, like the original's uvicorn.
+#[test]
+fn a_silent_events_client_is_dropped() {
+    use std::io::Read;
+    let d = start_env(&[
+        ("MSKSD_WS_PING_INTERVAL_S", "0.2".into()),
+        ("MSKSD_WS_PING_TIMEOUT_S", "0.2".into()),
+    ]);
+    let mut s = ws_connect(&d, "/api/v1/events", Some("boot-token"));
+    let t0 = std::time::Instant::now();
+    let mut all = vec![];
+    let mut buf = [0u8; 4096];
+    // Read (never answer) until the daemon hangs up; the read timeout is 10 s.
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => all.extend_from_slice(&buf[..n]),
+        }
+    }
+    let took = t0.elapsed();
+    assert!(took < Duration::from_secs(5), "still open after {took:?}");
+    let i = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    assert!(all.starts_with(b"HTTP/1.1 101"), "{:?}", String::from_utf8_lossy(&all));
+    assert_eq!(all.get(i + 4), Some(&0x89), "a ping first: {:?}", &all[i + 4..]);
 }
 
 /// `msks ssh` without ssh: the real client, the real daemon and the real guest
