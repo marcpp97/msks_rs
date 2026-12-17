@@ -813,6 +813,24 @@ fn egress_posture_surface() {
     // Switching back and clearing the list.
     let (ok, out, _) = run(&["egress", "mode", "w1", "allow", "--clear-allow"]);
     assert!(ok && out.contains("\"allow_list\": []"), "{out}");
+    // A name two owners hold (the API creates for the caller only, so the
+    // other owner's row goes straight into the daemon's database): the
+    // decider is told the ambiguity, not "unknown workspace".
+    msks_store::Store::open(&dir.join("msks.db"))
+        .unwrap()
+        .create_workspace(&msks_store::NewWorkspace {
+            id: "bbbbbbbbbb".into(),
+            owner_uid: 4242,
+            name: Some("w1".into()),
+            kernel: "k".into(),
+            rootfs: "r".into(),
+            egress_mode: "allow".into(),
+            secret_coverage: "all".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let (ok, _, err) = run(&["egress", "watch", "w1", "--auto", "deny"]);
+    assert!(!ok && err.contains("more than one owner"), "{err}");
 }
 
 #[test]

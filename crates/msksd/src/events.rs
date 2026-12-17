@@ -184,22 +184,24 @@ async fn register_decider(
         return;
     };
     let (store, r, viewer) = (st.store.clone(), reference.to_string(), caller.viewer());
-    let found = tokio::task::spawn_blocking(move || store.resolve(&r, viewer))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .flatten();
+    let found = tokio::task::spawn_blocking(move || store.resolve(&r, viewer)).await;
     let send = |event: &str, data: Value| {
         Message::Text(json!({"event": event, "data": data}).to_string().into())
     };
-    let Some(w) = found else {
-        let _ = socket
-            .send(send(
-                "egress.decider_rejected",
-                json!({"reason": "unknown workspace"}),
-            ))
-            .await;
-        return;
+    // As the original: a name more than one owner holds is refused with the
+    // ambiguity and its by-id remedy, anything else unfound reads unknown.
+    let w = match found {
+        Ok(Ok(Some(w))) => w,
+        other => {
+            let reason = match other {
+                Ok(Err(e @ msks_store::StoreError::Ambiguous(..))) => e.to_string(),
+                _ => "unknown workspace".to_string(),
+            };
+            let _ = socket
+                .send(send("egress.decider_rejected", json!({"reason": reason})))
+                .await;
+            return;
+        }
     };
     st.consent.register_decider(client, &w.id);
     if let Some(rules) = st.consent.rules_frame(&w.id) {
