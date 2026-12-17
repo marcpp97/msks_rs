@@ -6,7 +6,10 @@ use clap::Subcommand;
 use futures_util::{SinkExt, StreamExt};
 use hyper::Method;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::collections::VecDeque;
+
+use futures_util::Stream;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::call;
@@ -174,6 +177,31 @@ fn answer(line: &str, default: &str) -> Option<(&'static str, String)> {
     })
 }
 
+/// The next prompt answer, reading the socket meanwhile: the daemon pings
+/// every 20 s and drops a decider that stops answering, and tungstenite
+/// answers a ping only while the stream is read. Frames that arrive while
+/// the prompt waits are kept in `backlog`. `None`: stdin or the socket ended.
+async fn next_line<R, S, E>(
+    stdin: &mut Lines<R>,
+    sock: &mut S,
+    backlog: &mut VecDeque<Message>,
+) -> Result<Option<String>>
+where
+    R: AsyncBufRead + Unpin,
+    S: Stream<Item = std::result::Result<Message, E>> + Unpin,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    loop {
+        tokio::select! {
+            line = stdin.next_line() => return Ok(line?),
+            m = sock.next() => match m {
+                Some(m) => backlog.push_back(m?),
+                None => return Ok(None),
+            },
+        }
+    }
+}
+
 async fn watch(
     c: &Client,
     workspace: &str,
@@ -186,8 +214,16 @@ async fn watch(
     sock.send(Message::Text(hello.to_string().into())).await?;
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let mut answered = 0usize;
-    while let Some(m) = sock.next().await {
-        let Message::Text(t) = m? else { continue };
+    let mut backlog = VecDeque::new();
+    loop {
+        let m = match backlog.pop_front() {
+            Some(m) => m,
+            None => match sock.next().await {
+                Some(m) => m?,
+                None => break,
+            },
+        };
+        let Message::Text(t) = m else { continue };
         let Ok(frame) = serde_json::from_str::<Value>(&t) else {
             continue;
         };
@@ -210,7 +246,7 @@ async fn watch(
                     Some(a) => (a.as_str(), duration.to_string()),
                     None => loop {
                         eprint!("{host}:{port} wants out [y/n/o/5m/15m/f/x]? ");
-                        let Some(line) = stdin.next_line().await? else {
+                        let Some(line) = next_line(&mut stdin, &mut sock, &mut backlog).await? else {
                             return Ok(());
                         };
                         if let Some((d, u)) = answer(&line, duration) {
@@ -245,6 +281,36 @@ async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the prompt waits, frames keep being read (and kept), so the
+    /// stream is polled and pings get their pongs.
+    #[tokio::test]
+    async fn the_prompt_keeps_reading_the_socket() {
+        use futures_util::stream;
+        type Item = std::result::Result<Message, std::io::Error>;
+        let frames: Vec<Item> = vec![
+            Ok(Message::Ping(Vec::new().into())),
+            Ok(Message::Text("later".into())),
+        ];
+        // Two frames, then a socket that stays open.
+        let mut sock = stream::iter(frames).chain(stream::pending());
+        let (mut w, r) = tokio::io::duplex(64);
+        let mut stdin = BufReader::new(r).lines();
+        let mut backlog = VecDeque::new();
+        let typist = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::io::AsyncWriteExt::write_all(&mut w, b"y\n").await.unwrap();
+            w
+        });
+        let line = next_line(&mut stdin, &mut sock, &mut backlog).await.unwrap();
+        assert_eq!(line.as_deref(), Some("y"));
+        assert_eq!(backlog.len(), 2, "{backlog:?}");
+        assert!(matches!(backlog[1], Message::Text(_)));
+        let _w = typist.await.unwrap();
+        // A socket that closes ends the prompt.
+        let mut closed = stream::empty::<Item>();
+        assert!(next_line(&mut stdin, &mut closed, &mut backlog).await.unwrap().is_none());
+    }
 
     #[test]
     fn prompt_answers() {
