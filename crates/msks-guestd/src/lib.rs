@@ -11,8 +11,10 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 type Out = Arc<Mutex<File>>;
 
@@ -189,7 +191,42 @@ fn pump(mut src: impl Read, out: Out, kind: Kind) {
     }
 }
 
+/// Commands wait for the seed consumer's marker, so the workspace's shares,
+/// accounts and keys are in place before anything runs in it. The agent
+/// itself answers at once (`List`, `SetTime`). The wait ends at `deadline`,
+/// counted from the agent's start, so a stuck seed holds each command only
+/// until then and the workspace stays reachable for debugging.
+#[derive(Clone, Debug)]
+pub struct SeedGate {
+    pub marker: PathBuf,
+    pub deadline: Instant,
+}
+
+/// How long after its start the agent waits for the seed at most.
+pub const SEED_GATE_CAP: Duration = Duration::from_secs(120);
+
+impl SeedGate {
+    pub fn new(marker: PathBuf) -> SeedGate {
+        SeedGate { marker, deadline: Instant::now() + SEED_GATE_CAP }
+    }
+
+    /// Wait for the marker; false when the deadline passed first.
+    fn wait(&self) -> bool {
+        while !self.marker.exists() {
+            if Instant::now() >= self.deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+}
+
 pub fn serve(conn: File) -> io::Result<()> {
+    serve_gated(conn, None)
+}
+
+pub fn serve_gated(conn: File, gate: Option<&SeedGate>) -> io::Result<()> {
     let out: Out = Arc::new(Mutex::new(conn.try_clone()?));
     let mut rd = Reader { f: conn, buf: Vec::new() };
     let first = match rd.next()? {
@@ -215,6 +252,16 @@ pub fn serve(conn: File) -> io::Result<()> {
         }
     }
     let e: Exec = first.parse().map_err(io::Error::other)?;
+    if let Some(g) = gate
+        && !g.wait()
+    {
+        let (kind, eol) = if e.tty { (Kind::Stdout, "\r\n") } else { (Kind::Stderr, "\n") };
+        let msg = format!(
+            "msks-guestd: the seed has not finished ({} missing); running anyway{eol}",
+            g.marker.display()
+        );
+        send(&out, Frame::new(kind, msg))?;
+    }
     if e.session.is_some() {
         if !e.tty {
             send(&out, Frame::new(Kind::Error, "a session needs a terminal"))?;
@@ -371,6 +418,56 @@ mod tests {
 
     fn sh(script: &str, tty: bool) -> Exec {
         Exec { argv: vec!["sh".into(), "-c".into(), script.into()], tty, rows: 24, cols: 80, ..Default::default() }
+    }
+
+    fn run_gated(e: Exec, gate: SeedGate) -> (Vec<u8>, Vec<u8>, i32) {
+        let (f, mut host) = pair();
+        let t = std::thread::spawn(move || serve_gated(f, Some(&gate)));
+        host.write_all(&Frame::json(Kind::Exec, &e).encode()).unwrap();
+        let r = collect(&mut host);
+        t.join().unwrap().unwrap();
+        r
+    }
+
+    #[test]
+    fn a_command_waits_for_the_seed_marker() {
+        let d = tempfile::tempdir().unwrap();
+        let marker = d.path().join("seed-done");
+        let gate = SeedGate::new(marker.clone());
+        let m2 = marker.clone();
+        let w = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(&m2, "").unwrap();
+        });
+        let t0 = Instant::now();
+        let script = format!("test -e {} && echo seeded", marker.display());
+        let (so, se, code) = run_gated(sh(&script, false), gate);
+        w.join().unwrap();
+        assert!(t0.elapsed() >= Duration::from_millis(300));
+        assert_eq!((so, se, code), (b"seeded\n".to_vec(), vec![], 0));
+    }
+
+    #[test]
+    fn past_the_deadline_a_command_runs_with_a_warning() {
+        let d = tempfile::tempdir().unwrap();
+        let gate = SeedGate { marker: d.path().join("never"), deadline: Instant::now() };
+        let (so, se, code) = run_gated(sh("echo ran", false), gate);
+        assert_eq!((so, code), (b"ran\n".to_vec(), 0));
+        assert!(String::from_utf8_lossy(&se).contains("seed has not finished"), "{se:?}");
+    }
+
+    #[test]
+    fn listing_sessions_does_not_wait_for_the_seed() {
+        let d = tempfile::tempdir().unwrap();
+        let gate = SeedGate { marker: d.path().join("never"), deadline: Instant::now() + Duration::from_secs(60) };
+        let (f, mut host) = pair();
+        let t = std::thread::spawn(move || serve_gated(f, Some(&gate)));
+        host.write_all(&Frame::new(Kind::List, "").encode()).unwrap();
+        let t0 = Instant::now();
+        let (_, _, code) = collect(&mut host);
+        t.join().unwrap().unwrap();
+        assert_eq!(code, 0);
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
