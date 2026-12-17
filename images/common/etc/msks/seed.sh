@@ -1,6 +1,10 @@
 #!/bin/sh
 # Minimal NoCloud consumer: `#!` scripts only (plain or in a MIME multipart).
 # A cloud-config part is reported and skipped. Run-once keys off instance-id.
+# On every exit it writes /run/msks/seed-done: msks-guestd --seed-gate holds
+# commands until then, so they find the shares, accounts and keys in place.
+mkdir -p /run/msks
+trap 'touch /run/msks/seed-done' EXIT
 dev=$(findfs LABEL=cidata 2>/dev/null) || exit 0
 mkdir -p /run/seed /var/lib/msks
 mount -t iso9660 -o ro "$dev" /run/seed 2>/dev/null || { echo "msks-seed: cannot mount $dev (iso9660 missing?)" >&2; exit 0; }

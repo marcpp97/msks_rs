@@ -1,5 +1,6 @@
 //! `msks-guestd`: listens on vsock (guest) or a unix socket (`--unix PATH`,
-//! for tests) and serves one command per connection.
+//! for tests) and serves one command per connection. `--seed-gate MARKER`
+//! holds commands until the seed consumer has written MARKER (see `SeedGate`).
 
 use std::fs::File;
 use std::os::fd::FromRawFd;
@@ -21,11 +22,15 @@ fn main() {
     if let Some(code) = msks_guestd::tar_main(&args) {
         std::process::exit(code);
     }
-    let r = match args.as_slice() {
-        [] => listen_vsock(msks_agent_proto::AGENT_PORT),
-        [f, p] if f == "--unix" => listen_unix(p),
+    let (gate, rest) = match args.as_slice() {
+        [f, m, rest @ ..] if f == "--seed-gate" => (Some(msks_guestd::SeedGate::new(m.into())), rest),
+        rest => (None, rest),
+    };
+    let r = match rest {
+        [] => listen_vsock(msks_agent_proto::AGENT_PORT, gate),
+        [f, p] if f == "--unix" => listen_unix(p, gate),
         _ => {
-            eprintln!("usage: msks-guestd [--unix PATH | --tar-put DST | --tar-get SRC | --host-tool NAME ARGS…]");
+            eprintln!("usage: msks-guestd [--seed-gate MARKER] [--unix PATH] | --tar-put DST | --tar-get SRC | --host-tool NAME ARGS…");
             std::process::exit(2);
         }
     };
@@ -35,25 +40,25 @@ fn main() {
     }
 }
 
-fn spawn_serve(f: File) {
+fn spawn_serve(f: File, gate: Option<msks_guestd::SeedGate>) {
     std::thread::spawn(move || {
-        if let Err(e) = msks_guestd::serve(f) {
+        if let Err(e) = msks_guestd::serve_gated(f, gate.as_ref()) {
             eprintln!("msks-guestd: connection: {e}");
         }
     });
 }
 
-fn listen_unix(path: &str) -> std::io::Result<()> {
+fn listen_unix(path: &str, gate: Option<msks_guestd::SeedGate>) -> std::io::Result<()> {
     let _ = std::fs::remove_file(path);
     let l = UnixListener::bind(path)?;
     for s in l.incoming() {
         let s = s?;
-        spawn_serve(unsafe { File::from_raw_fd(std::os::fd::IntoRawFd::into_raw_fd(s)) });
+        spawn_serve(unsafe { File::from_raw_fd(std::os::fd::IntoRawFd::into_raw_fd(s)) }, gate.clone());
     }
     Ok(())
 }
 
-fn listen_vsock(port: u32) -> std::io::Result<()> {
+fn listen_vsock(port: u32, gate: Option<msks_guestd::SeedGate>) -> std::io::Result<()> {
     unsafe {
         let fd = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
         if fd < 0 {
@@ -84,7 +89,7 @@ fn listen_vsock(port: u32) -> std::io::Result<()> {
                 }
                 return Err(e);
             }
-            spawn_serve(File::from_raw_fd(c));
+            spawn_serve(File::from_raw_fd(c), gate.clone());
         }
     }
 }
