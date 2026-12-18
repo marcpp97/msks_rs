@@ -15,8 +15,16 @@ pub struct Usage {
     pub free: u64,
 }
 
+/// The folder whose disk matters: `vms/` may be a symlink to another disk (`msksd setup --data-dir`).
+pub fn heavy_dir(state_dir: &Path) -> std::path::PathBuf {
+    let v = state_dir.join("vms");
+    if v.is_dir() { v } else { state_dir.to_path_buf() }
+}
+
 pub fn state_usage(dir: &Path) -> Option<Usage> {
     use std::ffi::CString;
+    let dir = heavy_dir(dir);
+    let dir = dir.as_path();
     let c = CString::new(dir.to_str()?).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: valid NUL-terminated path and out-parameter.

@@ -110,7 +110,7 @@ fn host_figures(sd: &Path) -> (u64, u64, u64, u64) {
         .ok()
         .and_then(|t| parse_meminfo(&t))
         .unwrap_or((0, 0));
-    let (dt, df) = disk_space(sd).unwrap_or((0, 0));
+    let (dt, df) = disk_space(&msks_images::storage::heavy_dir(sd)).unwrap_or((0, 0));
     (mt, ma, dt, df)
 }
 

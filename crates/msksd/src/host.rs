@@ -517,11 +517,8 @@ pub fn run_doctor(env: &Env) -> anyhow::Result<i32> {
 
 /// The data folder of the unit already installed, so a re-run of `setup` keeps it.
 pub fn installed_data_dir() -> Option<String> {
-    let t = std::fs::read_to_string(UNIT_PATH).ok()?;
-    t.lines()
-        .find_map(|l| l.trim().strip_prefix("Environment=MSKSD_STATE_DIR="))
-        .map(|d| d.trim().to_string())
-        .filter(|d| d.starts_with('/'))
+    let t = std::fs::read_to_string(DATA_DIR_FILE).ok()?;
+    Some(t.trim().to_string()).filter(|d| d.starts_with('/'))
 }
 
 pub fn unit_text(msksd: &str, uplink: Option<&str>, state_dir: &str) -> String {
@@ -853,30 +850,39 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         v.push(sh(&format!("modprobe {m} || true")));
     }
     if !o.no_service {
-        let state_dir = o.data_dir.as_deref().unwrap_or(DAEMON_HOME);
-        if state_dir != DAEMON_HOME {
-            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0751", state_dir]));
+        // The daemon's small files (database, CA) stay in DAEMON_HOME; only the heavy folders
+        // (images, vms, volumes) are symlinks into the data folder.
+        let state_dir = DAEMON_HOME;
+        if let Some(data) = o.data_dir.as_deref().filter(|d| *d != DAEMON_HOME) {
+            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0751", data]));
             // Every parent folder needs `x` for the service account (a 0700 mount point does not have it):
             // grant just that, by ACL, where it is missing.
             v.push(sh(&format!(
-                "p=$(dirname '{state_dir}'); while [ \"$p\" != / ]; do \
+                "p=$(dirname '{data}'); while [ \"$p\" != / ]; do \
                  runuser -u {DAEMON_USER} -- test -x \"$p\" || setfacl -m u:{DAEMON_USER}:x \"$p\" || {{ echo \"cannot let {DAEMON_USER} enter $p (setfacl failed or is missing): run chmod o+x $p\" >&2; exit 1; }}; \
                  p=$(dirname \"$p\"); done"
             )));
             // One folder per user for their own heavy data (volumes, skills), found by the client
             // through DATA_DIR_FILE; the daemon's files stay unreadable (0751: others can only pass).
-            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0755", &format!("{state_dir}/users")]));
+            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0755", &format!("{data}/users")]));
             for u in &users {
-                v.push(argv(&["install", "-d", "-o", *u, "-g", *u, "-m", "0700", &format!("{state_dir}/users/{u}")]));
+                v.push(argv(&["install", "-d", "-o", *u, "-g", *u, "-m", "0700", &format!("{data}/users/{u}")]));
             }
             v.push(Step::Write {
                 path: DATA_DIR_FILE.into(),
-                content: format!("{state_dir}\n"),
+                content: format!("{data}\n"),
                 mode: 0o644,
                 keep_existing: false,
             });
             v.push(sh(&format!(
-                "runuser -u {DAEMON_USER} -- test -w '{state_dir}' || {{ echo \"{DAEMON_USER} cannot write {state_dir}: it needs x on every parent folder, e.g. setfacl -m u:{DAEMON_USER}:x <parent>\" >&2; exit 1; }}"
+                "for n in images vms volumes; do t='{data}'/$n; l='{DAEMON_HOME}'/$n; \
+                 install -d -o {DAEMON_USER} -g {DAEMON_USER} -m 0755 \"$t\"; \
+                 if [ -L \"$l\" ]; then ln -sfn \"$t\" \"$l\"; \
+                 elif [ -d \"$l\" ]; then rmdir \"$l\" 2>/dev/null || {{ echo \"$l has data: move it to $t first\" >&2; exit 1; }}; ln -s \"$t\" \"$l\"; \
+                 else ln -s \"$t\" \"$l\"; fi; done"
+            )));
+            v.push(sh(&format!(
+                "runuser -u {DAEMON_USER} -- test -w '{data}' || {{ echo \"{DAEMON_USER} cannot write {data}: it needs x on every parent folder, e.g. setfacl -m u:{DAEMON_USER}:x <parent>\" >&2; exit 1; }}"
             )));
         }
         v.push(Step::Write {
