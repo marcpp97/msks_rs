@@ -850,6 +850,10 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         let state_dir = o.data_dir.as_deref().unwrap_or(DAEMON_HOME);
         if state_dir != DAEMON_HOME {
             v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0750", state_dir]));
+            // Every parent folder needs `x` for the service account (a 0700 mount point does not have it).
+            v.push(sh(&format!(
+                "runuser -u {DAEMON_USER} -- test -w '{state_dir}' || {{ echo \"{DAEMON_USER} cannot write {state_dir}: it needs x on every parent folder, e.g. setfacl -m u:{DAEMON_USER}:x <parent>\" >&2; exit 1; }}"
+            )));
         }
         v.push(Step::Write {
             path: UNIT_PATH.into(),
