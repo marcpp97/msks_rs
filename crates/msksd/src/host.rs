@@ -690,6 +690,10 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
                     && !d.contains(|c: char| c.is_whitespace() || "'\"$`\\;&|*?".contains(c))
             }) {
                 v.push(sh(&format!("rm -rf '{d}'")));
+                // Take back the entry setup added on the parent folders.
+                v.push(sh(&format!(
+                    "p=$(dirname '{d}'); while [ \"$p\" != / ]; do setfacl -x u:{DAEMON_USER} \"$p\" 2>/dev/null || true; p=$(dirname \"$p\"); done"
+                )));
             }
             v.push(sh(&format!("userdel {DAEMON_USER} 2>/dev/null || true; groupdel {DAEMON_USER} 2>/dev/null || true")));
             // Deleting the group drops every member at once.
@@ -850,7 +854,13 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
         let state_dir = o.data_dir.as_deref().unwrap_or(DAEMON_HOME);
         if state_dir != DAEMON_HOME {
             v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0750", state_dir]));
-            // Every parent folder needs `x` for the service account (a 0700 mount point does not have it).
+            // Every parent folder needs `x` for the service account (a 0700 mount point does not have it):
+            // grant just that, by ACL, where it is missing.
+            v.push(sh(&format!(
+                "p=$(dirname '{state_dir}'); while [ \"$p\" != / ]; do \
+                 runuser -u {DAEMON_USER} -- test -x \"$p\" || setfacl -m u:{DAEMON_USER}:x \"$p\" || {{ echo \"cannot let {DAEMON_USER} enter $p (setfacl failed or is missing): run chmod o+x $p\" >&2; exit 1; }}; \
+                 p=$(dirname \"$p\"); done"
+            )));
             v.push(sh(&format!(
                 "runuser -u {DAEMON_USER} -- test -w '{state_dir}' || {{ echo \"{DAEMON_USER} cannot write {state_dir}: it needs x on every parent folder, e.g. setfacl -m u:{DAEMON_USER}:x <parent>\" >&2; exit 1; }}"
             )));
@@ -1478,6 +1488,7 @@ mod tests {
         };
         let steps = plan(&Fake::default(), &o, "/x/msksd", true);
         assert!(steps.iter().any(|s| matches!(s, Step::Run(a) if a[0] == "install" && a.contains(&"/mnt/big/msks".to_string()))));
+        assert!(steps.iter().any(|s| matches!(s, Step::Run(a) if a.iter().any(|x| x.contains("setfacl -m u:msksd:x")))));
     }
 
     #[test]
