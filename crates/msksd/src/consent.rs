@@ -619,6 +619,78 @@ mod engine_tests {
         ));
     }
 
+    /// The id of the live hold for `ws`, waiting for it.
+    async fn held(e: &ConsentEngine, ws: &str) -> String {
+        loop {
+            if let Some((id, _)) = e.st().holds.iter().find(|(_, h)| h.ws == ws) {
+                break id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// One socket may decide for several workspaces, and one owner may hold
+    /// several sockets, one workspace each; closing a socket deregisters only
+    /// the workspaces it announced.
+    #[tokio::test]
+    async fn one_decider_for_many_workspaces() {
+        let (e, _d) = engine(30.0);
+        let port = e.port();
+        let hold = |ws: &'static str, host: &'static str| {
+            let p = port.clone();
+            tokio::spawn(async move { p.hold(ws, host, 443).await })
+        };
+        // No decider: refused at once, not after the hold's timeout.
+        let refused = |ws: &'static str, host: &'static str| {
+            let p = port.clone();
+            async move {
+                let v = tokio::time::timeout(Duration::from_secs(1), p.hold(ws, host, 443)).await;
+                assert!(matches!(v, Ok(Verdict::Deny { .. })), "{ws} {host}: {v:?}");
+            }
+        };
+        // One socket, two workspaces: both hold.
+        let c = e.new_client();
+        e.register_decider(c, "a");
+        e.register_decider(c, "b");
+        let (ta, tb) = (hold("a", "1.test"), hold("b", "1.test"));
+        let (ra, rb) = (held(&e, "a").await, held(&e, "b").await);
+        assert!(matches!(
+            e.resolve("a", &ra, true, "t", "once"),
+            Resolved::Decided
+        ));
+        assert!(matches!(
+            e.resolve("b", &rb, false, "t", "once"),
+            Resolved::Decided
+        ));
+        assert!(matches!(ta.await.unwrap(), Verdict::Allow { .. }));
+        assert!(matches!(tb.await.unwrap(), Verdict::Deny { .. }));
+        // The socket closes: neither workspace has a decider now.
+        e.deregister(c);
+        refused("a", "2.test").await;
+        refused("b", "2.test").await;
+        assert!(e.st().holds.is_empty());
+
+        // Two sockets, one workspace each; closing the first leaves the second.
+        let (c1, c2) = (e.new_client(), e.new_client());
+        e.register_decider(c1, "a");
+        e.register_decider(c2, "b");
+        let (ta, tb) = (hold("a", "3.test"), hold("b", "3.test"));
+        let (ra, rb) = (held(&e, "a").await, held(&e, "b").await);
+        e.resolve("a", &ra, true, "t", "once");
+        e.resolve("b", &rb, true, "t", "once");
+        assert!(matches!(ta.await.unwrap(), Verdict::Allow { .. }));
+        assert!(matches!(tb.await.unwrap(), Verdict::Allow { .. }));
+        e.deregister(c1);
+        refused("a", "4.test").await;
+        let tb = hold("b", "4.test");
+        let rb = held(&e, "b").await;
+        assert!(matches!(
+            e.resolve("b", &rb, true, "t", "once"),
+            Resolved::Decided
+        ));
+        assert!(matches!(tb.await.unwrap(), Verdict::Allow { .. }));
+    }
+
     #[tokio::test]
     async fn an_unanswered_hold_expires_and_denies() {
         let (e, _d) = engine(0.05);
