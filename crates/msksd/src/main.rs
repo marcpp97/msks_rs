@@ -161,6 +161,7 @@ async fn main() -> Result<()> {
             uplink,
             data_dir,
         }) => {
+            let data_dir = data_dir.map(|d| if d.len() > 1 { d.trim_end_matches('/').to_string() } else { d });
             if let Some(d) = &data_dir
                 && !d.starts_with('/')
             {
