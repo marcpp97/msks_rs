@@ -26,7 +26,7 @@ pub async fn connect(socket: &Path, port: u32) -> std::io::Result<UnixStream> {
     if !line.starts_with("OK ") {
         return Err(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
-            format!("guest agent not reachable on vsock port {port} (is the image's agent running?): {}", line.trim()),
+            format!("guest agent not reachable on vsock port {port} (still booting, or the image has no agent msks-guestd: check with `msks logs`): {}", line.trim()),
         ));
     }
     rd.into_inner().reunite(wr).map_err(std::io::Error::other)

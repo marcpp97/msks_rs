@@ -28,10 +28,67 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/v1/images/default",
             post(set_default).delete(unset_default),
         )
+        .route("/api/v1/images/{digest}/agent", get(image_agent))
         .route(
             "/api/v1/images/{digest}",
             patch(rename_image).delete(delete_image),
         )
+}
+
+/// Where an image can carry `msks-guestd`: a binary, or the unit that starts it.
+const AGENT_PATHS: [&str; 4] = [
+    "/usr/sbin/msks-guestd",
+    "/usr/bin/msks-guestd",
+    "/etc/systemd/system/msks-guestd.service",
+    "/usr/lib/systemd/system/msks-guestd.service",
+];
+
+/// `Some(true/false)` from `debugfs` (e2fsprogs) on the raw rootfs; `None` when it cannot tell.
+fn rootfs_has_agent(rootfs: &std::path::Path) -> Option<bool> {
+    let mut known = false;
+    for p in AGENT_PATHS {
+        let out = std::process::Command::new("debugfs")
+            .args(["-R", &format!("stat {p}"), &rootfs.display().to_string()])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        if text.contains("Inode:") {
+            return Some(true);
+        }
+        if text.contains("File not found") {
+            known = true;
+        }
+    }
+    known.then_some(false)
+}
+
+/// `GET /images/{hash}/agent`: does the image carry the guest agent? (`null`: cannot tell.)
+async fn image_agent(
+    State(st): Shared,
+    _c: Caller,
+    Path(digest): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let sd = st.vmm.state_dir.clone();
+    let rec = tokio::task::spawn_blocking(move || {
+        let all = msks_images::list_images(&sd);
+        if let Some(i) = all.iter().find(|i| i.hash == digest) {
+            return Some(i.clone());
+        }
+        let mut m = all.into_iter().filter(|i| digest.len() >= 6 && i.hash.starts_with(&digest));
+        match (m.next(), m.next()) {
+            (Some(i), None) => Some(i),
+            _ => None,
+        }
+    })
+    .await
+    .map_err(blocking_err)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, NO_SUCH_IMAGE))?;
+    let root = rec.rootfs.clone();
+    let agent = tokio::task::spawn_blocking(move || rootfs_has_agent(&root))
+        .await
+        .map_err(blocking_err)?;
+    Ok(Json(json!({"hash": rec.hash, "agent": agent})))
 }
 
 fn blocking_err(e: tokio::task::JoinError) -> ApiError {
@@ -508,4 +565,42 @@ async fn delete_image(
         .await
         .map_err(blocking_err)?;
     Ok(Json(json!({"removed": digest})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rootfs_has_agent;
+
+    fn ext4(dir: &std::path::Path, with_agent: bool) -> Option<std::path::PathBuf> {
+        let tree = dir.join(if with_agent { "a" } else { "b" });
+        std::fs::create_dir_all(tree.join("usr/sbin")).ok()?;
+        std::fs::write(tree.join("usr/sbin/other"), "x").ok()?;
+        if with_agent {
+            std::fs::write(tree.join("usr/sbin/msks-guestd"), "x").ok()?;
+        }
+        let img = dir.join(format!("{with_agent}.ext4"));
+        let ok = std::process::Command::new("mke2fs")
+            .args(["-q", "-t", "ext4", "-d"])
+            .arg(&tree)
+            .arg(&img)
+            .arg("4M")
+            .output()
+            .ok()?
+            .status
+            .success();
+        ok.then_some(img)
+    }
+
+    #[test]
+    fn the_agent_is_found_by_debugfs() {
+        let d = tempfile::tempdir().unwrap();
+        // Without mke2fs or debugfs there is nothing to check here.
+        let (Some(with), Some(without)) = (ext4(d.path(), true), ext4(d.path(), false)) else { return };
+        if std::process::Command::new("debugfs").arg("-V").output().is_err() {
+            return;
+        }
+        assert_eq!(rootfs_has_agent(&with), Some(true));
+        assert_eq!(rootfs_has_agent(&without), Some(false));
+        assert_eq!(rootfs_has_agent(&d.path().join("missing")), None);
+    }
 }

@@ -1706,6 +1706,16 @@ async fn run(mut cli: Cli) -> Result<()> {
                 }
             }
             if !cli.json
+                && let Some(h) = v["image_hash"].as_str().filter(|h| !h.is_empty())
+                && let Ok(r) = call(&c, Method::GET, &format!("/api/v1/images/{h}/agent"), None).await
+                && r["agent"] == false
+            {
+                eprintln!(
+                    "warning: image {} has no guest agent (msks-guestd): `msks shell` and `msks agent` will not get in. Use an image built for msks (`msks image ls`, `msks template build`).",
+                    v["image_hash"].as_str().unwrap_or("").chars().take(12).collect::<String>()
+                );
+            }
+            if !cli.json
                 && v["egress_mode"] == "static"
                 && std::io::IsTerminal::is_terminal(&std::io::stderr())
             {
