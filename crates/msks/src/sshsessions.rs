@@ -17,12 +17,24 @@ pub const STALE_S: f64 = 15.0;
 const TOKEN_LEN: usize = 5;
 const TOKEN_CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 
-/// `MSKSC_STATE_DIR` (absolute), else `$XDG_STATE_HOME/msks`, else `~/.local/state/msks`.
+/// `MSKSC_STATE_DIR` (absolute), else `<daemon data dir>/users/<you>` (see `msksd setup --data-dir`), else `$XDG_STATE_HOME/msks`, else `~/.local/state/msks`.
 pub fn state_dir() -> PathBuf {
     if let Ok(v) = std::env::var("MSKSC_STATE_DIR")
         && !v.is_empty()
     {
         return PathBuf::from(v);
+    }
+    // A daemon installed with `--data-dir` leaves one folder per user there.
+    if let Ok(t) = std::fs::read_to_string("/etc/msks/data-dir") {
+        // SAFETY: plain libc queries; the name is copied before anything else runs.
+        let user = unsafe { libc::getpwuid(libc::getuid()) };
+        if !user.is_null() {
+            let name = unsafe { std::ffi::CStr::from_ptr((*user).pw_name) }.to_string_lossy().into_owned();
+            let d = PathBuf::from(t.trim()).join("users").join(name);
+            if d.is_dir() {
+                return d;
+            }
+        }
     }
     let base = std::env::var("XDG_STATE_HOME")
         .ok()

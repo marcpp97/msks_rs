@@ -15,6 +15,8 @@ pub const SOCKET_PATH: &str = "/run/msks/msksd.sock";
 pub const UNIT_PATH: &str = "/etc/systemd/system/msksd.service";
 pub const SYSCTL_FILE: &str = "/etc/sysctl.d/msks-egress.conf";
 pub const MODULES_FILE: &str = "/etc/modules-load.d/msks.conf";
+/// Holds the daemon's data folder when it is not the default; the client reads it.
+pub const DATA_DIR_FILE: &str = "/etc/msks/data-dir";
 pub const CONFIG_FILE: &str = "/etc/msks/msksd.yaml";
 pub const MODULES: &[&str] = &[
     "tun",
@@ -853,7 +855,7 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
     if !o.no_service {
         let state_dir = o.data_dir.as_deref().unwrap_or(DAEMON_HOME);
         if state_dir != DAEMON_HOME {
-            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0750", state_dir]));
+            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0751", state_dir]));
             // Every parent folder needs `x` for the service account (a 0700 mount point does not have it):
             // grant just that, by ACL, where it is missing.
             v.push(sh(&format!(
@@ -861,6 +863,18 @@ pub fn plan(h: &dyn Host, o: &SetupOpts, current_exe: &str, have_ch: bool) -> Ve
                  runuser -u {DAEMON_USER} -- test -x \"$p\" || setfacl -m u:{DAEMON_USER}:x \"$p\" || {{ echo \"cannot let {DAEMON_USER} enter $p (setfacl failed or is missing): run chmod o+x $p\" >&2; exit 1; }}; \
                  p=$(dirname \"$p\"); done"
             )));
+            // One folder per user for their own heavy data (volumes, skills), found by the client
+            // through DATA_DIR_FILE; the daemon's files stay unreadable (0751: others can only pass).
+            v.push(argv(&["install", "-d", "-o", DAEMON_USER, "-g", DAEMON_USER, "-m", "0755", &format!("{state_dir}/users")]));
+            for u in &users {
+                v.push(argv(&["install", "-d", "-o", *u, "-g", *u, "-m", "0700", &format!("{state_dir}/users/{u}")]));
+            }
+            v.push(Step::Write {
+                path: DATA_DIR_FILE.into(),
+                content: format!("{state_dir}\n"),
+                mode: 0o644,
+                keep_existing: false,
+            });
             v.push(sh(&format!(
                 "runuser -u {DAEMON_USER} -- test -w '{state_dir}' || {{ echo \"{DAEMON_USER} cannot write {state_dir}: it needs x on every parent folder, e.g. setfacl -m u:{DAEMON_USER}:x <parent>\" >&2; exit 1; }}"
             )));
