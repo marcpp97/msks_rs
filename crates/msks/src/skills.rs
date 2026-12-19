@@ -3,8 +3,8 @@
 //! the agents' own directories (`import`) or from a local directory, and
 //! delivered to a running workspace by copying over the guest agent (`load`)
 //! into the skills directory of the agent the image names in
-//! `/etc/msks/agent`, as the user the agent runs as (`root`;
-//! `MSKSC_AGENT_USER=msks` for the other). Unlike sbx the workspace gets a
+//! `/etc/msks/agent`, as the user the agent runs as (`msks`;
+//! `MSKSC_AGENT_USER=root` for the other). Unlike sbx the workspace gets a
 //! copy, not a read-only share, so `load` again after a change.
 
 use anyhow::{Context, Result, bail};
@@ -481,7 +481,7 @@ pub fn rm_script(agent: Option<&str>, name: &str) -> Result<String> {
 }
 
 fn user() -> String {
-    std::env::var("MSKSC_AGENT_USER").unwrap_or_else(|_| "root".into())
+    std::env::var("MSKSC_AGENT_USER").unwrap_or_else(|_| "msks".into())
 }
 
 /// The share that puts the host store on an agent's skills directory

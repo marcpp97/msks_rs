@@ -160,13 +160,13 @@ pub fn attach_args(detach_key: &str) -> Result<Vec<String>> {
     Ok(a)
 }
 
-/// Guest user the agents run as: root by default (the microVM is the
-/// sandbox). `MSKSC_AGENT_USER=msks` runs them as the unprivileged user.
+/// Guest user the agents run as: `msks` by default (uid 1000, passwordless
+/// `sudo`). `MSKSC_AGENT_USER=root` runs them as root.
 pub fn ssh_agent_args(line: String) -> Vec<String> {
     let user = std::env::var("MSKSC_AGENT_USER")
         .ok()
         .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "root".into());
+        .unwrap_or_else(|| "msks".into());
     // Claude Code refuses its no-prompt mode as root unless told it is in a sandbox.
     let line = format!("export IS_SANDBOX=1; {line}");
     vec!["-l".into(), user, "-t".into(), line]
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(o.session.as_deref(), Some("msks-agent"));
         assert_eq!(
             (o.user.as_deref(), o.tty, o.detach, o.attach_only),
-            (Some("root"), Some(true), Some(0x11), false)
+            (Some("msks"), Some(true), Some(0x11), false)
         );
         assert_eq!(o.command.len(), 1);
         assert!(syntax_ok(&o.command[0]), "{}", o.command[0]);
@@ -622,9 +622,9 @@ mod tests {
     }
 
     #[test]
-    fn agents_run_as_root_with_is_sandbox() {
+    fn agents_run_as_msks_with_is_sandbox() {
         let a = super::ssh_agent_args("echo hi".into());
-        assert_eq!(a[..3], ["-l", "root", "-t"]);
+        assert_eq!(a[..3], ["-l", "msks", "-t"]);
         assert!(a[3].starts_with("export IS_SANDBOX=1; echo hi"));
     }
 

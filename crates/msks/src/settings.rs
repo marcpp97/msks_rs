@@ -11,7 +11,7 @@ use std::path::PathBuf;
 pub const KEYS: &[(&str, &str, &str)] = &[
     ("agent.image", "MSKSC_AGENT_IMAGE", "image `run` creates workspaces from (default alpine-dev)"),
     ("agent.ask", "MSKSC_AGENT_ASK", "1: agents ask for permissions instead of running automatic"),
-    ("agent.user", "MSKSC_AGENT_USER", "guest user the agents run as (default root)"),
+    ("agent.user", "MSKSC_AGENT_USER", "guest user the agents run as (default msks)"),
     ("data.dir", "MSKSC_STATE_DIR", "your volumes, skills and sessions, absolute (default: your folder in the daemon's data dir, else ~/.local/state/msks); old data stays"),
 ];
 
