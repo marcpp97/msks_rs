@@ -28,6 +28,10 @@ seed consumer (`/etc/msks/seed.sh`) that runs `#!` user-data. Cloud-config
 parts are not supported (the image declares provisioner `script`, a msks-rs
 extension; images from the original use `cloud-init`).
 
+## Login banner
+
+`common/etc/profile.d/10-msks-logo.sh` prints the msks logo, the workspace name and the agent (from `/etc/msks/agent`) when an interactive shell opens on a terminal (`msks shell WS`). `msks shell WS -- cmd`, `-T`, pipes and the agents do not show it. `~/.hushlogin` or `MSKS_NOLOGO=1` turns it off; `NO_COLOR` drops the colours. Images built from ours with `msks template build` inherit it.
+
 ## Memory
 
 Measured on `alpine-dev` (1 vCPU, balloon on):
