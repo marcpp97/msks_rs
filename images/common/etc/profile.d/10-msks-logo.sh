@@ -24,7 +24,7 @@ _msks_logo() {
         ver=$(timeout 3 "$agent" --version 2>/dev/null | head -n 1 | cut -c1-24)
     fi
 
-    printf '\n'
+    printf '\n  %s┏━━━━━━━━━━━━━━┓%s\n' "$bar" "$end"
     printf '  %s┃%s %s┏┳┓┏━┓╻┏ ┏━┓%s %s┃%s   %smsks%s %s·%s %sagent in a box%s\n' "$bar" "$end" "$g1" "$end" "$bar" "$end" "$txt" "$end" "$dim" "$end" "$txt" "$end"
     printf '  %s┃%s %s┃┃┃┗━┓┣┻┓┗━┓%s %s┃%s   %sworkspace%s  %s%s%s\n' "$bar" "$end" "$g2" "$end" "$bar" "$end" "$dim" "$end" "$txt" "$ws" "$end"
     if [ -n "$agent" ]; then
