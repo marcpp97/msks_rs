@@ -4,123 +4,6 @@
 
 use anyhow::{Result, bail};
 
-/// An agent `run` knows: the npm package that provides it (None when the
-/// image already carries it) and the command that starts it.
-pub struct Agent {
-    pub name: &'static str,
-    pub package: Option<&'static str>,
-    pub command: &'static str,
-    /// Flags that make it act without asking (the workspace is the sandbox).
-    pub auto: &'static str,
-    /// A vendor installer (`curl … | sh`) for agents that are not on npm.
-    pub script: Option<&'static str>,
-}
-
-pub const AGENTS: &[Agent] = &[
-    Agent {
-        name: "claude",
-        package: None,
-        command: "claude",
-        auto: "--dangerously-skip-permissions",
-        script: None,
-    },
-    Agent {
-        name: "codex",
-        package: Some("@openai/codex"),
-        command: "codex",
-        auto: "--dangerously-bypass-approvals-and-sandbox",
-        script: None,
-    },
-    Agent {
-        name: "gemini",
-        package: Some("@google/gemini-cli"),
-        command: "gemini",
-        auto: "--yolo",
-        script: None,
-    },
-    Agent {
-        name: "opencode",
-        package: Some("opencode-ai"),
-        command: "opencode",
-        auto: "",
-        script: None,
-    },
-    Agent {
-        name: "copilot",
-        package: Some("@github/copilot"),
-        command: "copilot",
-        auto: "--allow-all-tools",
-        script: None,
-    },
-    Agent {
-        name: "cursor",
-        package: None,
-        command: "cursor-agent",
-        auto: "--force",
-        script: Some("https://cursor.com/install"),
-    },
-    Agent {
-        name: "kiro",
-        package: None,
-        command: "kiro-cli",
-        auto: "",
-        script: Some("https://cli.kiro.dev/install"),
-    },
-    Agent {
-        name: "droid",
-        package: None,
-        command: "droid",
-        auto: "",
-        script: Some("https://app.factory.ai/cli"),
-    },
-    Agent {
-        name: "devin",
-        package: None,
-        command: "devin",
-        auto: "",
-        script: Some("https://cli.devin.ai/install.sh"),
-    },
-    Agent {
-        name: "shell",
-        package: None,
-        command: "bash -l",
-        auto: "",
-        script: None,
-    },
-];
-
-/// The command line that starts the agent. By default agents run in their
-/// automatic mode (no permission prompts): the microVM is the sandbox, and
-/// the egress policy and the interceptor bound what they can reach.
-/// `MSKSC_AGENT_ASK=1` starts them in their normal, asking mode.
-pub fn launch(a: &Agent) -> String {
-    let ask = std::env::var("MSKSC_AGENT_ASK").is_ok_and(|v| !v.is_empty() && v != "0");
-    if ask || a.auto.is_empty() {
-        a.command.to_string()
-    } else {
-        format!("{} {}", a.command, a.auto)
-    }
-}
-
-/// What makes an agent pick up its last conversation (unverified for all but
-/// claude: taken from each CLI's documentation).
-pub fn resume_args(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "claude" | "opencode" | "copilot" => "--continue",
-        "codex" => "resume --last",
-        "gemini" => "--resume",
-        _ => return None,
-    })
-}
-
-/// `launch` that continues the last conversation when `cont`.
-pub fn launch_with(a: &Agent, cont: bool) -> String {
-    let base = launch(a);
-    match (cont, resume_args(a.name)) {
-        (true, Some(r)) => base.replacen(a.command, &format!("{} {r}", a.command), 1),
-        _ => base,
-    }
-}
 
 /// Name of the persistent session (in the guest agent) that holds the agent.
 pub const SESSION: &str = "msks-agent";
@@ -170,13 +53,6 @@ pub fn ssh_agent_args(line: String) -> Vec<String> {
     // Claude Code refuses its no-prompt mode as root unless told it is in a sandbox.
     let line = format!("export IS_SANDBOX=1; {line}");
     vec!["-l".into(), user, "-t".into(), line]
-}
-
-pub fn agent(name: &str) -> Result<&'static Agent> {
-    AGENTS.iter().find(|a| a.name == name).ok_or_else(|| {
-        let known: Vec<&str> = AGENTS.iter().map(|a| a.name).collect();
-        anyhow::anyhow!("unknown agent {name:?}; known: {}", known.join(", "))
-    })
 }
 
 /// Single-quote a word for the guest's shell.
@@ -473,94 +349,124 @@ async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Installs Node and npm in the guest only when `npm` is missing (the `dev`
-/// image has neither), with whichever package manager the distro has.
-const NODE_ON_DEMAND: &str = "command -v npm >/dev/null 2>&1 || { \
+/// File in the image that names its default agent.
+pub const AGENT_FILE: &str = "/etc/msks/agent";
+
+/// Folder in the image with one definition per agent: a `key=value` file the
+/// shell reads. Keys: `command` (required), `auto` (flags that make it act
+/// without asking), `install` (shell that installs it when missing), `resume`
+/// (flags that pick up the last conversation), `skills` (skills folder,
+/// relative to the home), `mcp` (claude, codex, gemini or none: how MCP
+/// servers are registered) and `seed` (claude or none).
+pub const AGENTS_DIR: &str = "/etc/msks/agents.d";
+
+/// The keys of a definition.
+pub const DEF_KEYS: [&str; 7] = ["command", "auto", "install", "resume", "skills", "mcp", "seed"];
+
+/// Helpers the definitions can use in `install`, and where vendor installers
+/// put their binaries. `msks_node` installs Node and npm when `npm` is
+/// missing, with whichever package manager the distro has.
+const GUEST_HELPERS: &str = "msks_node() { command -v npm >/dev/null 2>&1 && return 0; \
 if command -v apk >/dev/null 2>&1; then sudo apk add --no-cache nodejs npm; \
 elif command -v apt-get >/dev/null 2>&1; then sudo apt-get update -qq && sudo apt-get install -y nodejs npm; \
 elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y nodejs npm; \
-else echo 'no apk, apt-get or dnf: cannot install Node' >&2; false; fi; } && ";
+else echo 'no apk, apt-get or dnf: cannot install Node' >&2; false; fi; }; \
+export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HOME/.cursor/bin:$PATH\"; ";
 
-/// Installs the agent's npm package (with Node on demand) when it is missing.
-fn install_part(a: &Agent) -> String {
-    match a.package {
-        Some(p) => format!(
-            "command -v {c} >/dev/null 2>&1 || {{ {node}sudo npm install -g {p}; }} || exit 1; ",
-            c = a.command,
-            node = NODE_ON_DEMAND,
-            p = p
-        ),
-        None => match a.script {
-            Some(u) => format!(
-                "{path}command -v {c} >/dev/null 2>&1 || {{ curl -fsSL {u} | sh; }} || exit 1; ",
-                path = SCRIPT_PATH,
-                c = a.command
-            ),
-            None => String::new(),
-        },
-    }
+/// Guest shell that loads the definition of the agent `name_sh` (a shell
+/// word) into variables (`command`, `auto`, `install`, `resume`, `skills`,
+/// `mcp`, `seed`) and `$A`. `shell` needs none.
+pub fn def_loader(name_sh: &str) -> String {
+    format!(
+        "A={name_sh}; command=; auto=; install=; resume=; skills=; mcp=none; seed=none; \
+if [ \"$A\" = shell ]; then command='bash -l'; \
+else [ -r {AGENTS_DIR}/\"$A\" ] || {{ echo \"this image has no definition for the agent $A ({AGENTS_DIR}/$A)\" >&2; exit 1; }}; \
+. {AGENTS_DIR}/\"$A\"; fi; \
+[ -n \"$command\" ] || {{ echo \"the definition of $A has no command\" >&2; exit 1; }}; "
+    )
 }
 
-/// Where vendor installers put their binaries.
-const SCRIPT_PATH: &str =
-    "export PATH=\"$HOME/.local/bin:$HOME/.factory/bin:$HOME/.cursor/bin:$PATH\"; ";
+/// `def_loader` for the image's default agent (`/etc/msks/agent`).
+pub fn default_def_loader() -> String {
+    format!(
+        "A=$(cat {AGENT_FILE} 2>/dev/null); \
+[ -n \"$A\" ] || {{ echo 'this image does not declare an agent (/etc/msks/agent); use msks shell' >&2; exit 1; }}; {}",
+        def_loader("\"$A\"")
+    )
+}
 
-/// The command `run` sends: install the agent when missing, go to the
-/// workspace directory and start it.
-pub fn run_line(a: &Agent, dir: &str, extra: &[String]) -> String {
-    let mut s = install_part(a);
+/// Installs the agent when its command is missing, or stops.
+const INSTALL: &str = "c=${command%% *}; command -v \"$c\" >/dev/null 2>&1 || { [ -n \"$install\" ] && eval \"$install\"; }; \
+command -v \"$c\" >/dev/null 2>&1 || { echo \"the agent $A needs $c and it could not be installed\" >&2; exit 1; }; ";
+
+/// Starts the agent. By default agents run in their automatic mode (no
+/// permission prompts): the microVM is the sandbox, and the egress policy and
+/// the interceptor bound what they can reach. `MSKSC_AGENT_ASK=1` starts them
+/// in their normal, asking mode. `cont` continues the last conversation.
+fn start_part(cont: bool, extra: &[String]) -> String {
+    let ask = std::env::var("MSKSC_AGENT_ASK").is_ok_and(|v| !v.is_empty() && v != "0");
+    let mut s = String::new();
+    if ask {
+        s.push_str("auto=; ");
+    }
+    s.push_str("L=\"$command\"; ");
+    if cont {
+        s.push_str("[ -n \"$resume\" ] && L=\"$L $resume\"; ");
+    }
+    s.push_str("[ -n \"$auto\" ] && L=\"$L $auto\"; set --");
+    for e in extra {
+        s.push(' ');
+        s.push_str(&quote(e));
+    }
+    s.push_str("; eval \"exec $L \\\"\\$@\\\"\"");
+    s
+}
+
+/// Seed (Claude: skip onboarding, trust and bypass questions, see
+/// `login::seed_line`) and MCP registration, according to the definition.
+fn prepare_part() -> String {
+    format!(
+        "[ \"$seed\" = claude ] && {{ {}}}; {}",
+        crate::login::seed_line("\"$D\"", &crate::login::host_settings()),
+        crate::mcp::setup_block()
+    )
+}
+
+/// The command `run` sends: load the agent's definition, install it when
+/// missing, go to the workspace directory and start it.
+pub fn run_line(name: &str, dir: &str, extra: &[String]) -> String {
     let target = if dir == CLONE_DIR {
         format!("\"{dir}\"")
     } else {
         quote(dir)
     };
+    let mut s = format!("{GUEST_HELPERS}{}{INSTALL}", def_loader(&quote(name)));
     if dir != CLONE_DIR {
         s.push_str(&wait_mounted(dir));
     }
     s.push_str(&format!(
-        "{}cd {target} && {}exec {}",
-        seed_for(a, &target),
-        crate::mcp::setup_line(a.name),
-        launch(a)
+        "cd {target} && D=$(pwd); {}{}",
+        prepare_part(),
+        start_part(false, extra)
     ));
-    for e in extra {
-        s.push(' ');
-        s.push_str(&quote(e));
-    }
     s
 }
 
-/// Claude: skip onboarding, trust and bypass questions (see `login::seed_line`).
-fn seed_for(a: &Agent, dir_sh: &str) -> String {
-    if a.name == "claude" {
-        crate::login::seed_line(dir_sh, &crate::login::host_settings())
-    } else {
-        String::new()
-    }
-}
-
-/// File in the image that names its agent (the `dev` image writes `claude`).
-pub const AGENT_FILE: &str = "/etc/msks/agent";
-
 /// Remote command for `msks agent`, after `exports` (placeholders, `--env`):
-/// the image's environment, the home directory, then the agent named in
-/// `/etc/msks/agent`. Without that file (or with an unknown name) it prints a
-/// notice and exits: nothing is installed and no agent is guessed.
+/// the image's environment, the workspace directory (or the home), then the
+/// agent named in `/etc/msks/agent`, defined in `/etc/msks/agents.d`. Without
+/// them it prints a notice and exits: no agent is guessed.
 pub fn agent_line(exports: &str, cont: bool, dir: Option<&str>) -> String {
-    // The workspace's mounted directory when it has one, else the home.
     let start = match dir {
         Some(d) => format!("cd {} 2>/dev/null || cd \"$HOME\" || exit 1; ", quote(d)),
         None => "cd \"$HOME\" || exit 1; ".to_string(),
     };
-    let mut s = format!(
-        "{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; {start}D=$(pwd); "
-    );
-    s.push_str(&format!("case \"$(cat {AGENT_FILE} 2>/dev/null)\" in "));
-    for a in AGENTS.iter().filter(|a| a.name != "shell") {
-        s.push_str(&format!("{n}) {i}command -v {c} >/dev/null 2>&1 || {{ echo 'this image names {n} as its agent but {c} could not be installed' >&2; exit 1; }}; {s}{m}exec {l};; ", s = seed_for(a, "\"$D\""), n = a.name, c = a.command, i = install_part(a), l = launch_with(a, cont), m = crate::mcp::setup_line(a.name)));
-    }
-    s.push_str("*) echo 'this image does not declare an agent (/etc/msks/agent); use msks shell' >&2; exit 1;; esac");
-    s
+    format!(
+        "{exports}[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; {GUEST_HELPERS}{start}D=$(pwd); {}{INSTALL}{}{}",
+        default_def_loader(),
+        prepare_part(),
+        start_part(cont, &[])
+    )
 }
 
 #[cfg(test)]
@@ -584,15 +490,42 @@ mod tests {
         }
     }
 
+    /// Runs the guest part of an agent line against a fake definitions
+    /// folder, replacing the final `exec` by `echo`.
+    fn try_line(line: &str, defs: &[(&str, &str)]) -> (bool, String) {
+        let d = std::env::temp_dir().join(format!("msks-agdefs-{}-{}", std::process::id(), defs.len()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for (n, t) in defs {
+            std::fs::write(d.join(n), t).unwrap();
+        }
+        let l = line.replace(super::AGENTS_DIR, d.to_str().unwrap()).replace("exec $L", "echo $L");
+        let o = std::process::Command::new("sh").args(["-c", &l]).env("HOME", &d).output().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        (
+            o.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        )
+    }
+
     #[test]
-    fn continue_adds_each_agents_resume_flag() {
-        let c = super::agent("claude").unwrap();
-        assert_eq!(super::launch_with(c, false), super::launch(c));
-        assert!(super::launch_with(c, true).contains("claude --continue"));
-        let x = super::agent("codex").unwrap();
-        assert!(super::launch_with(x, true).contains("codex resume --last"));
-        assert!(super::agent_line("", true, None).contains("claude --continue"));
-        assert_eq!(super::resume_args("cursor"), None);
+    fn definitions_decide_how_each_agent_starts() {
+        let defs = [("fake", "command=true\nauto='--go now'\nresume=--again\n")];
+        let (ok, out) = try_line(&super::run_line("fake", "/", &["x y".into()]), &defs);
+        assert!(ok, "{out}");
+        assert!(out.contains("true --go now x y"), "{out}");
+        let (ok, out) = try_line(&super::run_line("nada", "/", &[]), &defs);
+        assert!(!ok && out.contains("no definition for the agent nada"), "{out}");
+        assert!(super::agent_line("", true, None).contains("L=\"$L $resume\""));
+        assert!(!super::agent_line("", false, None).contains("$L $resume"));
+    }
+
+    #[test]
+    fn a_missing_command_is_installed_with_the_definition() {
+        let defs = [("x", "command=zz-no-such-cmd\ninstall='echo installing >&2; false'\n")];
+        let (ok, out) = try_line(&super::run_line("x", "/", &[]), &defs);
+        assert!(!ok && out.contains("installing") && out.contains("could not be installed"), "{out}");
+        assert!(super::run_line("x", "/", &[]).contains("sudo apk add --no-cache nodejs npm"));
     }
 
     #[test]
@@ -635,22 +568,9 @@ mod tests {
             l.starts_with("export K=v; [ -r /etc/profile.d/claude.sh ]"),
             "{l}"
         );
-        assert!(l.contains("claude) command -v claude"));
-        assert!(
-            l.contains("exec claude --dangerously-skip-permissions;;"),
-            "{l}"
-        );
-        assert!(l.contains("codex) command -v codex"));
-        // The image names the agent, so a missing one is installed on demand (npm or vendor script); claude needs nothing.
-        assert!(
-            l.contains("codex) command -v codex >/dev/null 2>&1 || { command -v npm"),
-            "{l}"
-        );
-        assert!(
-            l.contains("cursor) export PATH=")
-                && l.contains("curl -fsSL https://cursor.com/install | sh"),
-            "{l}"
-        );
+        // Generic: the definition is read in the guest; nothing about any agent is built in.
+        assert!(l.contains("agents.d/\"$A\"") && l.contains("eval \"$install\""), "{l}");
+        assert!(!l.contains("codex") && !l.contains("--dangerously-skip-permissions"), "{l}");
         assert!(l.contains("does not declare an agent"));
         let sh = |script: &str| {
             std::process::Command::new("sh")
@@ -704,13 +624,12 @@ mod tests {
 
     #[test]
     fn clone_mode_line() {
-        let a = agent("shell").unwrap();
-        let l = format!("{}{}", clone_line(), run_line(a, CLONE_DIR, &[]));
+        let l = format!("{}{}", clone_line(), run_line("shell", CLONE_DIR, &[]));
         assert!(
             l.contains("git clone -q /run/sandbox/source $HOME/workspace"),
             "{l}"
         );
-        assert!(l.contains("cd \"$HOME/workspace\" && exec"), "{l}");
+        assert!(l.contains("cd \"$HOME/workspace\" && D=$(pwd);"), "{l}");
     }
 
     #[test]
@@ -754,38 +673,9 @@ mod tests {
         );
         assert_eq!(sandbox_name("codex", "/"), "codex-work");
         assert!(sandbox_name("claude", &"x".repeat(200)).len() <= 63);
-        assert!(agent("claude").is_ok());
-        assert!(agent("nope").is_err());
-        let l = run_line(agent("codex").unwrap(), "/w", &["--help".into()]);
-        assert!(
-            l.contains("sudo npm install -g @openai/codex")
-                && l.ends_with(
-                    "cd /w && exec codex --dangerously-bypass-approvals-and-sandbox --help"
-                )
-        );
-        // Node first (only if npm is missing), then the agent's npm package, only if the agent is missing.
-        let (agent_check, node, npm) = (
-            l.find("command -v codex").unwrap(),
-            l.find("command -v npm").unwrap(),
-            l.find("sudo npm install").unwrap(),
-        );
-        assert!(agent_check < node && node < npm);
-        assert!(l.contains("sudo apk add --no-cache nodejs npm"));
-        assert!(l.contains("sudo apt-get install -y nodejs npm"));
-        assert!(l.contains("sudo dnf install -y nodejs npm"));
-        let ok = std::process::Command::new("sh")
-            .args(["-n", "-c", &l])
-            .status()
-            .unwrap();
-        assert!(ok.success(), "the line is not valid shell: {l}");
-        // Claude and shell need no Node.
-        assert!(!run_line(agent("claude").unwrap(), "/w", &[]).contains("nodejs"));
-        let c = run_line(agent("claude").unwrap(), "/w", &[]);
-        assert!(
-            c.contains("mountpoint -q /w")
-                && c.ends_with("cd /w && exec claude --dangerously-skip-permissions"),
-            "{c}"
-        );
+        let c = run_line("claude", "/w", &[]);
+        assert!(c.contains("mountpoint -q /w") && c.contains("cd /w && D=$(pwd);"), "{c}");
+        assert!(syntax_ok(&c), "{c}");
         let ok = std::process::Command::new("sh")
             .args(["-c", &format!("{}true", wait_mounted("/"))])
             .status()
@@ -997,18 +887,18 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             env,
             clone,
             skills,
+            skills_dir,
             volumes,
             ttl,
             kits,
             detach,
             agent_args,
         } => {
-            let ag = agent(&a)?;
             crate::session::DROP_RESUME_HINT.store(true, std::sync::atomic::Ordering::Relaxed);
             let dir = std::fs::canonicalize(path.as_deref().unwrap_or("."))?
                 .to_string_lossy()
                 .into_owned();
-            let name = name.unwrap_or_else(|| sandbox_name(ag.name, &dir));
+            let name = name.unwrap_or_else(|| sandbox_name(&a, &dir));
             let (gdir, gnote) = guest_dir_for(&dir);
             let row = match call(c, Method::GET, &format!("/api/v1/workspaces/{name}"), None).await
             {
@@ -1051,8 +941,8 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                     args.extend([
                         "--skills".to_string(),
                         skills.clone(),
-                        "--agent".into(),
-                        ag.name.to_string(),
+                        "--skills-dir".into(),
+                        skills_dir.clone(),
                     ]);
                 }
                 for (flag, v) in [("--cpus", cpus), ("--mem-mib", mem_mib)] {
@@ -1111,7 +1001,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
             } else {
                 gdir
             };
-            line.push_str(&run_line(ag, &wd, &agent_args));
+            line.push_str(&run_line(&a, &wd, &agent_args));
             Ok(Cmd::Ssh {
                 workspace: name,
                 args: ssh_agent_args(line),

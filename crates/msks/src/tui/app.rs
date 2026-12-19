@@ -4,7 +4,6 @@
 use super::input::Key;
 use std::collections::HashMap;
 
-pub const AGENTS: [&str; 6] = ["claude", "codex", "gemini", "opencode", "copilot", "shell"];
 pub const BUTTONS: [&str; 4] = ["start|stop", "exec", "remove", "info"];
 
 /// Tabs of the detail pane.
@@ -46,11 +45,9 @@ impl Ws {
         }
     }
     pub fn agent(&self) -> String {
-        let first = self.name.split('-').next().unwrap_or("");
-        if AGENTS.contains(&first) {
-            first.into()
-        } else {
-            "-".into()
+        match self.name.split_once('-') {
+            Some((first, _)) if !first.is_empty() => first.into(),
+            _ => "-".into(),
         }
     }
 }
@@ -170,7 +167,7 @@ pub enum Rank {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Create {
-    pub agent: usize,
+    pub agent: String,
     pub dir: String,
     pub name: String,
     pub field: usize,
@@ -377,7 +374,7 @@ impl App {
             Key::Char('q') => return Action::Quit,
             Key::Char('c') => {
                 self.mode = Mode::Create(Create {
-                    agent: 0,
+                    agent: "claude".into(),
                     dir: self.cwd.clone(),
                     name: String::new(),
                     field: 0,
@@ -720,15 +717,16 @@ impl App {
             Key::Esc | Key::Ctrl('c') => return Action::None,
             Key::Tab | Key::Down => c.field = (c.field + 1) % fields,
             Key::BackTab | Key::Up => c.field = (c.field + fields - 1) % fields,
-            Key::Left if c.field == 0 => c.agent = (c.agent + AGENTS.len() - 1) % AGENTS.len(),
-            Key::Right if c.field == 0 => c.agent = (c.agent + 1) % AGENTS.len(),
             Key::Enter => {
                 let dir = if c.dir.trim().is_empty() {
                     self.cwd.clone()
                 } else {
                     c.dir.trim().to_string()
                 };
-                let mut a = vec!["run".to_string(), AGENTS[c.agent].to_string(), dir];
+                if c.agent.trim().is_empty() {
+                    return Action::None;
+                }
+                let mut a = vec!["run".to_string(), c.agent.trim().to_string(), dir];
                 if !c.name.trim().is_empty() {
                     a.push("--name".into());
                     a.push(c.name.trim().to_string());
@@ -737,12 +735,14 @@ impl App {
             }
             Key::Backspace => {
                 match c.field {
+                    0 => c.agent.pop(),
                     1 => c.dir.pop(),
                     2 => c.name.pop(),
                     _ => None,
                 };
             }
             Key::Char(ch) => match c.field {
+                0 => c.agent.push(ch),
                 1 => c.dir.push(ch),
                 2 => c.name.push(ch),
                 _ => {}

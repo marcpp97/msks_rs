@@ -320,7 +320,12 @@ pub fn draw(app: &App, s: &mut Screen) {
                 s,
                 "Create a sandbox",
                 &[
-                    format!("{} agent:     ◂ {} ▸", mark(0), AGENTS[c.agent]),
+                    format!(
+                        "{} agent:     {}{}",
+                        mark(0),
+                        c.agent,
+                        if c.field == 0 { "▏" } else { "" }
+                    ),
                     format!(
                         "{} directory: {}{}",
                         mark(1),
@@ -334,7 +339,7 @@ pub fn draw(app: &App, s: &mut Screen) {
                         if c.field == 2 { "▏" } else { "(optional)" }
                     ),
                 ],
-                "Tab next field · ←/→ agent · Enter create · Esc cancel",
+                "Tab next field · Enter create · Esc cancel",
                 SEL,
             );
         }

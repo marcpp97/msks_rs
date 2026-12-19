@@ -73,32 +73,17 @@ pub enum SkillsCmd {
     },
 }
 
-/// Skills directory per agent, relative to the agent user's home. Claude's and
-/// Codex's (`~/.agents/skills`) were measured in an sbx sandbox; the others
-/// are what the CLIs read as far as known, not checked against a running agent.
-const DIRS: [(&str, &str); 5] = [
-    ("claude", ".claude/skills"),
-    ("codex", ".agents/skills"),
-    ("gemini", ".gemini/skills"),
-    ("opencode", ".config/opencode/skills"),
-    ("copilot", ".copilot/skills"),
-];
-
 const STAGE: &str = "/tmp/.msks-skill-stage";
 
-/// Shell prefix: sets `d` to the agent's skills directory (`$agent`, or the
-/// image's `/etc/msks/agent`), or prints why not and exits 1.
+/// Shell prefix: sets `d` to the agent's skills directory (`skills=` in its
+/// definition in the image: `$agent`, or the image's `/etc/msks/agent`), or
+/// prints why not and exits 1.
 pub fn dir_prefix(agent: Option<&str>) -> Result<String> {
     let mut s = match agent {
-        Some(a) if DIRS.iter().any(|(n, _)| n == &a) => format!("a={}; ", quote(a)),
-        Some(a) => bail!("no skills directory known for the agent {a:?} (claude, codex, gemini, opencode, copilot)"),
-        None => "a=$(cat /etc/msks/agent 2>/dev/null); ".to_string(),
+        Some(a) => crate::sbx::def_loader(&quote(a)),
+        None => crate::sbx::default_def_loader(),
     };
-    s.push_str("case \"$a\" in ");
-    for (n, d) in DIRS {
-        s.push_str(&format!("{n}) d=\"$HOME/{d}\";; "));
-    }
-    s.push_str("*) echo \"this image names no agent with skills (/etc/msks/agent: '$a'); use --agent\" >&2; exit 1;; esac; ");
+    s.push_str("[ -n \"$skills\" ] || { echo \"the agent $A has no skills folder (skills= in its definition)\" >&2; exit 1; }; d=\"$HOME/$skills\"; ");
     Ok(s)
 }
 
@@ -486,18 +471,17 @@ fn user() -> String {
 
 /// The share that puts the host store on an agent's skills directory
 /// (`sbx create --skills off|readonly|readwrite`). `None` for `off`.
-pub fn skills_mount(mode: &str, agent: &str) -> Result<Option<Value>> {
+pub fn skills_mount(mode: &str, rel: &str) -> Result<Option<Value>> {
     let m = match mode {
         "off" => return Ok(None),
         "readonly" | "ro" => "ro",
         "readwrite" | "rw" => "rw",
         o => bail!("--skills is off, readonly or readwrite, not {o:?}"),
     };
-    let rel = DIRS
-        .iter()
-        .find(|(n, _)| *n == agent)
-        .map(|(_, d)| *d)
-        .with_context(|| format!("no skills directory known for the agent {agent:?}"))?;
+    let rel = rel.trim_matches('/');
+    if rel.is_empty() || rel.split('/').any(|p| p == ".." || p.is_empty()) {
+        bail!("--skills-dir {rel:?} must be a folder inside the home (like .claude/skills)");
+    }
     let home = if user() == "root" { "/root".to_string() } else { format!("/home/{}", user()) };
     let store = store_dir()?;
     std::fs::create_dir_all(&store).with_context(|| format!("cannot create {}", store.display()))?;
@@ -580,17 +564,17 @@ mod tests {
 
     #[test]
     fn skills_share_shape() {
-        assert!(skills_mount("off", "claude").unwrap().is_none());
-        assert!(skills_mount("bogus", "claude").is_err());
-        assert!(skills_mount("ro", "nope").is_err());
+        assert!(skills_mount("off", ".claude/skills").unwrap().is_none());
+        assert!(skills_mount("bogus", ".claude/skills").is_err());
+        assert!(skills_mount("ro", "../x").is_err());
         let st = std::env::temp_dir().join(format!("msks-sk-{}", std::process::id()));
         // SAFETY: tests of this module do not read the variable concurrently.
         unsafe { std::env::set_var("MSKSC_SKILLS_STORE", &st) };
-        let m = skills_mount("readonly", "opencode").unwrap().unwrap();
+        let m = skills_mount("readonly", ".config/opencode/skills").unwrap().unwrap();
         assert_eq!(m["mode"], "ro");
         assert_eq!(m["host"], st.to_string_lossy().as_ref());
         assert!(m["guest"].as_str().unwrap().ends_with("/.config/opencode/skills"));
-        assert_eq!(skills_mount("readwrite", "claude").unwrap().unwrap()["mode"], "rw");
+        assert_eq!(skills_mount("readwrite", ".claude/skills").unwrap().unwrap()["mode"], "rw");
         let _ = std::fs::remove_dir_all(&st);
     }
 
@@ -684,10 +668,9 @@ mod tests {
                 assert!(o.status.success(), "{s}: {:?}", o);
             }
         }
-        assert!(install_script(Some("nope"), "x").unwrap_err().to_string().contains("no skills directory"));
         assert!(rm_script(None, "../x").is_err());
-        assert!(install_script(Some("claude"), "s").unwrap().contains("$HOME/.claude/skills"));
-        assert!(dir_prefix(Some("opencode")).unwrap().contains(".config/opencode/skills"));
+        assert!(install_script(Some("claude"), "s").unwrap().contains("$HOME/$skills"));
+        assert!(dir_prefix(Some("opencode")).unwrap().contains("agents.d/\"$A\""));
     }
 
     #[test]
@@ -698,8 +681,11 @@ mod tests {
         let stage = d.join("stage");
         std::fs::create_dir_all(stage.join("s1")).unwrap();
         std::fs::write(stage.join("s1/SKILL.md"), "---\ndescription: does things\n---\n").unwrap();
+        let defs = d.join("agents.d");
+        std::fs::create_dir_all(&defs).unwrap();
+        std::fs::write(defs.join("claude"), "command=claude\nskills=.claude/skills\n").unwrap();
         let run = |s: &str| {
-            let s = s.replace(STAGE, stage.to_str().unwrap());
+            let s = s.replace(STAGE, stage.to_str().unwrap()).replace(crate::sbx::AGENTS_DIR, defs.to_str().unwrap());
             std::process::Command::new("sh").args(["-c", &s]).env("HOME", &home).output().unwrap()
         };
         let o = run(&install_script(Some("claude"), "s1").unwrap());

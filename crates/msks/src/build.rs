@@ -26,7 +26,8 @@ pub enum Step {
     Run(String),
     Copy { src: String, dst: String },
     Env(String, String),
-    Agent(String),
+    /// `AGENT name [key=value …]`: the definition, empty when the base image has it.
+    Agent(String, Vec<(String, String)>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,17 +115,77 @@ pub fn parse(text: &str) -> Result<Plan> {
             }
             "AGENT" => {
                 need("an agent name")?;
-                if !sbx::AGENTS.iter().any(|a| a.name == rest && a.name != "shell") {
-                    let all: Vec<&str> = sbx::AGENTS.iter().map(|a| a.name).collect();
-                    bail!("line {n}: unknown agent {rest:?} ({})", all.join(", "));
+                let words = split_words(rest).with_context(|| format!("line {n}"))?;
+                let name = &words[0];
+                if name == "shell"
+                    || name.is_empty()
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    bail!("line {n}: {name:?} is not an agent name (letters, digits, - and _; not shell)");
                 }
-                steps.push(Step::Agent(rest.to_string()));
+                let mut def = Vec::new();
+                for w in &words[1..] {
+                    let (k, v) = w.split_once('=').with_context(|| {
+                        format!("line {n}: AGENT wants key=value after the name, not {w:?}")
+                    })?;
+                    if !sbx::DEF_KEYS.contains(&k) {
+                        bail!("line {n}: unknown agent key {k:?} ({})", sbx::DEF_KEYS.join(", "));
+                    }
+                    let ok = match k {
+                        "mcp" => ["claude", "codex", "gemini", "none"].contains(&v),
+                        "seed" => ["claude", "none"].contains(&v),
+                        _ => true,
+                    };
+                    if !ok {
+                        bail!("line {n}: bad value {v:?} for {k}");
+                    }
+                    def.push((k.to_string(), v.to_string()));
+                }
+                if !def.is_empty() && !def.iter().any(|(k, v)| k == "command" && !v.is_empty()) {
+                    bail!("line {n}: the definition of {name} needs command=…");
+                }
+                steps.push(Step::Agent(name.clone(), def));
             }
             other => bail!("line {n}: unknown instruction {other} (FROM, RUN, COPY, ENV, AGENT)"),
         }
     }
     let from = from.context("the file has no FROM")?;
     Ok(Plan { from, steps })
+}
+
+/// Splits a line into words, honouring single and double quotes.
+fn split_words(s: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut inw = false;
+    let mut q: Option<char> = None;
+    for c in s.chars() {
+        match (q, c) {
+            (Some(x), c) if c == x => q = None,
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                q = Some(c);
+                inw = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if inw {
+                    out.push(std::mem::take(&mut cur));
+                    inw = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                inw = true;
+            }
+        }
+    }
+    if q.is_some() {
+        bail!("an unclosed quote");
+    }
+    if inw {
+        out.push(cur);
+    }
+    Ok(out)
 }
 
 /// The host path a `COPY` source names: inside the folder of the file.
@@ -168,7 +229,7 @@ fn describe(s: &Step) -> String {
         Step::Run(c) => format!("RUN {}", cut(c)),
         Step::Copy { src, dst } => format!("COPY {src} {dst}"),
         Step::Env(k, _) => format!("ENV {k}"),
-        Step::Agent(a) => format!("AGENT {a}"),
+        Step::Agent(a, _) => format!("AGENT {a}"),
     }
 }
 
@@ -275,8 +336,18 @@ async fn build_in(
                 );
                 exec(c, ws, &cmd, a.verbose).await
             }
-            Step::Agent(n) => {
-                let cmd = format!("mkdir -p /etc/msks && printf '%s\\n' {} > /etc/msks/agent", sbx::quote(n));
+            Step::Agent(n, def) => {
+                let file = format!("{}/{n}", sbx::AGENTS_DIR);
+                let mut cmd = format!("mkdir -p {} /etc/msks && ", sbx::AGENTS_DIR);
+                if def.is_empty() {
+                    cmd += &format!(
+                        "[ -r {file} ] || {{ echo 'the base image has no definition for the agent {n}: give it as AGENT {n} command=… ' >&2; exit 1; }}; "
+                    );
+                } else {
+                    let text: String = def.iter().map(|(k, v)| format!("{k}={}\n", sbx::quote(v))).collect();
+                    cmd += &format!("printf %s {} > {file} && ", sbx::quote(&text));
+                }
+                cmd += &format!("printf '%s\\n' {} > /etc/msks/agent", sbx::quote(n));
                 exec(c, ws, &cmd, a.verbose).await
             }
         };
@@ -359,8 +430,25 @@ mod tests {
                 Step::Copy { src: "./dots/".into(), dst: "/home/msks/".into() },
                 Step::Env("EDITOR".into(), "nano".into()),
                 Step::Env("A".into(), "b c".into()),
-                Step::Agent("claude".into()),
+                Step::Agent("claude".into(), vec![]),
             ]
+        );
+    }
+
+    #[test]
+    fn agent_definitions_keep_their_quotes() {
+        let p = parse("FROM a\nAGENT codex command=codex auto=\"--yolo --x\" install='msks_node && sudo npm i -g @openai/codex' mcp=codex\n").unwrap();
+        assert_eq!(
+            p.steps,
+            vec![Step::Agent(
+                "codex".into(),
+                vec![
+                    ("command".into(), "codex".into()),
+                    ("auto".into(), "--yolo --x".into()),
+                    ("install".into(), "msks_node && sudo npm i -g @openai/codex".into()),
+                    ("mcp".into(), "codex".into()),
+                ]
+            )]
         );
     }
 
@@ -372,7 +460,10 @@ mod tests {
         assert!(parse("FROM a\nCOPY x y\n").unwrap_err().to_string().contains("absolute"));
         assert!(parse("FROM a\nCOPY x\n").unwrap_err().to_string().contains("SRC DST"));
         assert!(parse("FROM a\nENV =v\n").is_err());
-        assert!(parse("FROM a\nAGENT nope\n").unwrap_err().to_string().contains("unknown agent"));
+        assert!(parse("FROM a\nAGENT nope foo=1\n").unwrap_err().to_string().contains("unknown agent key"));
+        assert!(parse("FROM a\nAGENT nope auto=--x\n").unwrap_err().to_string().contains("command"));
+        assert!(parse("FROM a\nAGENT shell\n").is_err());
+        assert!(parse("FROM a\nAGENT x command='y\n").is_err());
         assert!(parse("FROM a\nWORKDIR /x\n").unwrap_err().to_string().contains("unknown instruction"));
     }
 

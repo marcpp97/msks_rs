@@ -2125,7 +2125,7 @@ fn shell_runs_commands_through_the_guest_agent() {
     assert!(out.contains("SKILL") && out.contains("my-skill"), "{out}");
     let (code, _, err) = skills(&["skills", "load", "agentws", "--agent", "nope"]);
     assert_ne!(code, 0);
-    assert!(err.contains("no skills directory"), "{err}");
+    assert!(err.contains("no definition for the agent nope"), "{err}");
     let (code, _, err) = skills(&["skills", "load", "agentws", "ghost"]);
     assert_ne!(code, 0);
     assert!(err.contains("ghost"), "{err}");

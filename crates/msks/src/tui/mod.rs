@@ -1122,7 +1122,7 @@ mod tests {
                 .join("\n")
                 .contains("Create a sandbox")
         );
-        keys(&mut a, b"\x1b[C"); // codex
+        keys(&mut a, b"\x7f\x7f\x7f\x7f\x7f\x7fcodex"); // the agent is typed
         keys(&mut a, b"\t");
         keys(&mut a, b"\x7f\x7f\x7f\x7fw");
         keys(&mut a, b"\t");

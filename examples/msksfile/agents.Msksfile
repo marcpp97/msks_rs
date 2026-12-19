@@ -1,0 +1,14 @@
+# Definiciones de agentes para copiar en tu Msksfile (una línea AGENT cada una).
+# Solo claude está medido; el resto sale de la documentación de cada CLI.
+# La instalación ocurre al arrancar el agente: con red `balanced`, permite antes
+# los hosts nuevos (msks egress allow WS HOST).
+FROM alpine-dev:latest
+
+AGENT codex command=codex auto=--dangerously-bypass-approvals-and-sandbox resume="resume --last" install="msks_node && sudo npm install -g @openai/codex" skills=.agents/skills mcp=codex
+# AGENT gemini command=gemini auto=--yolo resume=--resume install="msks_node && sudo npm install -g @google/gemini-cli" skills=.gemini/skills mcp=gemini
+# AGENT opencode command=opencode resume=--continue install="msks_node && sudo npm install -g opencode-ai" skills=.config/opencode/skills
+# AGENT copilot command=copilot auto=--allow-all-tools resume=--continue install="msks_node && sudo npm install -g @github/copilot" skills=.copilot/skills
+# AGENT cursor command=cursor-agent auto=--force install="curl -fsSL https://cursor.com/install | sh"
+# AGENT kiro command=kiro-cli install="curl -fsSL https://cli.kiro.dev/install | sh"
+# AGENT droid command=droid install="curl -fsSL https://app.factory.ai/cli | sh"
+# AGENT devin command=devin install="curl -fsSL https://cli.devin.ai/install.sh | sh"

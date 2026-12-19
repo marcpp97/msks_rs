@@ -40,26 +40,55 @@ pub enum McpCmd {
     Unload { workspace: String, name: Option<String> },
 }
 
-/// A guest script that registers `servers` with the agent `/etc/msks/agent` names.
+/// A guest script that registers `servers` with the agent `/etc/msks/agent`
+/// names, the way its definition's `mcp` says.
 pub fn load_script(servers: &Map<String, Value>) -> String {
-    let mut s = String::from("[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; export PATH=\"$HOME/.local/bin:$PATH\"; case \"$(cat /etc/msks/agent 2>/dev/null)\" in ");
-    for a in ["claude", "codex", "gemini"] {
-        s += &format!("{a}) {}true;; ", setup_line_for(servers, a));
-    }
-    s + "*) echo 'this workspace names no agent with MCP support' >&2; exit 1;; esac"
+    let mut s = String::from("[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; export PATH=\"$HOME/.local/bin:$PATH\"; ");
+    s += &crate::sbx::default_def_loader();
+    s += &case_mcp(|k| format!("{}true", setup_line_for(servers, k)));
+    s
 }
 
 /// The inverse of `load_script` for the named servers.
 pub fn unload_script(names: &[String]) -> String {
-    let mut s = String::from("[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; export PATH=\"$HOME/.local/bin:$PATH\"; case \"$(cat /etc/msks/agent 2>/dev/null)\" in ");
-    for (a, f) in [("claude", "claude mcp remove -s user"), ("codex", "codex mcp remove"), ("gemini", "gemini mcp remove -s user")] {
-        s += &format!("{a}) ");
+    let mut s = String::from("[ -r /etc/profile.d/claude.sh ] && . /etc/profile.d/claude.sh; export PATH=\"$HOME/.local/bin:$PATH\"; ");
+    s += &crate::sbx::default_def_loader();
+    s += &case_mcp(|k| {
+        let f = match k {
+            "claude" => "claude mcp remove -s user",
+            "codex" => "codex mcp remove",
+            _ => "gemini mcp remove -s user",
+        };
+        let mut l = String::new();
         for n in names {
-            s += &format!("{f} {} >/dev/null 2>&1; ", quote(n));
+            l += &format!("{f} {} >/dev/null 2>&1; ", quote(n));
         }
-        s += "true;; ";
+        l + "true"
+    });
+    s
+}
+
+/// `case "$mcp"` over the kinds the guest definition can name.
+fn case_mcp(body: impl Fn(&str) -> String) -> String {
+    let mut s = String::from("case \"$mcp\" in ");
+    for k in ["claude", "codex", "gemini"] {
+        s += &format!("{k}) {};; ", body(k));
     }
-    s + "*) echo 'this workspace names no agent with MCP support' >&2; exit 1;; esac"
+    s + "*) echo \"the agent $A has no MCP support (mcp= in its definition)\" >&2; exit 1;; esac"
+}
+
+/// For `run`/`agent`: registers the stored servers according to `$mcp`
+/// (best effort; nothing when there are none).
+pub fn setup_block() -> String {
+    let servers = load();
+    if servers.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("case \"$mcp\" in ");
+    for k in ["claude", "codex", "gemini"] {
+        s += &format!("{k}) {}true;; ", setup_line_for(&servers, k));
+    }
+    s + "esac; "
 }
 
 /// The servers `load`/`unload` act on: all, or the one named.
@@ -204,11 +233,6 @@ pub fn setup_line_for(servers: &Map<String, Value>, agent: &str) -> String {
         s += &format!("{line} || true; ");
     }
     s
-}
-
-/// `setup_line_for` with the servers stored on this host.
-pub fn setup_line(agent: &str) -> String {
-    setup_line_for(&load(), agent)
 }
 
 #[cfg(test)]

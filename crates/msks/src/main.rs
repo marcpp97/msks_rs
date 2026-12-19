@@ -369,6 +369,9 @@ enum Cmd {
         /// off (default), readonly or readwrite (sbx run --skills).
         #[arg(long, default_value = "off")]
         skills: String,
+        /// Folder (relative to the home) where --skills mounts the store.
+        #[arg(long, default_value = ".claude/skills")]
+        skills_dir: String,
         /// Mount a named volume: NAME:GUEST_PATH[:ro|rw]; repeatable (see `msks volume`).
         #[arg(long = "volume")]
         volumes: Vec<String>,
@@ -546,9 +549,10 @@ enum Cmd {
         /// off (default), readonly or readwrite (sbx create --skills).
         #[arg(long, default_value = "off")]
         skills: String,
-        /// Agent whose skills directory --skills mounts (default: claude).
-        #[arg(long, default_value = "claude")]
-        agent: String,
+        /// Folder (relative to the home) where --skills mounts the store: the
+        /// agent's skills folder.
+        #[arg(long, default_value = ".claude/skills")]
+        skills_dir: String,
     },
     /// Share a host path into a workspace (applies at the next start).
     Mount {
@@ -1179,9 +1183,8 @@ async fn run(mut cli: Cli) -> Result<()> {
             return Ok(());
         }
         if f == Some("agents") {
-            for a in sbx::AGENTS {
-                println!("{}", a.name);
-            }
+            // Agents are defined by the images; nothing to suggest.
+            println!("shell");
             return Ok(());
         }
         if f == Some("kits") {
@@ -1577,7 +1580,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             ttl,
             kits,
             skills,
-            agent,
+            skills_dir,
         } => {
             let kit = if kits.is_empty() {
                 None
@@ -1618,7 +1621,7 @@ async fn run(mut cli: Cli) -> Result<()> {
             for v in &volumes {
                 list.push(mount_spec(&volume::share_text(v)?)?);
             }
-            list.extend(skills::skills_mount(&skills, &agent)?);
+            list.extend(skills::skills_mount(&skills, &skills_dir)?);
             if !list.is_empty() {
                 m.insert("mounts".into(), Value::Array(list));
             }

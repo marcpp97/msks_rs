@@ -121,9 +121,8 @@ running workspace).
 - Images of the original msks (Debian, cloud-init) carry no agent: they are not
   reachable by the shell commands until one is added to them (deferred).
 
-Agents start in their automatic mode, with no permission prompts: `claude
---dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`,
-`gemini --yolo`, `copilot --allow-all-tools` (opencode has no such flag). The
+Agents are defined by the image (`/etc/msks/agents.d/`, see `docs/images.md`), not by msks. They start
+in their automatic mode (`auto=` in the definition), with no permission prompts. The
 microVM is the sandbox, and the egress allowlist and the interceptor bound what
 an agent can reach. `MSKSC_AGENT_ASK=1` starts them in their normal asking mode.
 Agents run as `msks` inside the VM (uid 1000, passwordless `sudo`, like `msks shell`); `msks settings set agent.user root` (or `MSKSC_AGENT_USER=root`) runs them as root. `IS_SANDBOX=1` is exported so Claude Code accepts its no-prompt mode either way.
@@ -137,7 +136,7 @@ Agents run as `msks` inside the VM (uid 1000, passwordless `sudo`, like `msks sh
 - `import [--dry-run] [-f] [-v]`: from `~/.agents/skills`, `~/.claude/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, `~/.cursor/skills`, `~/.factory/skills` (first copy wins; dot names and links inside a skill are skipped).
 - `ls` (`-q`, `--json`), `rm SKILL… [-f]`, `update [SKILL…]` (replaces the stored copy, local edits included).
 - `load WORKSPACE [SKILL…] [--agent NAME]` / `unload`: copy skills from the store into a running workspace, over the guest agent, under the user the agent runs as (`msks`; `MSKSC_AGENT_USER=root`). **Difference with sbx:** sbx mounts the store read-only over the agent's directory; msks copies, so run `load` again after an update.
-Directories in the guest: claude `~/.claude/skills`, codex `~/.agents/skills` (both as measured in an sbx sandbox), opencode `~/.config/opencode/skills`, copilot `~/.copilot/skills` (all four measured in sbx), gemini `~/.gemini/skills` (sbx has no gemini; not verified). `msks create|run --skills off|readonly|readwrite` mounts the host store (virtiofs) on that directory of the workspace instead (default off; `create --agent` picks the agent, claude by default); with `readonly`, `skills load` cannot write there.
+The folder in the guest is the `skills=` of the agent's definition (claude `.claude/skills`, codex `.agents/skills`, opencode `.config/opencode/skills`, copilot `.copilot/skills`, as measured in sbx). `msks create|run --skills off|readonly|readwrite` mounts the host store (virtiofs) on the folder given by `--skills-dir` (default `.claude/skills`; off by default); with `readonly`, `skills load` cannot write there.
 
 ## Named volumes
 

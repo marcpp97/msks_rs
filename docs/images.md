@@ -101,7 +101,7 @@ AGENT claude
 ```
 
 - `FROM image[:version]` (first, once), `RUN command`, `COPY src dst`, `ENV KEY=VALUE`,
-  `AGENT name` (writes `/etc/msks/agent`). `#` comments; `\` continues a line.
+  `AGENT name [key=value …]` (see below). `#` comments; `\` continues a line.
 - `COPY` sources must sit inside the Msksfile's folder; `dst` is an absolute guest path
   (files arrive owned by root: `RUN chown` if needed). A trailing `/` copies the contents.
 - `ENV` applies to the following `RUN`s and is kept in `/etc/profile.d/99-msks-env.sh`.
@@ -113,3 +113,27 @@ AGENT claude
   show up in a sandbox: put them in `/etc` (e.g. `/etc/profile.d/`).
 - Verified on KVM (user, Fedora): `apk add`, `COPY`, `ENV` and a custom file in the saved image.
   Not verified: `AGENT`, `--open-network`.
+
+### Agents
+
+msks has no list of agents: the image defines them. `AGENT name key=value …` writes
+`/etc/msks/agents.d/name` and makes `name` the image's default agent (`/etc/msks/agent`).
+`AGENT name` alone keeps the definition the base image already has (and fails if it has none).
+Values with spaces go in quotes. The definition is a shell file; keys:
+
+| key | meaning |
+|---|---|
+| `command` | what to run (required) |
+| `auto` | flags that make it act without asking (default start; `MSKSC_AGENT_ASK=1` drops them) |
+| `install` | shell that installs it when the command is missing; `msks_node` installs Node and npm first |
+| `resume` | flags that continue the last conversation (`msks agent -c`) |
+| `skills` | skills folder, relative to the home (`msks skills load`) |
+| `mcp` | `claude`, `codex` or `gemini`: how MCP servers are registered; `none` (default) |
+| `seed` | `claude` pre-accepts onboarding and trust; `none` (default) |
+
+`msks agent WS` opens the default agent; `msks run NAME DIR` opens `NAME` (its definition must be in
+the image: `alpine-dev` brings `claude`). `msks create|run --skills ro` mounts the skills store on a
+folder given by `--skills-dir` (default `.claude/skills`). The install runs when the agent starts, so
+with the default `balanced` network allow the new hosts first (`msks egress allow WS HOST`).
+Examples ready to copy are in `examples/msksfile/agents.Msksfile`; only claude's are measured, the
+rest are from each CLI's documentation.

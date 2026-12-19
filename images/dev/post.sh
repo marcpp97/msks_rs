@@ -20,3 +20,13 @@ echo '{"storage-driver":"overlay2"}' > /etc/docker/daemon.json
 for m in overlay br_netfilter veth; do echo "$m" >> /etc/msks/modules; done
 # The agent `msks agent` opens by default in this image.
 echo claude > /etc/msks/agent
+# Its definition (see docs/images.md): how msks starts, resumes and prepares it.
+mkdir -p /etc/msks/agents.d
+cat > /etc/msks/agents.d/claude <<'DEF'
+command=claude
+auto=--dangerously-skip-permissions
+resume=--continue
+skills=.claude/skills
+mcp=claude
+seed=claude
+DEF
