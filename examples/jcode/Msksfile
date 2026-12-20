@@ -1,0 +1,9 @@
+# jcode (https://github.com/1jehuang/jcode) sobre alpine-dev.
+# Sin comprobar en una VM. Si el binario no arranca por musl, gcompat ayuda.
+FROM alpine-dev
+
+RUN apk add --no-cache gcompat bash curl
+
+# Instala jcode al arrancar el agente si falta (queda en ~/.local/bin).
+# Añade auto=… y resume=… cuando conozcas sus flags.
+AGENT jcode command=jcode install="curl -fsSL https://jcode.sh/install | bash"
