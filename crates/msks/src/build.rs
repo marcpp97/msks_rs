@@ -296,7 +296,7 @@ async fn build_in(
 ) -> Result<()> {
     let base = format!("/api/v1/workspaces/{ws}");
     if a.open_network {
-        call(c, Method::PUT, &format!("{base}/egress/policy"), Some(json!({"mode": "open"}))).await?;
+        call(c, Method::PUT, &format!("{base}/egress/policy"), Some(json!({"mode": "allow"}))).await?;
     }
     let spin = sbx::Spinner::start("Starting the build sandbox…");
     let up = async {

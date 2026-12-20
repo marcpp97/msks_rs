@@ -112,7 +112,7 @@ AGENT claude
 - `/home` is a separate disk mounted over the image's, so files copied under `/home` do not
   show up in a sandbox: put them in `/etc` (e.g. `/etc/profile.d/`).
 - Verified on KVM (user, Fedora): `apk add`, `COPY`, `ENV` and a custom file in the saved image.
-  Not verified: `AGENT`, `--open-network`.
+  Verified on KVM (agent, 20/12): `AGENT` and `--open-network` (building `examples/jcode`). Note: the root ext4 of an image keeps its own size (~1.2 GB for alpine-dev) even if the disk is bigger; `resize2fs` in a `RUN` grows it.
 
 ### Agents
 

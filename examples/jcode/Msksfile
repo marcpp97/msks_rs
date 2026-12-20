@@ -1,9 +1,18 @@
-# jcode (https://github.com/1jehuang/jcode) sobre alpine-dev.
-# Sin comprobar en una VM. Si el binario no arranca por musl, gcompat ayuda.
+# jcode (https://github.com/1jehuang/jcode) sobre alpine-dev, ya instalado.
+#   msks template build -t jcode --open-network
+#   msks run jcode .
 FROM alpine-dev
 
-RUN apk add --no-cache gcompat bash curl
+# El ext4 de la imagen mide ~1,2 GB aunque el disco sea mayor: se agranda antes de instalar.
+RUN apk add --no-cache gcompat bash curl e2fsprogs-extra && resize2fs /dev/vda 3G
 
-# Instala jcode al arrancar el agente si falta (queda en ~/.local/bin).
-# Añade auto=… y resume=… cuando conozcas sus flags.
-AGENT jcode command=jcode install="curl -fsSL https://jcode.sh/install | bash"
+# jcode es un binario glibc: gcompat + un shim con los dos símbolos que le faltan.
+COPY ./shim.c /tmp/shim.c
+RUN cc -shared -fPIC -o /usr/local/lib/libjshim.so /tmp/shim.c && rm /tmp/shim.c
+
+# Instalado en /opt (legible por el usuario msks); /home lo tapa un disco aparte.
+RUN mkdir -p /opt/jcode && HOME=/opt/jcode JCODE_INSTALL_DIR=/opt/jcode/bin sh -c 'curl -fsSL https://jcode.sh/install | bash' && chmod -R a+rX /opt/jcode
+COPY ./jcode-wrapper /usr/local/bin/jcode
+RUN chmod 755 /usr/local/bin/jcode && jcode --version
+
+AGENT jcode command="jcode --no-update"
