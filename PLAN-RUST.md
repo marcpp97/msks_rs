@@ -797,3 +797,10 @@ ORDEN: 1) VM constructora + disco extra y kernel desde dentro de la imagen (comp
 - Hecho: `images/nixos/dev.nix` escribe `/etc/msks/agents.d/claude` con la misma definición que `images/dev/post.sh` (Alpine), sin `install` (Claude Code viene de nixpkgs). README de `images/nixos` al día.
 - Comprobado en KVM (nixos-mf, msksd `4a2012a`, cliente `6575b64`, imagen `nixos-dev:26.11` de `9fe8381`, n=1): sin el fichero, el error de arriba; con el mismo fichero puesto a mano, `msks agent` arranca `claude --dangerously-skip-permissions` como `msks`, con `IS_SANDBOX=1`, `CLAUDE_CODE_OAUTH_TOKEN` = marcador y la bienvenida ya aceptada. El módulo evalúa exactamente a ese texto (`nix-instantiate --eval`).
 - NO comprobado: la imagen reconstruida con este cambio (no se ha construido ni arrancado).
+
+## `msks agent` comprueba el agente antes de crear marcadores (22/12; #13)
+- Problema: `msks agent` creaba el marcador `claude_oauth` del workspace antes de que el guest comprobara `/etc/msks/agent` y `/etc/msks/agents.d/<nombre>`; un arranque fallido dejaba un marcador colgado (visto en KVM, n=2).
+- Hecho: antes de `sentinel_exports`, `msks agent` ejecuta en el guest solo el cargador de la definición (`agent_check_line`); si falla, sale con su código y el aviso del guest, sin crear nada.
+- Comprobado: unit test `agent_check_mints_nothing_without_a_definition` (sin agente, sin definición, con definición). En KVM (nixos-mf, msksd `4a2012a`, imagen `nixos-dev:26.11` sin `agents.d`, login falso): aviso de siempre, salida 1, ningún marcador ni caché.
+- Tests: `cargo test -p msks --bin msks -- --test-threads=1` 120 bien. En paralelo `definitions_decide_how_each_agent_starts` y `a_missing_command_is_installed_with_the_definition` fallan a ratos también en `main` (12/15): `try_line` usa la misma carpeta para los dos (pid + `defs.len()`).
+- NO cambiado: `msks run` (crea su propio workspace) sigue creando marcadores antes de comprobar la definición.

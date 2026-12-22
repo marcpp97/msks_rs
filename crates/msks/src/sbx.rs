@@ -395,6 +395,12 @@ pub fn default_def_loader() -> String {
     )
 }
 
+/// Guest check `msks agent` runs before minting placeholders: the image names
+/// an agent and has its definition, else the loader's notice and exit 1.
+pub fn agent_check_line() -> String {
+    format!("{}exit 0", default_def_loader())
+}
+
 /// Installs the agent when its command is missing, or stops.
 const INSTALL: &str = "c=${command%% *}; command -v \"$c\" >/dev/null 2>&1 || { [ -n \"$install\" ] && eval \"$install\"; }; \
 command -v \"$c\" >/dev/null 2>&1 || { echo \"the agent $A needs $c and it could not be installed\" >&2; exit 1; }; ";
@@ -600,6 +606,28 @@ mod tests {
     }
 
     #[test]
+    fn agent_check_mints_nothing_without_a_definition() {
+        let l = super::agent_check_line();
+        assert!(l.ends_with("exit 0") && l.contains("agents.d/\"$A\""), "{l}");
+        let run = |root: &std::path::Path| {
+            let l = l.replace("/etc/msks", &root.display().to_string());
+            std::process::Command::new("sh").args(["-c", &l]).output().unwrap()
+        };
+        let root = std::env::temp_dir().join(format!("msks-agent-check-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("agents.d")).unwrap();
+        let o = run(&root);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("does not declare an agent"), "{o:?}");
+        std::fs::write(root.join("agent"), "claude\n").unwrap();
+        let o = run(&root);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("no definition for the agent claude"), "{o:?}");
+        std::fs::write(root.join("agents.d/claude"), "command=claude\n").unwrap();
+        assert_eq!(run(&root).status.code(), Some(0));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn reserved_guest_paths_get_an_alternate() {
         assert_eq!(guest_dir_for("/srv/proj"), ("/srv/proj".to_string(), None));
         // Under /home the path is kept (the guest mounts it after the home volume).
@@ -797,6 +825,20 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                 .find(|m| m["mode"].as_str().unwrap_or("rw") == "rw")
                 .and_then(|m| m["guest"].as_str())
                 .map(str::to_string);
+            // Check the image's agent first: a start that fails must not leave
+            // placeholders behind.
+            let check = crate::session::Opts {
+                user: None,
+                tty: Some(false),
+                command: vec![agent_check_line()],
+                session: None,
+                attach_only: false,
+                detach: None,
+            };
+            let code = crate::session::run(c, &workspace, &check).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
             // Same placeholders as `run`: the guest never sees the real keys.
             let exports = sentinel_exports(c, &id).await?;
             Ok(Cmd::Ssh {
