@@ -13,6 +13,16 @@
     gcc gnumake pkg-config
   ];
 
-  # The agent `msks agent` opens in this image (images/README.md).
+  # The agent `msks agent` opens in this image (images/README.md) and its
+  # definition (docs/images.md): the same as the Alpine `dev` image's, without
+  # `install` (Claude Code comes from nixpkgs above).
   environment.etc."msks/agent".text = "claude\n";
+  environment.etc."msks/agents.d/claude".text = ''
+    command=claude
+    auto=--dangerously-skip-permissions
+    resume=--continue
+    skills=.claude/skills
+    mcp=claude
+    seed=claude
+  '';
 }

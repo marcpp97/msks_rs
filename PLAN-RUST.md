@@ -791,3 +791,9 @@ DISEÑO:
 PROBLEMAS ABIERTOS (hay que medirlos en KVM, los lanza coordinación): (a) que el kernel de Debian/Ubuntu arranque directo con cloud-hypervisor v54.0 (virtio-blk/vsock/fs como módulos: el initramfs debe cargarlos); (b) tamaño y tiempo del build (descarga de ~200–400 MB, minutos); (c) `--open-network` del build sigue sin probar y esta fase depende de él; (d) espacio del disco extra: se mide con `msks df`; (e) apagado limpio con systemd (el `stop` actual mata la VM).
 FUERA DE ESTA FASE: Fedora (`dnf --installroot`, kernel a probar), Arch, macOS; imágenes publicadas por distro.
 ORDEN: 1) VM constructora + disco extra y kernel desde dentro de la imagen (comprobar con `real-image-test.sh`); 2) `FROM debian:12`; 3) Ubuntu; 4) docs (`docs/images.md`); 5) NixOS aparte.
+
+## Definición del agente en `nixos-dev` (22/12; #13, paridad de uso diario)
+- Problema: desde los agentes libres (`8dcb763`) `msks agent` necesita `/etc/msks/agents.d/<nombre>`. `nixos-dev` solo traía `/etc/msks/agent` = `claude`, así que `msks agent` paraba con «this image has no definition for the agent claude».
+- Hecho: `images/nixos/dev.nix` escribe `/etc/msks/agents.d/claude` con la misma definición que `images/dev/post.sh` (Alpine), sin `install` (Claude Code viene de nixpkgs). README de `images/nixos` al día.
+- Comprobado en KVM (nixos-mf, msksd `4a2012a`, cliente `6575b64`, imagen `nixos-dev:26.11` de `9fe8381`, n=1): sin el fichero, el error de arriba; con el mismo fichero puesto a mano, `msks agent` arranca `claude --dangerously-skip-permissions` como `msks`, con `IS_SANDBOX=1`, `CLAUDE_CODE_OAUTH_TOKEN` = marcador y la bienvenida ya aceptada. El módulo evalúa exactamente a ese texto (`nix-instantiate --eval`).
+- NO comprobado: la imagen reconstruida con este cambio (no se ha construido ni arrancado).
