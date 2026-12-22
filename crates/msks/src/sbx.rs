@@ -349,6 +349,49 @@ async fn sentinel_exports(c: &Client, ws_id: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Ids of the placeholders `run`/`agent` minted for workspace `ws_id`: named
+/// after a service and scoped to that workspace alone. Placeholders minted by
+/// hand (other names, several workspaces, owner-wide) are not theirs.
+pub fn minted_for(rows: &Value, ws_id: &str) -> Vec<i64> {
+    let names: Vec<String> = SERVICES.iter().chain(&["claude-oauth"]).map(|s| secret_name(s)).collect();
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["name"].as_str().is_some_and(|n| names.iter().any(|m| m == n)))
+        .filter(|r| r["workspaces"] == json!([ws_id]))
+        .filter_map(|r| r["id"].as_i64())
+        .collect()
+}
+
+/// Before a workspace is removed: revoke the placeholders `run`/`agent`
+/// minted for it and forget their cached sentinels (the daemon keeps a
+/// placeholder after its workspace is gone, and then it cannot be revoked by
+/// name). Failures only warn: the removal goes on.
+pub async fn revoke_minted(c: &Client, ws_id: &str) {
+    match call(c, Method::GET, "/api/v1/secrets", None).await {
+        Ok(rows) => {
+            for id in minted_for(&rows, ws_id) {
+                if let Err(e) = call(c, Method::DELETE, &format!("/api/v1/secrets/{id}"), None).await {
+                    eprintln!("warning: placeholder {id} of {ws_id} not revoked: {e}");
+                }
+            }
+        }
+        Err(e) => eprintln!("warning: placeholders of {ws_id} not checked: {e}"),
+    }
+    let path = cache_path();
+    let Some(Value::Object(mut m)) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok())
+    else {
+        return;
+    };
+    let n = m.len();
+    m.retain(|k, _| !k.starts_with(&format!("{ws_id}/")));
+    if m.len() != n {
+        if let Err(e) = serde_json::to_string_pretty(&Value::Object(m)).map_err(anyhow::Error::from).and_then(|t| Ok(std::fs::write(&path, t)?)) {
+            eprintln!("warning: {}: {e}", path.display());
+        }
+    }
+}
+
 /// File in the image that names its default agent.
 pub const AGENT_FILE: &str = "/etc/msks/agent";
 
@@ -625,6 +668,20 @@ mod tests {
         std::fs::write(root.join("agents.d/claude"), "command=claude\n").unwrap();
         assert_eq!(run(&root).status.code(), Some(0));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_the_placeholders_run_minted_for_the_workspace_are_revoked() {
+        let rows = json!([
+            {"id": 1, "name": "claude_oauth", "workspaces": ["aa"]},
+            {"id": 2, "name": "anthropic", "workspaces": ["aa"]},
+            {"id": 3, "name": "claude_oauth", "workspaces": ["bb"]},
+            {"id": 4, "name": "claude_oauth", "workspaces": ["aa", "bb"]},
+            {"id": 5, "name": "claude_oauth", "workspaces": []},
+            {"id": 6, "name": "my_token", "workspaces": ["aa"]},
+        ]);
+        assert_eq!(super::minted_for(&rows, "aa"), vec![1, 2]);
+        assert!(super::minted_for(&json!([]), "aa").is_empty());
     }
 
     #[test]
@@ -914,6 +971,7 @@ pub async fn translate(c: &Client, cmd: Cmd) -> Result<Cmd> {
                     )
                     .await?;
                 }
+                revoke_minted(c, id).await;
                 call(c, Method::DELETE, &format!("/api/v1/workspaces/{id}"), None).await?;
                 removed.push(name(w));
             }
