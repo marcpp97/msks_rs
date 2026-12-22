@@ -1831,7 +1831,12 @@ async fn run(mut cli: Cli) -> Result<()> {
             call(&c, Method::POST, &ws(&workspace, path), None).await?
         }
         Cmd::Reset { workspace } => call(&c, Method::POST, &ws(&workspace, "/reset"), None).await?,
-        Cmd::Rm { workspace } => call(&c, Method::DELETE, &ws(&workspace, ""), None).await?,
+        Cmd::Rm { workspace } => {
+            if let Some(id) = call(&c, Method::GET, &ws(&workspace, ""), None).await?["id"].as_str() {
+                sbx::revoke_minted(&c, id).await;
+            }
+            call(&c, Method::DELETE, &ws(&workspace, ""), None).await?
+        }
         Cmd::Rename {
             workspace,
             new_name,

@@ -804,3 +804,9 @@ ORDEN: 1) VM constructora + disco extra y kernel desde dentro de la imagen (comp
 - Comprobado: unit test `agent_check_mints_nothing_without_a_definition` (sin agente, sin definición, con definición). En KVM (nixos-mf, msksd `4a2012a`, imagen `nixos-dev:26.11` sin `agents.d`, login falso): aviso de siempre, salida 1, ningún marcador ni caché.
 - Tests: `cargo test -p msks --bin msks -- --test-threads=1` 120 bien. En paralelo `definitions_decide_how_each_agent_starts` y `a_missing_command_is_installed_with_the_definition` fallan a ratos también en `main` (12/15): `try_line` usa la misma carpeta para los dos (pid + `defs.len()`).
 - NO cambiado: `msks run` (crea su propio workspace) sigue creando marcadores antes de comprobar la definición.
+
+## `msks rm` y `prune` revocan los marcadores de `run`/`agent` (22/12; #13)
+- Problema: el demonio guarda un marcador aunque su workspace se borre (`delete_workspace` no toca `secrets`), y después ya no se puede revocar por nombre. Los de `run`/`agent` (`claude_oauth`, `anthropic`, …) quedaban colgados, y también su entrada en `sentinels.json`.
+- Hecho: antes del `DELETE`, `msks rm` y `msks prune` revocan por id los marcadores con nombre de servicio y limitados a ese workspace solo (`minted_for`), y quitan sus claves `<id>/…` de la caché. Los creados a mano (otro nombre, varios workspaces o de todo el dueño) no se tocan. Los fallos solo avisan: el borrado sigue.
+- Comprobado: unit test `only_the_placeholders_run_minted_for_the_workspace_are_revoked`. En KVM (nixos-mf, msksd `4a2012a`): tras `msks rm`, `claude_oauth` del workspace revocado y caché vacía; un `cs_keep` hecho a mano para el mismo workspace se queda.
+- Tests: `cargo test -p msks --bin msks -- --test-threads=1` 121 bien (los dos tests de `try_line` fallan a ratos en paralelo también en `main`).
