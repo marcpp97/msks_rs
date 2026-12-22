@@ -15,7 +15,8 @@ for another).
 `nix-build images/nixos --arg dev true` builds `nixos-dev`: the same image plus
 `dev.nix` (shipped as `/etc/nixos/msks-dev.nix` and imported, so rebuilds keep
 it): Claude Code from nixpkgs (unfree, allowed by name only) as the image's
-agent (`/etc/msks/agent` = `claude`, for `msks agent`), gh, ripgrep, curl, jq,
+agent (`/etc/msks/agent` = `claude` and its definition in
+`/etc/msks/agents.d/claude`, for `msks agent`), gh, ripgrep, curl, jq,
 less, nano, strace, gcc, make, pkg-config. Unlike the Alpine `dev`, no Docker.
 Claude Code comes from the nixpkgs the image is built from and does not update
 itself; a newer one comes with a rebuild.
